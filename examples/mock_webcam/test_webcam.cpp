@@ -82,26 +82,27 @@ TEST(WebcamDevice, InterfacesNumberedInOrder) {
 
 TEST(WebcamDevice, FunctionGroupIadsDeclared) {
     WebcamTestEnv env;
-    // IAD 由各功能组首个接口声明：UVC 组 = VC（接口 0，UvcDeviceHelper 挂），
-    // UAC 组 = AC（接口 2，UacDeviceHelper 挂）。复合设备（0xEF）里 usbccgp
-    // 只按 IAD 归并接口组，UAC 组没有 IAD 时 AC/AS 被拆开，usbaudio.sys
-    // 启动失败（Windows 实测 CM_PROB_FAILED_START），故 helper 必须对称声明
-    ASSERT_TRUE(env.device->interfaces[0].interface_association_descriptor.has_value());
-    auto uvc_iad = *env.device->interfaces[0].interface_association_descriptor;
-    EXPECT_EQ(uvc_iad.bInterfaceCount, 2);
-    EXPECT_EQ(uvc_iad.bFunctionClass, 0x0E); // CC_VIDEO
-    EXPECT_EQ(uvc_iad.bFunctionSubClass, 0x03); // SC_VIDEO_INTERFACE_COLLECTION
+    // IAD 由各功能装配时登记到设备级（UVC 组 = 接口 0，UAC 组 = 接口 2）。
+    // 复合设备（0xEF）里 usbccgp 只按 IAD 归并接口组，UAC 组没有 IAD 时
+    // AC/AS 被拆开，usbaudio.sys 启动失败（Windows 实测 CM_PROB_FAILED_START）
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(env.device->handler);
+    ASSERT_TRUE(handler);
 
-    ASSERT_TRUE(env.device->interfaces[2].interface_association_descriptor.has_value());
-    auto uac_iad = *env.device->interfaces[2].interface_association_descriptor;
-    EXPECT_EQ(uac_iad.bInterfaceCount, 2);
-    EXPECT_EQ(uac_iad.bFunctionClass, 0x01); // CC_AUDIO
-    EXPECT_EQ(uac_iad.bFunctionSubClass, 0); // 音频无 collection 子类概念
-    EXPECT_EQ(uac_iad.iFunction,
-              env.device->interfaces[2].handler->get_string_interface_value());
+    auto uvc_iad = handler->get_interface_association(0);
+    ASSERT_TRUE(uvc_iad.has_value());
+    EXPECT_EQ(uvc_iad->bInterfaceCount, 2);
+    EXPECT_EQ(uvc_iad->bFunctionClass, 0x0E); // CC_VIDEO
+    EXPECT_EQ(uvc_iad->bFunctionSubClass, 0x03); // SC_VIDEO_INTERFACE_COLLECTION
+
+    auto uac_iad = handler->get_interface_association(2);
+    ASSERT_TRUE(uac_iad.has_value());
+    EXPECT_EQ(uac_iad->bInterfaceCount, 2);
+    EXPECT_EQ(uac_iad->bFunctionClass, 0x01); // CC_AUDIO
+    EXPECT_EQ(uac_iad->bFunctionSubClass, 0); // 音频无 collection 子类概念
+    EXPECT_EQ(uac_iad->iFunction, env.device->interfaces[2].handler->get_string_interface_value());
     // 组内非首接口不声明 IAD
-    EXPECT_FALSE(env.device->interfaces[1].interface_association_descriptor.has_value());
-    EXPECT_FALSE(env.device->interfaces[3].interface_association_descriptor.has_value());
+    EXPECT_FALSE(handler->get_interface_association(1).has_value());
+    EXPECT_FALSE(handler->get_interface_association(3).has_value());
 }
 
 TEST(WebcamDevice, EndpointAddressesUnique) {

@@ -8,6 +8,16 @@
 #include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceTransferOperator.h"
 
+// 功能（多接口协同）与构建器
+#include "usbipdcpp/virtual_device/VirtualFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/virtual_device/MsOsDescriptorHost.h"
+#include "usbipdcpp/virtual_device/CdcAcmFunction.h"
+#include "usbipdcpp/virtual_device/EcmFunction.h"
+#include "usbipdcpp/virtual_device/RndisFunction.h"
+#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
+#include "usbipdcpp/virtual_device/UacFunction.h"
+
 // HID
 #include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
 #include "usbipdcpp/virtual_device/HidConstants.h"

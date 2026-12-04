@@ -8,6 +8,8 @@
 #include "usbipdcpp/protocol.h"
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
+#include "usbipdcpp/virtual_device/VirtualFunction.h"
 
 namespace usbipdcpp {
 
@@ -985,37 +987,20 @@ data_type UvcVideoStreamingHandler::request_get_descriptor(std::uint8_t type, st
 
 std::error_code UvcDeviceHelper::setup(std::shared_ptr<UsbDevice> device, std::uint8_t vc_interface_number,
                                        std::unique_ptr<VideoSource> source) {
-    // 按 interface_number 定位 VC/VS 两个相邻接口（不依赖数组下标：复合设备
-    // 里 UVC 接口可能不在 interfaces 开头，与其他功能交错）
-    auto found = device->find_interfaces_by_number<2>(vc_interface_number);
-    if (!found[0] || !found[1]) {
+    if (!device) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    // 处理器类型不符时不能装配 UVC：后续要把 handler 当 VirtualDeviceHandler
-    // 用，dynamic_pointer_cast 会得到空指针
-    if (device->handler && !std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)) {
+    // 兼容接口：装配逻辑已收敛到 UvcCameraFunction，helper 只负责绑定后
+    // 补一次 setup（复合设备的多个 helper 会重复调用，字符串/端点注册幂等）
+    UvcCameraFunction function(std::move(source));
+    if (auto ec = attach_function(*device, function, vc_interface_number)) {
+        return ec;
+    }
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
+    if (!handler) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    auto *vc_interface = found[0];
-    auto *vs_interface = found[1];
-
-    auto vc = vc_interface->with_handler<UvcVideoControlHandler>();
-    auto vs = vs_interface->with_handler<UvcVideoStreamingHandler>(std::move(source));
-
-    vc->set_vs_handler(vs.get());
-    vs->set_vc_handler(vc.get());
-
-    auto dh = device->handler ? std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)
-                              : device->with_handler<SimpleVirtualDeviceHandler>();
-    // UVC 等时 URB 立即响应（虚拟设备不模拟总线等时事务节奏，帧时钟已管住
-    // 帧率），不启用设备级传输调度器（默认关；启用会被 125µs×包节流卡死
-    // 带宽，大帧画面慢放）。UNLINK 走通道自己的 cancel_pending
-    dh->setup_interface_handlers();
-
-    // IAD：UVC 功能由 VC 接口声明（iFunction 必须等于 VC 的 iInterface，
-    // UVC 1.5 Table 3-1；bFirstInterface 由配置描述符生成时按接口号回填）
-    vc_interface->interface_association_descriptor = IadDesc::make(
-            2, CC_VIDEO, SC_VIDEO_INTERFACE_COLLECTION, 0, vc->get_string_interface_value());
+    handler->setup_interface_handlers();
     return {};
 }
 

@@ -115,6 +115,21 @@ std::string usbipdcpp::TransferErrorCategory::message(int _Errval) const {
         case ErrorType::TRANSFER_ERROR: {
             return "Transfer Error";
         }
+        case ErrorType::INTERFACE_ASSOCIATION_CONFLICT: {
+            return "Interface Association Conflict";
+        }
+        case ErrorType::DEVICE_CLASS_CONFLICT: {
+            return "Device Class Conflict";
+        }
+        case ErrorType::DEVICE_FEATURE_UNSUPPORTED: {
+            return "Device Feature Unsupported";
+        }
+        case ErrorType::ENDPOINT_CONFLICT: {
+            return "Endpoint Address Conflict";
+        }
+        case ErrorType::STRING_POOL_FULL: {
+            return "String Pool Full";
+        }
         default:;
             return "Unknown Error";
     }

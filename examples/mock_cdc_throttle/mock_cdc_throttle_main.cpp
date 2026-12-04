@@ -3,9 +3,31 @@
 #include "../example_utils.h"
 #include "mock_cdc_throttle.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/CdcAcmFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
 
 using namespace usbipdcpp;
+
+namespace {
+
+/// CDC ACM 功能 + 限流数据接口
+class ThrottleCdcAcmFunction : public CdcAcmFunction {
+public:
+    ThrottleCdcAcmFunction(std::uint32_t limit_bytes, std::uint32_t window_ms) :
+        limit_bytes(limit_bytes), window_ms(window_ms) {
+    }
+
+protected:
+    std::shared_ptr<CdcAcmDataInterfaceHandler> create_data_handler(UsbInterface &interface) override {
+        return interface.with_handler<ThrottleCdcAcmDataInterfaceHandler>(limit_bytes, window_ms);
+    }
+
+private:
+    std::uint32_t limit_bytes;
+    std::uint32_t window_ms;
+};
+
+} // namespace
 
 /**
  * 限流串口示例：固定窗口内只能接收固定字节数，超出后设备暂停接收（OUT NAK
@@ -31,29 +53,15 @@ int main(int argc, char **argv) {
 
     spdlog::set_level(spdlog::level::debug);
 
-    // CDC ACM 需要两个接口：通信接口和数据接口（与 mock_cdc_acm 一致的描述符）。
-    // 数据接口用限流工厂：窗口内最多收 limit_bytes 字节，超出后 NAK window_ms
-    std::vector<UsbInterface> interfaces = {
-            CdcAcmCommunicationInterfaceHandler::make_interface(0x83),
-            ThrottleCdcAcmDataInterfaceHandler::make_interface(0x81, 0x02),
-    };
-
-    // IAD 复合设备需在设备级声明 CDC 类
-    auto device = UsbDevice::make(busid, 0x1234, 0x5681, std::move(interfaces),
-                                  1, 1, static_cast<std::uint8_t>(ClassCode::CDC), "/usbipdcpp/mock_cdc_throttle");
-    // 接口从 0 连续编号：按下标依次填 interface_number（多接口设备的 bInterfaceNumber 依赖它）
-    device->assign_interface_numbers();
-    device->interfaces[0].with_handler<CdcAcmCommunicationInterfaceHandler>();
-    device->interfaces[1].with_handler<ThrottleCdcAcmDataInterfaceHandler>(limit_bytes, window_ms);
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
-
-    // 关联通信接口和数据接口处理器
-    auto &comm_handler =
-            *std::static_pointer_cast<CdcAcmCommunicationInterfaceHandler>(device->interfaces[0].handler);
-    auto &data_handler =
-            *std::static_pointer_cast<ThrottleCdcAcmDataInterfaceHandler>(device->interfaces[1].handler);
-    comm_handler.set_data_handler(&data_handler);
-    data_handler.set_comm_handler(&comm_handler);
+    auto build = VirtualDeviceBuilder(busid, 0x1234, 0x5681)
+                         .set_path("/usbipdcpp/mock_cdc_throttle")
+                         .add(std::make_unique<ThrottleCdcAcmFunction>(limit_bytes, window_ms))
+                         .build();
+    if (!build) {
+        SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
+        return 1;
+    }
+    auto device = std::move(build.device);
 
     Server server;
     server.add_device(std::move(device));

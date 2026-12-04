@@ -8,8 +8,8 @@
 
 #include "../example_utils.h"
 #include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/RndisMsOsDeviceHandler.h"
-#include "usbipdcpp/virtual_device/RndisVirtualInterfaceHandler.h"
+#include "usbipdcpp/virtual_device/RndisFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/virtual_device/network_backends/EthernetEchoBackend.h"
 // TunBackend 仅 Linux 内核提供 /dev/net/tun（含 Android/termux），Windows/macOS 不编译
 #if defined(__linux__) || defined(__ANDROID__)
@@ -105,34 +105,21 @@ int main(int argc, char **argv) {
 
     // RNDIS 双接口：通信接口（中断 IN 通知 + ep0 封装命令）+ 数据接口（双 bulk，
     // 无 altsetting）。RNDIS 在 Windows 上免驱（"远程 NDIS 兼容设备"），
-    // 这是与 ECM（Windows 需第三方驱动）的本质区别
-    std::vector<UsbInterface> interfaces = {
-            RndisCommunicationInterfaceHandler::make_interface(0x83),
-            RndisDataInterfaceHandler::make_interface(0x81, 0x02),
-    };
-
-    // IAD 复合设备：设备描述符用 EF/04/01（Misc/CDC RNDIS）——Windows 的
-    // rndismp 网卡驱动按 `USB\Class_EF&SubClass_04&Prot_01` 直接匹配（rndiscmp.inf，
-    // 真实安卓 RNDIS 设备就是这个设备类）；bDeviceClass=0x02(CDC) 会被当单功能
-    // CDC 设备直接丢给 usbser 绑成串口。PID 用 0x56E5：Windows 按 VID/PID 缓存
-    // usbser 绑定，同一 PID 被绑过（0x56E2~0x56E4）后不再重新枚举——换全新
-    // PID 才能走完整枚举流程
-    auto device = UsbDevice::make(busid, 0x1234, 0x56E5, std::move(interfaces),
-                                  1, 1, static_cast<std::uint8_t>(ClassCode::Misc), "/usbipdcpp/mock_rndis",
-                                  UsbSpeed::Full, Version{1, 0, 0}, 0x04 /* CDC RNDIS 子类 */, 0x01);
-    // 接口从 0 连续编号：按下标依次填 interface_number（多接口设备的 bInterfaceNumber 依赖它）
-    device->assign_interface_numbers();
-    auto comm = device->interfaces[0].with_handler<RndisCommunicationInterfaceHandler>(mac,
-                                                                                        UsbSpeed::Full);
-    auto data = device->interfaces[1].with_handler<RndisDataInterfaceHandler>(backend.get(), comm.get());
-    // 通信接口描述符的 CallManagement/Union 引用数据接口号（bDataInterface），
-    // 装配时关联（数据接口号从数据 handler 的 get_interface() 取）
-    comm->set_data_handler(data.get());
-    // MS OS Compatible ID "RNDIS" + SubCompatibleID "5162001" 由
-    // RndisMsOsDeviceHandler 预设（Windows rndismp 按 MS_COMP_RNDIS&
-    // MS_SUBCOMP_5162001 匹配，见 rndiscmp.inf；空值匹配失败退回 usbser）
-    auto dev_handler = device->with_handler<RndisMsOsDeviceHandler>();
-    dev_handler->setup_interface_handlers();
+    // 这是与 ECM（Windows 需第三方驱动）的本质区别。
+    // 设备类 EF/04/01 和 MS OS Compatible ID 由 RndisFunction 自己声明/配置。
+    // PID 用 0x56E5：Windows 按 VID/PID 缓存 usbser 绑定，同一 PID 被绑过
+    // （0x56E2~0x56E4）后不再重新枚举——换全新 PID 才能走完整枚举流程
+    auto build = VirtualDeviceBuilder(busid, 0x1234, 0x56E5)
+                         .set_path("/usbipdcpp/mock_rndis")
+                         .set_speed(UsbSpeed::Full)
+                         .set_device_bcd(Version{1, 0, 0})
+                         .add(make_rndis_function(backend.get(), mac))
+                         .build();
+    if (!build) {
+        SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
+        return 1;
+    }
+    auto device = std::move(build.device);
 
     Server server;
     server.add_device(std::move(device));

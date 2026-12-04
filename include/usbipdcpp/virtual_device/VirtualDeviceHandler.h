@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <optional>
 
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
+#include "usbipdcpp/utils/SmallVector.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/virtual_device/TransferScheduler.h"
+#include "usbipdcpp/virtual_device/UsbClassConstants.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceTransferOperator.h"
 
 namespace usbipdcpp {
@@ -84,12 +87,46 @@ public:
      * （Server::add_device）之前调用：register_strings 会写接口 handler 的 string_pool
      * 指针，导出后再调用就与会话线程的读取构成数据竞争。复合设备的辅助函数（UAC/UVC）
      * 会重复调用，字符串登记和端点注册都按幂等处理。
-     * 顺序是硬约束：register_strings 必须在 on_setup_interface_handlers 之前，
-     * 后者可能读取 get_string_interface_value() 填 IAD。
+     * 顺序是硬约束：register_strings 必须在 on_setup_interface_handlers 之前。
      * 字符串池满时 register_strings 会抛 std::system_error，设备构造失败。
      * 设为 virtual：子类重写后能自定义初始化 interface_handlers 的流程
      */
     virtual void setup_interface_handlers();
+
+    /**
+     * @brief 一个接口关联描述符（IAD）覆盖的接口组
+     *
+     * IAD 属于“功能”而不是单个接口：它描述从 first_interface_number 开始、
+     * 连续 bInterfaceCount 个接口组成的功能（UVC、UAC、CDC/ECM/RNDIS 等）。
+     * 由多功能功能的装配代码在接口 handler 绑定后登记，配置描述符生成时
+     * 在功能首个接口描述符之前输出。
+     */
+    struct InterfaceAssociation {
+        std::uint8_t first_interface_number;
+        IadDesc descriptor;
+    };
+
+    /**
+     * @brief 登记一个功能接口组（IAD）
+     *
+     * 校验接口组覆盖的每个接口号都存在、编号未溢出 uint8、且与已登记的
+     * IAD 不重叠。bFirstInterface 和 iFunction 不要求在登记时填好：
+     * 生成配置描述符时按实际接口号回填 bFirstInterface；iFunction 为 0
+     * 时自动使用功能首个接口的 iInterface 字符串索引（对齐 UVC/UAC 的
+     * 规范要求，也让功能可以在字符串登记之前就完成装配）。
+     * @param first_interface_number 功能首个接口的 interface_number
+     * @param descriptor IAD 内容（bInterfaceCount 必须与功能接口数一致）
+     * @return 成功返回默认构造；接口缺失/重叠返回
+     *         ErrorType::INVALID_ARG / ErrorType::INTERFACE_ASSOCIATION_CONFLICT
+     */
+    std::error_code add_interface_association(std::uint8_t first_interface_number, IadDesc descriptor);
+
+    /**
+     * @brief 查询以某接口为首接口的 IAD（已回填 bFirstInterface / iFunction）
+     * @param first_interface_number 功能首个接口的 interface_number
+     * @return 可立即写入配置描述符的 IAD；没有时返回 nullopt
+     */
+    [[nodiscard]] std::optional<IadDesc> get_interface_association(std::uint8_t first_interface_number) const;
 
 protected:
     void change_device_ep0_max_size_by_speed();
@@ -370,5 +407,9 @@ protected:
     /// 不能直接返回 handle_device.configuration_value——那是描述符里声明的配置值，
     /// 不代表设备当前是否已配置
     std::uint8_t current_configuration = 0;
+
+private:
+    /// 已登记的功能接口组（数量通常等于多功能功能个数，很小）
+    SmallVector<InterfaceAssociation, 4> interface_associations;
 };
 } // namespace usbipdcpp

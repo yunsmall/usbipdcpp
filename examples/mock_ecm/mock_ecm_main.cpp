@@ -8,8 +8,8 @@
 
 #include "../example_utils.h"
 #include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/EcmVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/EcmFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/virtual_device/network_backends/EthernetEchoBackend.h"
 // TunBackend 仅 Linux 内核提供 /dev/net/tun（含 Android/termux），Windows/macOS 不编译
 #if defined(__linux__) || defined(__ANDROID__)
@@ -104,21 +104,15 @@ int main(int argc, char **argv) {
     }
 
     // ECM 双接口：通信接口（中断 IN 通知）+ 数据接口（alt0 空 / alt1 双 bulk）
-    std::vector<UsbInterface> interfaces = {
-            EcmCommunicationInterfaceHandler::make_interface(0x83),
-            EcmDataInterfaceHandler::make_interface(0x81, 0x02),
-    };
-
-    // IAD 复合设备需在设备级声明 CDC 类（对齐 mock_cdc_acm 的用法）
-    auto device = UsbDevice::make(busid, 0x1234, 0x56E1, std::move(interfaces),
-                                  1, 1, static_cast<std::uint8_t>(ClassCode::CDC), "/usbipdcpp/mock_ecm");
-    // 接口从 0 连续编号：按下标依次填 interface_number（多接口设备的 bInterfaceNumber 依赖它）
-    device->assign_interface_numbers();
-    auto comm = device->interfaces[0].with_handler<EcmCommunicationInterfaceHandler>(mac);
-    auto data = device->interfaces[1].with_handler<EcmDataInterfaceHandler>(backend.get());
-    // 通信接口描述符的 Union 引用数据接口号（bSlaveInterface0），装配时关联
-    comm->set_data_handler(data.get());
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto build = VirtualDeviceBuilder(busid, 0x1234, 0x56E1)
+                         .set_path("/usbipdcpp/mock_ecm")
+                         .add(make_ecm_function(backend.get(), mac))
+                         .build();
+    if (!build) {
+        SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
+        return 1;
+    }
+    auto device = std::move(build.device);
 
     Server server;
     server.add_device(std::move(device));

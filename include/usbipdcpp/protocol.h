@@ -72,6 +72,16 @@ enum class ErrorType {
     INVALID_ARG,
     UNIMPLEMENTED,
     TRANSFER_ERROR,
+    // IAD 覆盖的接口缺失、编号溢出或与已有 IAD 重叠
+    INTERFACE_ASSOCIATION_CONFLICT,
+    // 虚拟设备各功能声明的设备级类信息互相矛盾
+    DEVICE_CLASS_CONFLICT,
+    // 功能要求的设备级能力（如 MS OS 描述符）当前 handler 不支持
+    DEVICE_FEATURE_UNSUPPORTED,
+    // 同一个端点地址被多个接口占用（同一接口的不同 alt 复用合法）
+    ENDPOINT_CONFLICT,
+    // 接口字符串登记时设备字符串池已满
+    STRING_POOL_FULL,
 };
 
 // tools/usbip_common.h

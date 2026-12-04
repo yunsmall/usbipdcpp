@@ -58,6 +58,26 @@ if (TARGET usbipdcpp_virtual_device)
     add_test_file(test_cdc_acm_handler)
     target_link_libraries(test_cdc_acm_handler PRIVATE usbipdcpp_virtual_device)
 
+    # 功能（VirtualFunction）与构建器（VirtualDeviceBuilder）装配专项：
+    # 通用装配/校验与各设备类分开，保持每种设备一个测试文件
+    add_test_file(test_virtual_device_builder)
+    target_link_libraries(test_virtual_device_builder PRIVATE usbipdcpp_virtual_device)
+
+    add_test_file(test_cdc_acm_function)
+    target_link_libraries(test_cdc_acm_function PRIVATE usbipdcpp_virtual_device)
+
+    add_test_file(test_ecm_function)
+    target_link_libraries(test_ecm_function PRIVATE usbipdcpp_virtual_device)
+
+    add_test_file(test_rndis_function)
+    target_link_libraries(test_rndis_function PRIVATE usbipdcpp_virtual_device)
+
+    add_test_file(test_uvc_function)
+    target_link_libraries(test_uvc_function PRIVATE usbipdcpp_virtual_device)
+
+    add_test_file(test_uac_function)
+    target_link_libraries(test_uac_function PRIVATE usbipdcpp_virtual_device)
+
     # 走网络的虚拟设备测试（import 后 stop 等）
     add_test_file(test_network_vdev)
     target_link_libraries(test_network_vdev PRIVATE usbipdcpp_virtual_device)

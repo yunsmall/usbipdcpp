@@ -145,12 +145,7 @@ UsbInterface RndisCommunicationInterfaceHandler::make_interface(std::uint8_t int
                                        .max_packet_size = 8, // 状态端点最小 8 字节（cdc_ether 绑定硬性要求）
                                        .interval = 32}}}, // 对齐内核 fs_control_intf_ep（Full speed）
     };
-    // IAD：RNDIS 是双接口功能（通信+数据），Windows 靠它把设备识别为复合
-    // 设备并做 MS OS 描述符探测（对齐内核 f_rndis.c 的 rndis_iad_descriptor：
-    // bFunctionClass=CDC、bFunctionSubClass=ETHERNET(0x06)、bInterfaceCount=2）。
-    // bFirstInterface 由配置描述符生成时按所属接口的 interface_number 回填
-    i.interface_association_descriptor = IadDesc::make(
-            2, static_cast<std::uint8_t>(ClassCode::CDC), 0x06 /* USB_CDC_SUBCLASS_ETHERNET */);
+    // IAD 由 RndisFunction 在装配时登记（IAD 是功能属性，不属于单个接口）
     return i;
 }
 

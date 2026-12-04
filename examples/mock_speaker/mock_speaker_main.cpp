@@ -17,8 +17,8 @@
 #include "usbipdcpp/Device.h"
 #include "usbipdcpp/Server.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/UacConstants.h"
-#include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
+#include "usbipdcpp/virtual_device/UacFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/virtual_device/audio_sinks/WavFileSink.h"
 #ifdef USBIPDCPP_USE_MINIAUDIO
 #include "PlaybackSink.h"
@@ -133,57 +133,20 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    // 高速等时端点：bInterval=4 → 每 1ms 一个包（对齐内核 gadget f_uac1.c 的
-    // as_out_ep_desc），OUT 方向同步类型 Adaptive（USB 2.0 Table 9-13，与麦克风
-    // IN 的 Async 不同）。端点大小按最高采样率帧对齐预留（同 mock_audio）
-    auto fmts = sink->supported_formats();
-    auto max_rate = std::max_element(fmts.begin(), fmts.end(),
-                                     [](const AudioFormatInfo &a, const AudioFormatInfo &b) {
-                                         return a.sample_rate < b.sample_rate;
-                                     })->sample_rate;
-    auto iso_packet_size = static_cast<std::uint16_t>(((max_rate + 999) / 1000) * 2 * channels);
-
-    std::vector<UsbInterface> interfaces = {
-            // Interface 0: AudioControl（含中断端点用于状态通知，
-            // 对齐内核 gadget f_uac1.c 的 ac_int_ep_desc：wMaxPacketSize=2、bInterval=4）
-            UsbInterface{
-                    .interface_class = CC_AUDIO,
-                    .interface_subclass = SC_AUDIOCONTROL,
-                    .interface_protocol = 0x00,
-                    .endpoints = {{UsbEndpoint{
-                            .address = 0x82, // IN, endpoint 2 — interrupt for status
-                            .attributes = 0x03, // Interrupt
-                            .max_packet_size = 2, // UAC1 状态字（bStatusType + bOriginator）
-                            .interval = 4,
-                    }}},
-            },
-            // Interface 1: AudioStreaming（alt 0 空端点，alt 1 ISO OUT 端点）
-            UsbInterface{
-                    .interface_class = CC_AUDIO,
-                    .interface_subclass = SC_AUDIOSTREAMING,
-                    .interface_protocol = 0x00,
-                    .endpoints = {{}, // alt 0: zero bandwidth
-                                  {UsbEndpoint{
-                                          .address = 0x01, // OUT, endpoint 1
-                                          .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous) |
-                                                        static_cast<std::uint8_t>(IsoSyncType::Adaptive),
-                                          .max_packet_size = iso_packet_size,
-                                          .interval = 4, // 每 1ms 一包（对齐 gadget f_uac1.c）
-                                  }}},
-            },
-    };
-
-    auto device = UsbDevice::make(busid, 0x1234, 0x5683, std::move(interfaces), 1, 1, 0,
-                                  "/usbipdcpp/mock_speaker", UsbSpeed::High, 0x0100);
-    // 接口从 0 连续编号：按下标依次填 interface_number（bInterfaceNumber 依赖它）
-    device->assign_interface_numbers();
-
-    // UacDeviceHelper 创建 AC/AS 汇 handler 并注册 + 设置描述符
+    // 等时端点包长由 UacSpeakerFunction 按 sink 实际支持的最大采样率计算；
+    // 扬声器方向用 ISO OUT + Adaptive 同步类型（USB 2.0 Table 9-13）
     UacDeviceConfig config{.channels = static_cast<std::uint8_t>(channels)};
-    if (auto ec = UacDeviceHelper::setup_speaker(device, 0, std::move(sink), config); ec) {
-        SPDLOG_ERROR("UAC 功能装配失败：{}", ec.message());
+    auto build = VirtualDeviceBuilder(busid, 0x1234, 0x5683)
+                         .set_path("/usbipdcpp/mock_speaker")
+                         .set_speed(UsbSpeed::High)
+                         .set_device_bcd(Version{1, 0, 0})
+                         .add(make_uac_speaker_function(std::move(sink), config))
+                         .build();
+    if (!build) {
+        SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
         return 1;
     }
+    auto device = std::move(build.device);
 
     Server server;
     server.add_device(std::move(device));

@@ -210,7 +210,8 @@ void VirtualDeviceHandler::dispatch_urb(const UsbIpCommand::UsbIpCmdSubmit &cmd,
     }
 }
 
-void VirtualDeviceHandler::setup_interface_handlers() {    // 将各接口的 TransferOperator 注册到设备级路由表，按端点分发
+void VirtualDeviceHandler::setup_interface_handlers() {
+    // 将各接口的 TransferOperator 注册到设备级路由表，按端点分发
     auto *device_op = static_cast<VirtualDeviceTransferOperator *>(get_transfer_operator());
 
     for (auto &intf: handle_device.interfaces) {
@@ -229,6 +230,60 @@ void VirtualDeviceHandler::setup_interface_handlers() {    // 将各接口的 Tr
             virtual_handler->on_setup_interface_handlers();
         }
     }
+}
+
+std::error_code VirtualDeviceHandler::add_interface_association(std::uint8_t first_interface_number,
+                                                                 IadDesc descriptor) {
+    // IAD 是固定 8 字节描述符，覆盖至少一个接口；数量为 0 或长度不对说明
+    // 调用方传入了非 IadDesc::make 构造的脏数据
+    if (descriptor.bLength != 8 || descriptor.bInterfaceCount == 0) {
+        return make_error_code(ErrorType::INVALID_ARG);
+    }
+    const auto first = static_cast<std::uint16_t>(first_interface_number);
+    const auto last = first + descriptor.bInterfaceCount - 1;
+    if (last > 0xFF) {
+        return make_error_code(ErrorType::INVALID_ARG);
+    }
+    // 覆盖范围内每个接口号都必须真实存在：IAD 指向不存在的接口，主机
+    // 驱动会按错误的接口组绑定
+    for (std::uint16_t number = first; number <= last; ++number) {
+        if (!find_interface_by_number(number)) {
+            return make_error_code(ErrorType::INVALID_ARG);
+        }
+    }
+    for (const auto &assoc: interface_associations) {
+        const auto assoc_first = static_cast<std::uint16_t>(assoc.first_interface_number);
+        const auto assoc_last = assoc_first + assoc.descriptor.bInterfaceCount - 1;
+        if (first <= assoc_last && assoc_first <= last) {
+            return make_error_code(ErrorType::INTERFACE_ASSOCIATION_CONFLICT);
+        }
+    }
+    interface_associations.push_back(InterfaceAssociation{first_interface_number, descriptor});
+    return {};
+}
+
+std::optional<IadDesc> VirtualDeviceHandler::get_interface_association(
+        std::uint8_t first_interface_number) const {
+    for (const auto &assoc: interface_associations) {
+        if (assoc.first_interface_number != first_interface_number) {
+            continue;
+        }
+        auto iad = assoc.descriptor;
+        iad.bFirstInterface = first_interface_number;
+        for (const auto &intf: handle_device.interfaces) {
+            if (intf.interface_number == first_interface_number) {
+                // iFunction 未显式指定时取功能首个接口的 iInterface：UVC/UAC
+                // 规范要求两者一致，而字符串索引要到 setup_interface_handlers
+                // 才分配，所以在这里（生成描述符时）现取
+                if (iad.iFunction == 0 && intf.handler) {
+                    iad.iFunction = intf.handler->get_string_interface_value();
+                }
+                break;
+            }
+        }
+        return iad;
+    }
+    return std::nullopt;
 }
 
 void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
@@ -1222,15 +1277,15 @@ data_type VirtualDeviceHandler::get_configuration_descriptor(std::uint16_t langu
             .append_to(desc);
     // IAD（接口关联描述符）：多接口功能（RNDIS/UVC 等）在 Windows 上要识别
     // 为复合设备必须有 IAD（对齐内核 gadget 各功能的 *_iad_descriptor）。
-    // 由功能首个接口的 interface_association_descriptor 声明，内插在所属
-    // 接口描述符之前（USB 2.0 ECN 要求的位置）；bFirstInterface 按所属接口
-    // 号回填（声明时接口号可能未知，如 make_interface 模板阶段）
+    // 功能装配时通过 add_interface_association 登记到设备级；这里在功能首个
+    // 接口描述符之前内插（USB 2.0 ECN 要求的位置），并按实际接口号回填
+    // bFirstInterface。iFunction 未指定（0）时取首个接口的 iInterface——
+    // UVC/UAC 规范要求两者一致，而接口字符串要到 setup_interface_handlers
+    // 才分配索引，所以不能要求功能在登记时填好
     for (std::size_t i = 0; i < handle_device.interfaces.size(); i++) {
         auto &intf = handle_device.interfaces[i];
-        if (intf.interface_association_descriptor) {
-            auto iad = *intf.interface_association_descriptor;
-            iad.bFirstInterface = intf.interface_number;
-            iad.append_to(desc);
+        if (const auto registered = get_interface_association(intf.interface_number)) {
+            registered->append_to(desc);
         }
         // 接口未注册 handler 时跳过 class-specific 描述符（与 handle_control_urb 的 EPIPE 处理一致）
         auto class_specific_descriptor =

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "usbipdcpp/virtual_device/MsOsConstants.h"
+#include "usbipdcpp/virtual_device/MsOsDescriptorHost.h"
 #include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
 
 namespace usbipdcpp {
@@ -20,7 +21,8 @@ namespace usbipdcpp {
  * 默认不调用 set_ms_os_compatible_id = 不提供 MS OS 描述符（行为同
  * SimpleVirtualDeviceHandler）。
  */
-class USBIPDCPP_API MSOSSimpleVirtualDeviceHandler : public SimpleVirtualDeviceHandler {
+class USBIPDCPP_API MSOSSimpleVirtualDeviceHandler : public SimpleVirtualDeviceHandler,
+                                                    public MsOsDescriptorHost {
 public:
     using SimpleVirtualDeviceHandler::SimpleVirtualDeviceHandler;
 
@@ -28,7 +30,7 @@ public:
      * @brief 设置 MS OS 1.0 Compatible ID（如 "RNDIS"），启用 MS OS 描述符响应
      * @param compatible_id 8 字节内的 ASCII 兼容 ID（短则补 0）
      */
-    void set_ms_os_compatible_id(std::string compatible_id) {
+    void set_ms_os_compatible_id(std::string compatible_id) override {
         ms_os_compatible_id_ = std::move(compatible_id);
     }
 
@@ -40,7 +42,7 @@ public:
      * 真实 RNDIS 设备（安卓手机等）响应里都带 "5162001"，须对齐
      * @param sub_compatible_id 8 字节内的 ASCII 子兼容 ID（短则补 0）
      */
-    void set_ms_os_sub_compatible_id(std::string sub_compatible_id) {
+    void set_ms_os_sub_compatible_id(std::string sub_compatible_id) override {
         ms_os_sub_compatible_id_ = std::move(sub_compatible_id);
     }
 

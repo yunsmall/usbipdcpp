@@ -19,6 +19,8 @@
 #include "usbipdcpp/protocol.h"
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/UacFunction.h"
+#include "usbipdcpp/virtual_device/VirtualFunction.h"
 
 namespace usbipdcpp {
 
@@ -1169,93 +1171,39 @@ std::error_code UacDeviceHelper::setup_microphone(std::shared_ptr<UsbDevice> dev
                                                   std::uint8_t ac_interface_number,
                                                   std::unique_ptr<AudioSource> source,
                                                   const UacDeviceConfig &config) {
-    // 按 interface_number 定位 AC/AS 两个相邻接口（不依赖数组下标：复合设备
-    // 里 UAC 接口可能不在 interfaces 开头，与其他功能交错）
-    auto found = device->find_interfaces_by_number<2>(ac_interface_number);
-    if (!found[0] || !found[1]) {
+    if (!device) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    // 设备已绑定其它类型的处理器时不能装配 UAC：后续要把 handler 当
-    // VirtualDeviceHandler 用，dynamic_pointer_cast 会得到空指针
-    if (device->handler && !std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)) {
+    // 兼容接口：装配逻辑已收敛到 UacMicrophoneFunction，helper 只负责绑定后
+    // 补一次 setup（复合设备的多个 helper 会重复调用，字符串/端点注册幂等）
+    UacMicrophoneFunction function(std::move(source), config);
+    if (auto ec = attach_function(*device, function, ac_interface_number)) {
+        return ec;
+    }
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
+    if (!handler) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    auto *ac_interface = found[0];
-    auto *as_interface = found[1];
-
-    auto ac = ac_interface->with_handler<UacAudioControlHandler>();
-    auto as = as_interface->with_handler<UacAudioStreamingSourceHandler>(std::move(source));
-
-    // 声道数：config 未指定（0）时从 source 推断
-    auto resolved = config;
-    if (resolved.channels == 0) {
-        resolved.channels = as->get_source()->current_format().channels;
-    }
-    ac->set_config(resolved);
-    as->set_ac_handler(ac.get());
-    ac->set_as_handler(as.get());
-
-    auto dh = device->handler ? std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)
-                              : device->with_handler<SimpleVirtualDeviceHandler>();
-    // UAC 走等时帧调度（ISO URB 按帧节奏延迟响应），启用设备级调度器
-    dh->set_use_transfer_scheduler(true);
-    dh->setup_interface_handlers();
-    // IAD 的 iFunction 要用 AC 的 iInterface 索引，接口字符串在
-    // setup_interface_handlers 里才分配到设备字符串池，必须在其后填
-    // UAC 功能由 AC 接口声明 IAD（iFunction = AC 的 iInterface，同
-    // UvcDeviceHelper 的声明方式，bFirstInterface 由配置描述符生成时按接口号
-    // 回填）：复合设备（如 UVC+UAC 一体摄像头）里 usbccgp 只按 IAD 归并接口
-    // 组，UAC 组无 IAD 时 AC/AS 被拆成两个独立功能分别启动，usbaudio.sys
-    // 凑不齐 AC+AS 组合而启动失败（Windows 实测 CM_PROB_FAILED_START）。
-    // 音频没有 UVC 那种 "interface collection" 子类概念，bFunctionSubClass 填 0
-    ac_interface->interface_association_descriptor = IadDesc::make(
-            2, CC_AUDIO, 0, 0, ac->get_string_interface_value());
+    handler->setup_interface_handlers();
     return {};
 }
 
 std::error_code UacDeviceHelper::setup_speaker(std::shared_ptr<UsbDevice> device, std::uint8_t ac_interface_number,
                                                std::unique_ptr<AudioSink> sink,
                                                const UacDeviceConfig &config) {
-    // 按 interface_number 定位 AC/AS 两个相邻接口（不依赖数组下标，同 setup_microphone）
-    auto found = device->find_interfaces_by_number<2>(ac_interface_number);
-    if (!found[0] || !found[1]) {
+    if (!device) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    // 同 setup_microphone：处理器类型不符时直接报参数错误
-    if (device->handler && !std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)) {
+    // 兼容接口：装配逻辑已收敛到 UacSpeakerFunction
+    UacSpeakerFunction function(std::move(sink), config);
+    if (auto ec = attach_function(*device, function, ac_interface_number)) {
+        return ec;
+    }
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
+    if (!handler) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
-    auto *ac_interface = found[0];
-    auto *as_interface = found[1];
-
-    auto ac = ac_interface->with_handler<UacAudioControlHandler>();
-    auto as = as_interface->with_handler<UacAudioStreamingSinkHandler>(std::move(sink));
-
-    // 声道数：config 未指定（0）时从 sink 推断
-    auto resolved = config;
-    // 扬声器工厂强制 USB streaming 输入终端：AC 拓扑方向由 input_terminal_type
-    // 决定（build_class_descriptor 按它判断扬声器），调用方漏传会生成麦克风拓扑
-    // （IT=mic/OT=USB streaming）配 OUT 数据端点，Windows usbaudio 启动失败
-    resolved.input_terminal_type = TT_USB_STREAMING;
-    if (resolved.channels == 0) {
-        resolved.channels = as->get_sink()->current_format().channels;
-    }
-    ac->set_config(resolved);
-    as->set_ac_handler(ac.get());
-    ac->set_as_handler(as.get());
-
-    auto dh = device->handler ? std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler)
-                              : device->with_handler<SimpleVirtualDeviceHandler>();
-    // 扬声器收流（OUT）同样需要帧调度：立即回 RET 会让主机（usbip-win vhci
-    // 的发送节奏被 RET 反馈驱动）以为管道随时空闲而超发（实测 5 倍速灌入），
-    // 延迟响应把发送速率限制回 1 倍。Linux vhci 按自己的帧时钟发不受影响
-    dh->set_use_transfer_scheduler(true);
-    dh->setup_interface_handlers();
-    // IAD 的 iFunction 要用 AC 的 iInterface 索引，接口字符串在
-    // setup_interface_handlers 里才分配到设备字符串池，必须在其后填
-    // 同 setup_microphone：AC 接口声明 IAD，usbccgp 按 IAD 归并 UAC 组
-    ac_interface->interface_association_descriptor = IadDesc::make(
-            2, CC_AUDIO, 0, 0, ac->get_string_interface_value());
+    handler->setup_interface_handlers();
     return {};
 }
 
