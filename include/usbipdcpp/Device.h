@@ -73,7 +73,7 @@ struct USBIPDCPP_API UsbDevice {
      * @brief 按 interface_number 连续查找 N 个接口（first, first+1, ..., first+N-1）
      *
      * 复合设备里功能接口可能与其他功能交错（数组下标不连续），按 interface_number
-     * 定位才可靠（如 UvcDeviceHelper 找 VC/VS 两个相邻接口）。
+     * 定位才可靠（如 UVC 的 VC/VS 两个相邻接口）。
      * @tparam N 要找的接口数
      * @param first_interface_number 第一个接口的 interface_number
      * @return 找到的接口填指针、缺失的填 nullptr（N 个，按下标对应编号偏移）

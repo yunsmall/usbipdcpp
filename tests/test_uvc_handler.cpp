@@ -13,8 +13,11 @@
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
 #include "usbipdcpp/Interface.h"
 #include "usbipdcpp/protocol.h"
+#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
 #include "usbipdcpp/virtual_device/UvcConstants.h"
 #include "usbipdcpp/virtual_device/UvcVirtualInterfaceHandler.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/VirtualFunction.h"
 #include "usbipdcpp/virtual_device/video_sources/VideoSource.h"
 
 using namespace usbipdcpp;
@@ -439,7 +442,10 @@ TEST(TestUvcHandler, SetupRejectsForeignDeviceHandler) {
     device->assign_interface_numbers();
     device->handler = std::make_shared<ForeignDeviceHandler>(*device);
 
-    auto err = UvcDeviceHelper::setup(device, 0, std::make_unique<StubSource>());
+    auto err = [&] {
+        UvcCameraFunction function(std::make_unique<StubSource>());
+        return attach_function(*device, function, 0);
+    }();
     EXPECT_EQ(err, make_error_code(ErrorType::INVALID_ARG));
     EXPECT_EQ(device->interfaces[0].handler, nullptr);
     EXPECT_EQ(device->interfaces[1].handler, nullptr);
@@ -457,8 +463,12 @@ TEST(TestUvcHandler, SharedInterfaceStringIndependentOfArrayOrder) {
     interfaces[1].interface_number = 0;
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces));
 
-    auto err = UvcDeviceHelper::setup(device, 0, std::make_unique<StubSource>());
+    UvcCameraFunction function(std::make_unique<StubSource>());
+    auto err = attach_function(*device, function, 0);
     ASSERT_FALSE(err) << err.message();
+    auto *dh = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
+    ASSERT_NE(dh, nullptr);
+    dh->setup_interface_handlers();
 
     auto vs_index = device->interfaces[0].handler->get_string_interface_value();
     auto vc_index = device->interfaces[1].handler->get_string_interface_value();

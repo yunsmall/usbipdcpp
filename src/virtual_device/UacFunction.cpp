@@ -209,7 +209,8 @@ std::error_code UacSpeakerFunction::bind_interfaces(std::span<UsbInterface *> in
     }
     auto resolved = config;
     // 扬声器工厂强制 USB streaming 输入终端：AC 拓扑方向由 input_terminal_type
-    // 决定（见 UacDeviceHelper::setup_speaker 注释）
+    // 决定，调用方漏传会生成麦克风拓扑（IT=mic/OT=USB streaming）配 OUT 数据
+    // 端点，Windows usbaudio 启动失败
     resolved.input_terminal_type = TT_USB_STREAMING;
     if (resolved.channels == 0) {
         resolved.channels = streaming->get_sink()->current_format().channels;

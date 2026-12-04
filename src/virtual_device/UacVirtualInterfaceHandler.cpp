@@ -18,9 +18,7 @@
 #include "usbipdcpp/Session.h"
 #include "usbipdcpp/protocol.h"
 #include "spdlog/spdlog.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/VirtualFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
 namespace usbipdcpp {
 
@@ -1163,48 +1161,6 @@ data_type UacAudioStreamingSinkHandler::request_get_descriptor(std::uint8_t type
         return class_desc;
     }
     return VirtualInterfaceHandler::request_get_descriptor(type, language_id, descriptor_length, p_status);
-}
-
-// ==================== UacDeviceHelper ====================
-
-std::error_code UacDeviceHelper::setup_microphone(std::shared_ptr<UsbDevice> device,
-                                                  std::uint8_t ac_interface_number,
-                                                  std::unique_ptr<AudioSource> source,
-                                                  const UacDeviceConfig &config) {
-    if (!device) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    // 兼容接口：装配逻辑已收敛到 UacMicrophoneFunction，helper 只负责绑定后
-    // 补一次 setup（复合设备的多个 helper 会重复调用，字符串/端点注册幂等）
-    UacMicrophoneFunction function(std::move(source), config);
-    if (auto ec = attach_function(*device, function, ac_interface_number)) {
-        return ec;
-    }
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
-    if (!handler) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    handler->setup_interface_handlers();
-    return {};
-}
-
-std::error_code UacDeviceHelper::setup_speaker(std::shared_ptr<UsbDevice> device, std::uint8_t ac_interface_number,
-                                               std::unique_ptr<AudioSink> sink,
-                                               const UacDeviceConfig &config) {
-    if (!device) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    // 兼容接口：装配逻辑已收敛到 UacSpeakerFunction
-    UacSpeakerFunction function(std::move(sink), config);
-    if (auto ec = attach_function(*device, function, ac_interface_number)) {
-        return ec;
-    }
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
-    if (!handler) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    handler->setup_interface_handlers();
-    return {};
 }
 
 } // namespace usbipdcpp

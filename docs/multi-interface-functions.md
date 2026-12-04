@@ -103,6 +103,10 @@ public:
 等于 `interface_count()`；功能内部直接 `with_handler` 并建立 handler 之间
 的引用，调用方不需要知道 `set_xxx_handler` 的名字。
 
+完整可运行示例见 `examples/custom_function/custom_function_main.cpp`
+（`mock_custom_function`）：一个厂商私有双接口功能，控制接口响应
+GET_VERSION，数据接口 Bulk 回显，演示 handler 互连、IAD 和设备类声明。
+
 ## IAD：接口关联描述符
 
 多接口功能要在 Windows 上被识别为**复合设备**必须有 IAD（接口关联描述符，
@@ -163,11 +167,32 @@ handler 时自动创建 `MSOSSimpleVirtualDeviceHandler`。
 - 跳号/自定义编号的设备（如模拟真实设备的布局）手动填 `interface_number`，
   但同一功能的接口编号仍必须连续（IAD 的硬性要求）。
 
-## 旧 helper 的兼容
+## 从旧 helper 迁移
 
-`UvcDeviceHelper::setup`、`UacDeviceHelper::setup_microphone/setup_speaker`
-保留，内部已改为 `attach_function` 的薄封装；已有代码可以继续使用。新代码
-建议直接用 builder + Function。
+`UvcDeviceHelper` / `UacDeviceHelper` 已删除，原先的调用改为功能对象：
+
+```cpp
+// 原来：UvcDeviceHelper::setup(device, 0, std::move(source));
+UvcCameraFunction function(std::move(source));
+if (auto ec = attach_function(*device, function, 0); ec) {
+    return ec;
+}
+
+// 原来：UacDeviceHelper::setup_microphone(device, 0, std::move(source), config);
+UacMicrophoneFunction function(std::move(source), config);
+if (auto ec = attach_function(*device, function, 0); ec) {
+    return ec;
+}
+
+// 原来：UacDeviceHelper::setup_speaker(device, 0, std::move(sink), config);
+UacSpeakerFunction function(std::move(sink), config);
+if (auto ec = attach_function(*device, function, 0); ec) {
+    return ec;
+}
+```
+
+`attach_function` 不调用 setup：所有功能都绑定完后统一调用一次
+`setup_interface_handlers()`（新代码直接用 `VirtualDeviceBuilder` 更省事）。
 
 注意：`CdcAcm*InterfaceHandler::make_interface`、`Ecm*`、`Rndis*` 的
 `make_interface` 只返回接口模板，**不再自动带 IAD**（IAD 已收归功能）。

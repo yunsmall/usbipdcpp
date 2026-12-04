@@ -7,9 +7,7 @@
 #include "usbipdcpp/Session.h"
 #include "usbipdcpp/protocol.h"
 #include "spdlog/spdlog.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/VirtualFunction.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
 namespace usbipdcpp {
 
@@ -981,27 +979,6 @@ data_type UvcVideoStreamingHandler::request_get_descriptor(std::uint8_t type, st
         return class_desc_;
     }
     return VirtualInterfaceHandler::request_get_descriptor(type, language_id, descriptor_length, p_status);
-}
-
-// ==================== UvcDeviceHelper ====================
-
-std::error_code UvcDeviceHelper::setup(std::shared_ptr<UsbDevice> device, std::uint8_t vc_interface_number,
-                                       std::unique_ptr<VideoSource> source) {
-    if (!device) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    // 兼容接口：装配逻辑已收敛到 UvcCameraFunction，helper 只负责绑定后
-    // 补一次 setup（复合设备的多个 helper 会重复调用，字符串/端点注册幂等）
-    UvcCameraFunction function(std::move(source));
-    if (auto ec = attach_function(*device, function, vc_interface_number)) {
-        return ec;
-    }
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
-    if (!handler) {
-        return make_error_code(ErrorType::INVALID_ARG);
-    }
-    handler->setup_interface_handlers();
-    return {};
 }
 
 } // namespace usbipdcpp

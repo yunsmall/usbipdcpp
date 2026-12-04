@@ -1,6 +1,7 @@
-// mock_webcam（UVC 摄像头 + UAC 麦克风复合设备）装配层测试：两个功能 helper
-// 顺序装配到同一 UsbDevice 的布局正确性（接口号、IAD 归属、端点唯一性、handler
-// 类型）。各 handler 的行为已由 test_uvc_handler / test_uac_speaker_stream 覆盖
+// mock_webcam（UVC 摄像头 + UAC 麦克风复合设备）装配层测试：两个功能经
+// builder 装配到同一 UsbDevice 的布局正确性（接口号、IAD 归属、端点唯一性、
+// handler 类型）。各 handler 的行为已由 test_uvc_handler /
+// test_uac_speaker_stream 覆盖
 
 #include <gtest/gtest.h>
 
@@ -9,8 +10,11 @@
 #include <vector>
 
 #include "usbipdcpp/Device.h"
+#include "usbipdcpp/virtual_device/UacFunction.h"
 #include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
+#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
 #include "usbipdcpp/virtual_device/UvcVirtualInterfaceHandler.h"
+#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
 #include "usbipdcpp/virtual_device/video_sources/ColorBarSource.h"
 
@@ -23,51 +27,26 @@ struct WebcamTestEnv {
     std::shared_ptr<UsbDevice> device;
 
     WebcamTestEnv() {
-        // 端点布局照抄 mock_webcam_main：UVC VS 用 0x81、UAC AS 用 0x83
-        // （0x81 已被 UVC VS 占用，端点号设备内唯一，对齐内核 g_webcam 的
-        // uvc ep1 + uac ep2/3 分配）
-        std::vector<UsbInterface> interfaces = {
-                UsbInterface{.interface_class = 0x0E, .interface_subclass = 0x01, .interface_protocol = 0x01,
-                             .endpoints = {{UsbEndpoint{.address = 0x87, .attributes = 0x03,
-                                                        .max_packet_size = 16, .interval = 8}}}},
-                UsbInterface{.interface_class = 0x0E, .interface_subclass = 0x02, .interface_protocol = 0x01,
-                             .endpoints = {{}, {UsbEndpoint{.address = 0x81, .attributes = 0x01,
-                                                            .max_packet_size = 512, .interval = 1}}}},
-                UsbInterface{.interface_class = 0x01, .interface_subclass = 0x01, .interface_protocol = 0x00,
-                             .endpoints = {{UsbEndpoint{.address = 0x82, .attributes = 0x03,
-                                                        .max_packet_size = 2, .interval = 4}}}},
-                UsbInterface{.interface_class = 0x01, .interface_subclass = 0x02, .interface_protocol = 0x00,
-                             .endpoints = {{}, {UsbEndpoint{.address = 0x83, .attributes = 0x01,
-                                                            .max_packet_size = 192, .interval = 4}}}},
-        };
-
-        device = std::make_shared<UsbDevice>(UsbDevice{
-                .path = "/usbipdcpp/mock_webcam",
-                .busid = "1-1",
-                .bus_num = 1,
-                .dev_num = 1,
-                .speed = static_cast<std::uint32_t>(UsbSpeed::High),
-                .vendor_id = 0x1234,
-                .product_id = 0x5685,
-                .device_bcd = 0x0100,
-                .device_class = 0xEF, // Miscellaneous (IAD)：复合设备必须
-                .device_subclass = 0x02,
-                .device_protocol = 0x01,
-                .configuration_value = 1,
-                .num_configurations = 1,
-                .interfaces = interfaces,
-                .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::High),
-                .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::High),
-        });
-        device->assign_interface_numbers();
-        // 装配顺序同 mock_webcam_main：先 UVC 后 UAC（UAC 打开设备级调度器，
-        // UVC 等时 URB 不走调度器，互不影响，见 UvcDeviceHelper::setup 注释）。
-        // 构造函数里不能用 ASSERT（非 void 返回），装配失败用 EXPECT 报出
-        auto ec_uvc = UvcDeviceHelper::setup(device, 0, std::make_unique<ColorBarSource>(320, 240, 15));
-        EXPECT_EQ(ec_uvc, std::error_code());
-        auto ec_uac = UacDeviceHelper::setup_microphone(device, 2,
-                                                        std::make_unique<SineWaveSource>(440, std::vector<std::uint32_t>{48000}, 1, 0.5));
-        EXPECT_EQ(ec_uac, std::error_code());
+        // 与 mock_webcam_main 相同的装配流程：UVC(VC/VS) 接口 0-1 +
+        // UAC 麦克风(AC/AS) 接口 2-3。UAC AS 用 0x83 避开 UVC VS 的 0x81
+        // （端点号设备内唯一，对齐内核 g_webcam 的 uvc ep1 + uac ep2/3 分配）
+        auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5685)
+                             .set_path("/usbipdcpp/mock_webcam")
+                             .set_speed(UsbSpeed::High)
+                             .set_device_bcd(Version{1, 0, 0})
+                             .add(make_uvc_camera_function(std::make_unique<ColorBarSource>(320, 240, 15)))
+                             .add(make_uac_microphone_function(
+                                     std::make_unique<SineWaveSource>(440, std::vector<std::uint32_t>{48000}, 1, 0.5),
+                                     {}, UacFunctionEndpointConfig{.as_iso = 0x83}))
+                             .build();
+        if (!build) {
+            ADD_FAILURE() << "webcam build failed: " << build.error.message();
+            // 构造失败时给一个空壳，让各测试用自己的断言报告而不是解引用空指针
+            device = UsbDevice::make("1-1", 0x1234, 0x5685, std::vector<UsbInterface>(4));
+            device->assign_interface_numbers();
+            return;
+        }
+        device = std::move(build.device);
     }
 };
 

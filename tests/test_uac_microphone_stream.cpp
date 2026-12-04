@@ -16,8 +16,10 @@
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
 #include "usbipdcpp/protocol.h"
 #include "usbipdcpp/virtual_device/UacConstants.h"
+#include "usbipdcpp/virtual_device/UacFunction.h"
 #include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
+#include "usbipdcpp/virtual_device/VirtualFunction.h"
 #include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
 
 using namespace usbipdcpp;
@@ -71,8 +73,13 @@ std::shared_ptr<UsbDevice> make_mic_device_shell() {
 
 MicFixture make_mic_device_with(std::unique_ptr<AudioSource> source) {
     auto device = make_mic_device_shell();
-    EXPECT_FALSE(UacDeviceHelper::setup_microphone(device, 0, std::move(source)));
+    UacMicrophoneFunction function(std::move(source));
+    EXPECT_FALSE(attach_function(*device, function, 0));
     auto *dh = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
+    EXPECT_NE(dh, nullptr);
+    if (dh) {
+        dh->setup_interface_handlers();
+    }
     return {device, dh, {}, device->interfaces[1].endpoints[1][0]};
 }
 
@@ -238,12 +245,18 @@ TEST(TestUacMicrophoneStream, SetupRejectsForeignDeviceHandler) {
     auto device = make_mic_device_shell();
     device->handler = std::make_shared<ForeignDeviceHandler>(*device);
 
-    auto err = UacDeviceHelper::setup_microphone(device, 0, std::make_unique<ConstantSource>(0));
+    auto err = [&] {
+        UacMicrophoneFunction function(std::make_unique<ConstantSource>(0));
+        return attach_function(*device, function, 0);
+    }();
     EXPECT_EQ(err, make_error_code(ErrorType::INVALID_ARG));
     // 失败发生在装配任何接口之前：不能留下半装配状态
     EXPECT_EQ(device->interfaces[0].handler, nullptr);
     EXPECT_EQ(device->interfaces[1].handler, nullptr);
 
-    auto err_speaker = UacDeviceHelper::setup_speaker(device, 0, nullptr);
+    auto err_speaker = [&] {
+        UacSpeakerFunction function(nullptr);
+        return attach_function(*device, function, 0);
+    }();
     EXPECT_EQ(err_speaker, make_error_code(ErrorType::INVALID_ARG));
 }
