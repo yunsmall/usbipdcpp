@@ -156,6 +156,27 @@ TEST(TestUvcHandler, IsoInBeforeCommitStalls) {
     EXPECT_EQ(env.stub.submits.back().actual_length, 0u);
 }
 
+TEST(TestUvcHandler, NewConnectionKeepsCommittedFormat) {
+    // PROBE/COMMIT 是设备类状态，跨连接保留；streaming 是会话状态，断开后
+    // 必须停。重连后不重新 COMMIT 也能按上次协商的格式 SET_INTERFACE(1)。
+    UvcTestEnv env;
+    env.start_streaming();
+
+    env.handler.on_disconnection(env.ec);
+    ASSERT_FALSE(env.ec);
+    env.handler.on_new_connection(env.stub, env.ec);
+    ASSERT_FALSE(env.ec);
+
+    std::uint32_t status = 0xFFFFFFFF;
+    EXPECT_EQ(env.handler.request_get_interface(&status), 0); // 流已停
+
+    env.handler.request_set_interface(1, &status);
+    EXPECT_EQ(status, 0u);
+    EXPECT_EQ(env.handler.request_get_interface(&status), 1); // committed_ 仍在
+
+    env.handler.on_disconnection(env.ec);
+}
+
 TEST(TestUvcHandler, IsoInServesFrameWithHeaders) {
     // 开流后 iso IN 从源取帧拆包：每包 2 字节 payload header + 数据，
     // 首包带 FID 位、末包带 EOF 位（单包传完整帧），iso 描述符 status 清零

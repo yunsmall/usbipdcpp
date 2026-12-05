@@ -26,6 +26,45 @@ class StringPool;
  *       make_interface 只返回描述符正确的 UsbInterface，handler 由调用方在
  *       设备创建完成（接口对象入 device->interfaces、地址稳定）后通过
  *       device->interfaces[i].with_handler<T>(...) 绑定。
+ *
+ * @par 连接生命周期与设备状态（子类实现 on_new_connection / on_disconnection 时）
+ *      客户端连接、断开只表示会话更替，不是 USB 总线复位：usbip 服务端导出的
+ *      是同一台物理设备，客户端连上来不会重新上电或复位它。所以这两个回调里：
+ *      - **必须清**：与本会话绑定的资源——通道里的挂起 URB 和缓冲、后台线程/
+ *        定时器、流式游标/帧时钟/限速统计、指向旧 Session 的指针。它们引用的是
+ *        已经析构的 Session，留着会泄漏或 use-after-free。
+ *      - **不能清**：设备/类状态——配置值、接口 alternate setting、端点 halt、
+ *        HID 的协议/idle rate、UVC 的 PROBE/COMMIT、RNDIS 的状态机/包过滤、
+ *        UAC 的 mute/volume、远端唤醒、U1/U2、SET_SEL、SET_ISOCH_DELAY。
+ *        真实设备跨连接保留这些值，只由主机的标准/类请求（SET_CONFIGURATION、
+ *        SET_INTERFACE、SET_PROTOCOL、RNDIS HALT 等）改变；在连接事件里清掉
+ *        会让新主机看到一个“被偷偷复位”的设备，与标准 usbip 服务端不一致。
+ *      - **例外**：上一台主机发到一半、无法续传的传输状态（如 MSC Bulk-Only
+ *        的 CBW/staging）必须在断连时丢弃，否则新会话无法安全开始。这类状态
+ *        不是主机可查询的设备状态，清理时要在实现处写清理由。
+ *
+ *      @par 子类写法
+ *      会话资源的生命周期交给基类和通道 helper，不要在连接回调里改设备状态：
+ *      @code
+ *      void MyHandler::on_new_connection(TransferResponder &r, error_code &ec) {
+ *          VirtualInterfaceHandler::on_new_connection(r, ec); // 先绑 responder
+ *          channel.on_new_connection(&r);                    // 重建会话资源
+ *          streaming_ = false;                               // 会话状态，复位
+ *          // 不要动 alt/halt/HID 协议/UVC COMMIT/RNDIS state 等设备状态
+ *      }
+ *      void MyHandler::on_disconnection(error_code &ec) {
+ *          channel.on_disconnection();                       // 清挂起 URB/缓冲
+ *          stop_worker_and_timers();                         // 停后台活动
+ *          VirtualInterfaceHandler::on_disconnection(ec);    // 最后清 responder
+ *      }
+ *      @endcode
+ *      设备/类状态请在对应的请求处理里改：SET_CONFIGURATION/SET_INTERFACE 走
+ *      request_set_interface，HID 走 request_set_protocol/request_set_idle，
+ *      RNDIS 走 INITIALIZE/SET_CURRENT_PACKET_FILTER/HALT。判断标准：某个值
+ *      是否会出现在新主机枚举后的 GET_* 应答里？会 → 不能在连接回调里清；
+ *      只影响上一个会话的 URB/线程/缓冲 → 必须清。
+ *      on_disconnection 可能在 on_new_connection 失败后的回滚路径被调用，
+ *      清理必须幂等，不能假设连接一定建立成功。
  */
 class USBIPDCPP_API VirtualInterfaceHandler : public AbstInterfaceHandler {
 public:
@@ -74,19 +113,29 @@ public:
      * @brief 新的客户端连接时会调这个函数
      * @param current_session
      * @param ec 发生的ec
-     * @note 子类重写时必须调用父类实现，在函数开头调用，父类会设置session指针
+     * @note 子类重写时必须调用父类实现，在函数开头调用，父类会设置session指针。
+     *       子类只在这里做“会话重建”：用 channel.on_new_connection(&current_session)
+     *       重绑通道、启动本会话线程、复位流式游标等会话状态；不要自己保存
+     *       responder（基类已保存），也不要动设备/类状态（alt、halt、HID 协议、
+     *       UVC PROBE/COMMIT、RNDIS 状态机等），清单和写法见类注释的
+     *       “连接生命周期与设备状态”。没有连接相关资源的接口不需要重写。
      */
     void on_new_connection(TransferResponder &current_session, error_code &ec) override {
         responder = &current_session;
-        // 新连接等价重新枚举：端点 halt 状态清零（USB 2.0 §9.4.5，
-        // 复位/重新配置后端点回到未 halt 状态）
-        for (auto &halted: endpoint_halted)
-            halted.store(false, std::memory_order_relaxed);
+        // 端点 halt 是设备状态，不随客户端连接复位：物理设备一直挂在
+        // 服务器上，新客户端连进来不会清它的 halt。新主机枚举时的
+        // SET_CONFIGURATION/SET_INTERFACE 会按 USB 2.0 §9.4.5 清 halt
+        // （见 VirtualDeviceHandler::reset_endpoint_halt_state 的调用）。
     }
 
     /**
      * @brief 当发生错误、客户端detach、主动关闭服务器等情况需要完全终止传输时会调用这个函数。被调用后不可以再提交消息。
-     * @note 子类重写时必须调用父类实现，在函数末尾调用，父类会清理session指针
+     * @note 子类重写时必须调用父类实现，在函数末尾调用，父类会清理session指针。
+     *       子类在这里清会话资源：channel.on_disconnection() 丢掉挂起 URB/缓冲，
+     *       停掉本会话启动的线程/定时器，复位流式游标；清理要幂等（回滚路径
+     *       可能在连接未完全建立时调用）。设备/类状态保留，等新主机用标准/
+     *       类请求改变（清单和写法见类注释）。
+     *       只有持有连接相关资源的接口才需要重写。
      */
     void on_disconnection(error_code &ec) override {
         responder = nullptr;
@@ -189,7 +238,9 @@ public:
      * @return 是否真的取消了挂起的 URB（false 表示已完成或不在本接口）
      * @note 设备级 UNLINK 遍历所有接口汇总结果后只提交一条 RET_UNLINK；
      *       多接口设备（CDC/ECM/RNDIS 等）若每个接口各自应答，主机会收到
-     *       多条相同 cmd_seqnum 的 RET_UNLINK，协议错乱
+     *       多条相同 cmd_seqnum 的 RET_UNLINK，协议错乱。
+     *       只有会挂起主机 URB 的接口（使用 In/Out 通道或自己的挂起队列）
+     *       才需要重写；不挂起 URB 的接口保持默认返回 false 即可。
      */
     virtual bool cancel_pending_urb(std::uint32_t unlink_seqnum) {
         (void) unlink_seqnum;

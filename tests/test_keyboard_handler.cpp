@@ -7,8 +7,10 @@
 #include "usbipdcpp/Interface.h"
 #include "usbipdcpp/virtual_device/HidConstants.h"
 #include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
+#include "test_utils.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::test;
 
 namespace {
 
@@ -145,6 +147,32 @@ TEST(TestKeyboardHandler, SetProtocolRejectsInvalidValue) {
     EXPECT_NE(status, 0u); // StatusEPIPE
     status = 0;
     EXPECT_EQ(env.handler.request_get_protocol(&status), 1); // 仍为 Report
+}
+
+// HID 协议和 idle 是设备状态：客户端重连不会复位设备，跨会话保留
+TEST(TestKeyboardHandler, NewConnectionKeepsProtocolAndIdleState) {
+    KeyboardTestEnv env;
+    std::uint32_t status = 0;
+    env.handler.request_set_protocol(static_cast<std::uint16_t>(HIDProtocolType::Boot), &status);
+    ASSERT_EQ(status, 0u);
+    env.handler.request_set_idle(32, &status);
+    ASSERT_EQ(status, 0u);
+
+    CaptureResponder stub;
+    error_code ec;
+    env.handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    status = 0xFFFFFFFF;
+    EXPECT_EQ(env.handler.request_get_protocol(&status),
+              static_cast<std::uint8_t>(HIDProtocolType::Boot));
+    EXPECT_EQ(status, 0u);
+    auto idle = env.handler.request_get_idle(0, 0, 1, &status);
+    EXPECT_EQ(status, 0u);
+    ASSERT_EQ(idle.size(), 1u);
+    EXPECT_EQ(idle[0], 32u);
+
+    env.handler.on_disconnection(ec);
 }
 
 // Report 协议保持 9 字节报告（首字节 Report ID=1）

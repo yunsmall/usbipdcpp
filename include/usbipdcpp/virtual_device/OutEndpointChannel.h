@@ -8,10 +8,10 @@
 #include <optional>
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/Session.h"
 #include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/protocol.h"
 #include "usbipdcpp/type.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
 
 namespace usbipdcpp {
 

@@ -26,6 +26,10 @@ class TransferResponder;
  * "完成→重提交"循环失去总线节流会失控（实测 UAC 虚拟设备超发 158 倍）。
  * 本类用事件驱动的定时器模拟帧节奏，控制 URB 的服务时机。
  *
+ * 只有需要模拟帧节奏的设备（典型如 UAC 等时流）才启用；控制/bulk/中断
+ * 设备不需要任何接入代码，调度线程也不会启动（VirtualDeviceHandler 默认
+ * 关闭，功能在 configure_device_handler 里按需 set_use_transfer_scheduler）。
+ *
  * 在自定义 VirtualInterfaceHandler 中的典型用法：
  *   0. 实例由 VirtualDeviceHandler 持有，handler 通过
  *      device_handler->get_transfer_scheduler() 访问

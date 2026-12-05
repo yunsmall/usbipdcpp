@@ -660,7 +660,7 @@ TEST(VirtualDeviceStandard, SetConfigurationZeroUnconfiguresDevice) {
     device_handler->on_new_connection(stub, ec);
     ASSERT_FALSE(ec);
 
-    // 新连接 = 总线复位，设备未配置
+    // 设备刚创建，尚未配置
     std::uint32_t status = 1;
     EXPECT_EQ(device_handler->request_get_configuration(&status), 0);
 
@@ -748,6 +748,72 @@ TEST(VirtualDeviceStandard, SetConfigurationResetsAlternateSettings) {
     EXPECT_EQ(stub.submits[1].status, 0u);
     EXPECT_EQ(device->interfaces[0].current_altsetting, 0);
     EXPECT_EQ(alt_handler->last_alt, 0);
+
+    device_handler->on_disconnection(ec);
+}
+
+TEST(VirtualDeviceStandard, NewConnectionKeepsUsbDeviceState) {
+    // 标准 usbip 服务端导出的是同一台设备，客户端连接不会复位它：配置、
+    // 接口 alt 等设备状态跨会话保留，等新主机枚举发 SET_CONFIGURATION 时
+    // 才按 USB 2.0 §9.1.1.5/§9.6.5 复位到默认值。
+    UsbInterface intf{};
+    intf.endpoints = {
+            {{.address = 0x81,
+              .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+              .max_packet_size = 64,
+              .interval = 0}},
+            {{.address = 0x82,
+              .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+              .max_packet_size = 64,
+              .interval = 0}},
+    };
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
+    auto alt_handler = device->interfaces[0].with_handler<AltProbeHandler>();
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->setup_interface_handlers();
+
+    GenericTransferOperator op;
+    CaptureResponder stub;
+    error_code ec;
+    device_handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // SET_CONFIGURATION(1) 后切到 alt 1
+    SetupPacket set_cfg{.request_type = 0x00, .request = 9, .value = 1, .index = 0, .length = 0};
+    SetupPacket set_intf{.request_type = 0x01, .request = 11, .value = 1, .index = 0, .length = 0};
+    send_control(*device_handler, op, 1, UsbIpDirection::Out, 0, set_cfg);
+    send_control(*device_handler, op, 2, UsbIpDirection::Out, 0, set_intf);
+    ASSERT_EQ(stub.submits.size(), 2u);
+    EXPECT_EQ(device->interfaces[0].current_altsetting, 1);
+    EXPECT_EQ(alt_handler->last_alt, 1);
+
+    // 端点 halt 也是设备状态，连接断开/重连不清
+    std::uint32_t halt_status = 1;
+    alt_handler->request_endpoint_set_feature(SetupPacket::USB_ENDPOINT_HALT, 0x82, &halt_status);
+    ASSERT_EQ(halt_status, 0u);
+    EXPECT_TRUE(alt_handler->is_endpoint_halted(0x82));
+
+    device_handler->on_disconnection(ec);
+
+    // 新会话：设备状态保留（就像物理设备一直挂在服务器上）
+    CaptureResponder second;
+    device_handler->on_new_connection(second, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_EQ(device->interfaces[0].current_altsetting, 1);
+    EXPECT_TRUE(alt_handler->is_endpoint_halted(0x82));
+
+    SetupPacket get_cfg{.request_type = 0x80, .request = 8, .value = 0, .index = 0, .length = 1};
+    send_control(*device_handler, op, 3, UsbIpDirection::In, 1, get_cfg);
+    ASSERT_EQ(second.submits.size(), 1u);
+    EXPECT_EQ(ret_submit_data(second.submits[0]), data_type{1});
+
+    // 新主机枚举发 SET_CONFIGURATION，按规范把接口复位到 alt 0 并清 halt
+    send_control(*device_handler, op, 4, UsbIpDirection::Out, 0, set_cfg);
+    ASSERT_EQ(second.submits.size(), 2u);
+    EXPECT_EQ(second.submits[1].status, 0u);
+    EXPECT_EQ(device->interfaces[0].current_altsetting, 0);
+    EXPECT_EQ(alt_handler->last_alt, 0);
+    EXPECT_FALSE(alt_handler->is_endpoint_halted(0x82));
 
     device_handler->on_disconnection(ec);
 }
@@ -1730,9 +1796,10 @@ TEST(VirtualDeviceStandard, ControlRequestToMissingEndpointStalls) {
     handler->on_disconnection(ec);
 }
 
-TEST(VirtualDeviceStandard, NewConnectionResetsDeviceRuntimeState) {
-    // 新连接等价于总线复位（USB 2.0 §9.2.1）；§9.1.1.6 要求复位后远程唤醒
-    // 禁用，U1/U2 Enable、SET_SEL、SET_ISOCH_DELAY 保存的值也不能残留
+TEST(VirtualDeviceStandard, NewConnectionKeepsDeviceRuntimeState) {
+    // 标准 usbip 服务端导出的是同一台设备，客户端连接不会复位它：
+    // U1/U2 Enable、SET_SEL、SET_ISOCH_DELAY 这些运行状态跨会话保留，
+    // 由新主机通过标准请求（如 SET_CONFIGURATION）显式改变。
     DeviceEnv ss(UsbSpeed::Super, {3, 0, 0});
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -1757,19 +1824,25 @@ TEST(VirtualDeviceStandard, NewConnectionResetsDeviceRuntimeState) {
     status = 0;
     EXPECT_EQ(ss.handler->request_get_status(&status), 0x000C);
 
-    // 断开后重新连接：所有运行时状态清零
+    // 断开后重新连接：设备状态保留
     ss.handler->on_disconnection(ec);
     ss.handler->on_new_connection(stub, ec);
     ASSERT_FALSE(ec);
 
     status = 0;
+    EXPECT_EQ(ss.handler->request_get_status(&status), 0x000C);
+    EXPECT_EQ(ss.handler->get_u1_system_exit_latency(), 1);
+    EXPECT_EQ(ss.handler->get_u1_device_to_host_latency(), 2);
+    EXPECT_EQ(ss.handler->get_u2_system_exit_latency(), 3);
+    EXPECT_EQ(ss.handler->get_u2_device_to_host_latency(), 4);
+    EXPECT_EQ(ss.handler->get_isoch_delay_ns(), 321);
+
+    // 新主机枚举发 SET_CONFIGURATION：U1/U2 Enable 只在 Configured 状态有效
+    send_control(*ss.handler, op, 2, UsbIpDirection::Out, 0, set_cfg);
+    ASSERT_EQ(stub.submits.size(), 2u);
+    EXPECT_EQ(stub.submits[1].status, 0u);
+    status = 0;
     EXPECT_EQ(ss.handler->request_get_status(&status), 0u);
-    EXPECT_EQ(status, 0u);
-    EXPECT_EQ(ss.handler->get_u1_system_exit_latency(), 0);
-    EXPECT_EQ(ss.handler->get_u1_device_to_host_latency(), 0);
-    EXPECT_EQ(ss.handler->get_u2_system_exit_latency(), 0);
-    EXPECT_EQ(ss.handler->get_u2_device_to_host_latency(), 0);
-    EXPECT_EQ(ss.handler->get_isoch_delay_ns(), 0);
 
     ss.handler->on_disconnection(ec);
 }

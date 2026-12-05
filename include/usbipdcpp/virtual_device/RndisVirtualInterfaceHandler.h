@@ -124,8 +124,10 @@ protected:
     void enqueue_response(data_type &&response);
     /// 查询 OID 返回数据区字节；未知 OID 返回空（组装 NOT_SUPPORTED 的 QUERY_C）
     data_type query_oid(std::uint32_t oid);
-    /// 复位设备状态（HALT/断连）：回 UNINITIALIZED 并清空响应队列
+    /// HALT 请求：回 UNINITIALIZED、清包过滤和响应队列（RNDIS 规范的设备状态复位）
     void reset_device_state();
+    /// 连接/断连时只清会话资源：旧主机未取走的响应队列；类状态保留
+    void clear_session_state();
 };
 
 /**

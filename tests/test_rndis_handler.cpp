@@ -575,9 +575,10 @@ TEST(TestRndisHandler, UnlinkPendingInRequest) {
     EXPECT_TRUE(env.stub.submits.empty());
 }
 
-TEST(TestRndisHandler, DisconnectResetsStateAndChannels) {
-    // 断连：状态机复位（UNINITIALIZED、响应队列清空、数据闸门关），
-    // 重连后从干净状态开始
+TEST(TestRndisHandler, DisconnectKeepsClassStateButClearsSession) {
+    // 断连只清会话资源（通道、旧主机没取走的响应）；RNDIS 状态机和包过滤
+    // 是设备类状态，和物理设备一样跨连接保留，由新主机的 INIT/SET_FILTER
+    // 或 HALT 请求改变。
     RndisTestEnv env;
     send_command(env, make_init_msg());
     get_response(env, 2);
@@ -589,19 +590,24 @@ TEST(TestRndisHandler, DisconnectResetsStateAndChannels) {
     std::error_code disc_ec;
     env.comm.on_disconnection(disc_ec);
     env.data.on_disconnection(disc_ec);
-    EXPECT_EQ(env.comm.get_state(), RndisState::Uninitialized);
-    EXPECT_FALSE(env.comm.is_data_enabled());
+    EXPECT_EQ(env.comm.get_state(), RndisState::DataInitialized);
+    EXPECT_TRUE(env.comm.is_data_enabled());
 
     // 断连状态下 send_frame 返回 0（头文件契约），数据不入队
     EXPECT_EQ(env.data.send_frame(data_type{1, 2, 3}), 0u);
 
-    // 重连：队列干净，无残留响应（INIT 从头开始）
+    // 重连：旧响应不残留（INIT 从头开始），类状态仍在
     std::error_code conn_ec;
     env.comm.on_new_connection(env.stub, conn_ec);
     env.data.on_new_connection(env.stub, conn_ec);
     send_command(env, make_init_msg());
     auto resp = get_response(env, 5);
     ASSERT_EQ(resp.size(), 52u); // 第一条就是 INIT_C，无残留
+
+    // 类状态复位走 HALT 请求（RNDIS 规范），不是连接事件
+    send_command(env, make_halt_msg());
+    EXPECT_EQ(env.comm.get_state(), RndisState::Uninitialized);
+    EXPECT_FALSE(env.comm.is_data_enabled());
 }
 
 namespace {

@@ -937,7 +937,9 @@ void UvcVideoStreamingHandler::handle_isochronous_transfer(std::uint32_t seqnum,
 
 void UvcVideoStreamingHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
-    committed_ = false;
+    // streaming_、帧游标、帧时钟是会话资源：旧会话的 URB 和帧缓冲已失效。
+    // committed_ 是 UVC PROBE/COMMIT 协商出的设备状态，和物理摄像头一样
+    // 跨连接保留，等新主机重新 PROBE/COMMIT 才改变。
     streaming_ = false;
     frame_offset_ = 0;
     current_fid_ = false;
@@ -945,8 +947,10 @@ void UvcVideoStreamingHandler::on_new_connection(TransferResponder &current_sess
 }
 
 void UvcVideoStreamingHandler::on_disconnection(error_code &ec) {
+    // 只停会话相关的流状态；committed_ 保留给下一个连接
     streaming_ = false;
-    committed_ = false;
+    frame_offset_ = 0;
+    current_fid_ = false;
     frame_started_at_ = {};
     VirtualInterfaceHandler::on_disconnection(ec);
 }

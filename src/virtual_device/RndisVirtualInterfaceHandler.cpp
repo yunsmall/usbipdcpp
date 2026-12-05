@@ -455,19 +455,27 @@ void RndisCommunicationInterfaceHandler::reset_device_state() {
     response_queue_.clear();
 }
 
+void RndisCommunicationInterfaceHandler::clear_session_state() {
+    // response_queue_ 里的响应属于刚断开的那个主机，不能留给下一个客户端；
+    // state_ / packet_filter_ 是 RNDIS 设备类状态，物理设备一直挂在服务器上，
+    // 客户端重连不会改变它们——由主机的 RNDIS_INITIALIZE /
+    // SET_CURRENT_PACKET_FILTER 或 HALT 请求改变。
+    response_queue_.clear();
+}
+
 void RndisCommunicationInterfaceHandler::on_new_connection(TransferResponder &current_session, std::error_code &ec) {
     // 父类先设 session 指针（通道应答请求要用），再绑定通道并重置断连状态。
-    // 新客户端是全新的 RNDIS 会话：状态机从 UNINITIALIZED 开始
+    // 旧主机的响应不带给新主机；RNDIS 状态机/包过滤跨连接保留。
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
-    reset_device_state();
+    clear_session_state();
     notification_channel.on_new_connection(&current_session);
 }
 
 void RndisCommunicationInterfaceHandler::on_disconnection(std::error_code &ec) {
-    // 先清通道（缓冲 + 挂起请求，TransferHandle 析构自动释放）并复位状态机，
-    // 再调父类清 session
+    // 先清通道（缓冲 + 挂起请求，TransferHandle 析构自动释放），并丢掉
+    // 旧主机没取走的响应；类状态保留，再调父类清 session。
     notification_channel.on_disconnection();
-    reset_device_state();
+    clear_session_state();
     VirtualInterfaceHandler::on_disconnection(ec);
 }
 

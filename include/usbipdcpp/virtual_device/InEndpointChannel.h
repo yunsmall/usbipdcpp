@@ -10,9 +10,9 @@
 #include <unordered_map>
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/Session.h"
 #include "usbipdcpp/protocol.h"
 #include "usbipdcpp/utils/RingBuffer.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
 
 namespace usbipdcpp {
 

@@ -34,10 +34,17 @@ public:
      * @brief 新的客户端连接时会调这个函数
      * @param current_session
      * @param ec 发生的ec
+     * @note 只做会话重建：绑定 responder、启动调度器、通知各接口重建会话
+     *       资源（见 VirtualInterfaceHandler 类注释的“连接生命周期与设备
+     *       状态”）。客户端连接不是 USB 复位，不重置配置值、接口 alt、
+     *       端点 halt、远端唤醒/U1/U2/SET_SEL/SET_ISOCH_DELAY 等设备状态；
+     *       这些由新主机枚举时的标准请求改变。
      */
     void on_new_connection(TransferResponder &current_session, error_code &ec) override;
     /**
      * @brief 当发生错误、客户端detach、主动关闭服务器等情况需要完全终止传输时会调用这个函数。被调用后不可以再提交消息
+     * @note 停调度器并通知各接口清会话资源；不重置设备/类状态（同
+     *       on_new_connection，见 VirtualInterfaceHandler 类注释）。
      */
     void on_disconnection(error_code &ec) override;
 

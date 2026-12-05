@@ -288,25 +288,12 @@ std::optional<IadDesc> VirtualDeviceHandler::get_interface_association(
 
 void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     AbstDeviceHandler::on_new_connection(current_session, ec);
-    // 新会话等价于总线复位：设备回到未配置状态（USB 2.0 §9.2.1 复位后
-    // 设备未配置），接口回到默认的 alternate setting 0（§9.6.5）
-    current_configuration = 0;
-    // USB 2.0 §9.1.1.6：复位后远程唤醒必须禁用；U1/U2 Enable、SET_SEL 与
-    // SET_ISOCH_DELAY 保存的值同样是上一次连接的主机设置的运行时状态，
-    // 复位后不能残留给下一个客户端。self-powered（bit0）是设备能力，保留
-    device_status &= static_cast<std::uint16_t>(
-            ~(DEVICE_STATUS_REMOTE_WAKEUP | DEVICE_STATUS_U1_ENABLE | DEVICE_STATUS_U2_ENABLE |
-              DEVICE_STATUS_LTM_ENABLE));
-    isoch_delay_ns = 0;
-    u1_system_exit_latency = 0;
-    u1_device_to_host_latency = 0;
-    u2_system_exit_latency = 0;
-    u2_device_to_host_latency = 0;
-    for (auto &intf: handle_device.interfaces) {
-        intf.current_altsetting = 0;
-    }
-    // 先启动设备级传输调度器：ISO URB 入队后由它按帧节奏延迟响应
-    // （对齐 vudc 的 v_start_timer）。仅启用调度器的设备启动线程
+    // 新的客户端连接不等价于设备复位：标准 usbip 服务端导出的是同一台
+    // 设备，客户端连接进来不会重新上电或复位它（stub 只 claim 端口，不调
+    // usb_reset_device）。设备级状态（配置、接口 alt、halt、特性位）因此
+    // 跨会话保留；新主机枚举时发 SET_CONFIGURATION，标准请求路径会按
+    // USB 2.0 §9.1.1.5/§9.6.5 把接口复位到 alt 0 并清 halt。
+    // 这里只负责会话资源：绑定 responder、启动调度器、通知接口重建通道。
     if (use_transfer_scheduler) {
         transfer_scheduler.start();
     }

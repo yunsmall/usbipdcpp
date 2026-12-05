@@ -179,9 +179,9 @@ void KeyboardHandler::on_new_connection(TransferResponder &current_session, erro
         current_state_ = KeyboardState{};
         last_state_ = KeyboardState{};
     }
-    idle_speed_ = 1;
-    // HID 1.11 §7.2.6：重连（等价于设备重新上电）后回到 Report Protocol
-    boot_protocol_ = false;
+    // boot_protocol_ / idle_speed_ 是 HID 设备状态：新客户端连接不会复位
+    // 设备（物理设备一直挂在服务器上），它们由主机的 SET_PROTOCOL /
+    // SET_IDLE 改变，跨会话保留。
 
     send_thread_ = std::thread([this]() {
         while (!should_stop_) {
