@@ -4,8 +4,9 @@
 #include <cstring>
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
-array_data_type<usb_device_header_wire_size> usbipdcpp::device_header_to_wire(const UsbDevice &device) {
+array_data_type<usb_device_header_wire_size> usbipdcpp::usbip::device_header_to_wire(const UsbDevice &device) {
     array_data_type<256> path_buffer = {0};
     auto path_str = device.path.string();
     std::memcpy(path_buffer.data(), path_str.c_str(), std::min(path_str.size(), std::size(path_buffer) - 1));
@@ -20,7 +21,7 @@ array_data_type<usb_device_header_wire_size> usbipdcpp::device_header_to_wire(co
                             static_cast<std::uint8_t>(device.interfaces.size()));
 }
 
-data_type usbipdcpp::device_to_wire_with_interfaces(const UsbDevice &device) {
+data_type usbipdcpp::usbip::device_to_wire_with_interfaces(const UsbDevice &device) {
     auto result = to_network_data(device_header_to_wire(device));
     for (const auto &interface: device.interfaces) {
         auto bytes = interface_to_wire(interface);
@@ -29,7 +30,7 @@ data_type usbipdcpp::device_to_wire_with_interfaces(const UsbDevice &device) {
     return result;
 }
 
-void usbipdcpp::device_from_socket(UsbDevice &device, asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::device_from_socket(UsbDevice &device, asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     // 与 device_header_to_wire 对称（固定 312 字节）：path/busid 是 NUL 结尾的
     // 原始字节字符串，其余为网络序整数，最后 1 字节是接口计数。接口体不在此
     // 读取：import 响应的设备部分不含接口体（服务端只发头部），devlist 响应
@@ -55,7 +56,7 @@ void usbipdcpp::device_from_socket(UsbDevice &device, asio::ip::tcp::socket &soc
     device.interfaces.resize(interface_count);
 }
 
-array_data_type<4> usbipdcpp::interface_to_wire(const UsbInterface &interface) {
+array_data_type<4> usbipdcpp::usbip::interface_to_wire(const UsbInterface &interface) {
     // 协议中 OP_REP_DEVLIST 的接口结构就是 4 字节（类/子类/协议/padding），
     // 不含端点描述符：内核 usbip_common.h 的 struct usbip_usb_interface 只有
     // 这四个字段，usbipd 的 send_reply_devlist 也只发送该结构。端点在导入后
@@ -67,7 +68,7 @@ array_data_type<4> usbipdcpp::interface_to_wire(const UsbInterface &interface) {
     return result;
 }
 
-void usbipdcpp::interface_from_socket(UsbInterface &interface, asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::interface_from_socket(UsbInterface &interface, asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     // 4 字节：类/子类/协议 + 1 字节 padding，与 interface_to_wire 对称
     unsigned_integral_and_array_read_from_socket<1>(sock, ec, interface.interface_class,
                                                     interface.interface_subclass, interface.interface_protocol);

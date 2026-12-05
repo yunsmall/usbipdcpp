@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("mock_uvc_ffmpeg", "USB/IP virtual UVC camera — FFmpeg video source");

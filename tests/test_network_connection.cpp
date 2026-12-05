@@ -24,7 +24,7 @@
 #include "test_utils.h"
 
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;
@@ -36,7 +36,7 @@ TEST(TestNetworkConnection,ServerCanRestartAfterStop) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
 
     for (int round = 0; round < 2; round++) {
         ASSERT_FALSE(server.start(ep));
@@ -72,7 +72,7 @@ TEST(TestNetworkConnection,ServerCanStopWithoutConnection) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
 
     for (int round = 0; round < 3; round++) {
         ASSERT_FALSE(server.start(ep));
@@ -91,7 +91,7 @@ TEST(TestNetworkConnection,ManyStartStopCycles) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     for (int round = 0; round < 100; round++) {
         ASSERT_FALSE(server.start(ep));
         server.stop();
@@ -111,7 +111,7 @@ TEST(TestNetworkConnection,ServerCanRestartAfterAcceptError) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
     // 端口 0 由系统分配，start 后查询实际端口供子进程 connect
     const auto port = server.endpoint().port();
@@ -246,7 +246,7 @@ TEST(TestNetworkConnection,StopWithSilentClient) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
     asio::ip::tcp::socket client(io);
     ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
@@ -262,7 +262,7 @@ TEST(TestNetworkConnection,StopWithMultipleClients) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
 
     std::vector<asio::ip::tcp::socket> clients;
@@ -284,7 +284,7 @@ TEST(TestNetworkConnection,DisconnectRightAfterDevlistRequest) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
 
     for (int i = 0; i < 5; i++) {
@@ -311,7 +311,7 @@ TEST(TestNetworkConnection,StopDuringClientConnectRace) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     std::atomic_bool stop_flag = false;
     // 实际端口（端口 0 启动，由系统分配）在 start 返回后用 endpoint() 查询，
     // 经原子变量传给客户端线程；直接让客户端线程读 ep/endpoint() 会与
@@ -351,7 +351,7 @@ TEST(TestNetworkConnection,ManyQuickConnections) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
 
     for (int i = 0; i < 50; i++) {

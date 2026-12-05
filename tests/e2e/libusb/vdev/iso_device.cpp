@@ -34,6 +34,7 @@
 namespace {
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 constexpr std::uint8_t iso_attributes =
         static_cast<std::uint8_t>(EndpointAttributes::Isochronous) |

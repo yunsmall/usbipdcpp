@@ -8,6 +8,7 @@
 #include "usbipdcpp/transport/usbip/protocol.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 // 用于测试的 mock DeviceHandler
 class MockDeviceHandlerForTest : public AbstDeviceHandler {

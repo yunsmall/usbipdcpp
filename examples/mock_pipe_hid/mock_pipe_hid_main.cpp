@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 // ===== HID 键盘（Boot 协议，无 Report ID）=====
 // 标准 63 字节 Boot 键盘报告描述符：8 字节 IN 报告（modifier + 保留 + 6 键）

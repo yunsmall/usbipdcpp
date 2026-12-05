@@ -8,6 +8,7 @@
 #include "usbipdcpp/usbipdcpp_core.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("mock_msc", "USB/IP virtual USB flash drive");

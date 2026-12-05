@@ -21,7 +21,7 @@
 #include "usbipdcpp/core/Device.h"
 
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 class Session;
 
 /**

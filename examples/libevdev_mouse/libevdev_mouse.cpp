@@ -1,6 +1,8 @@
 #include "libevdev_mouse.h"
 #include "usbipdcpp/transport/usbip/Session.h"
 
+using namespace usbipdcpp::usbip;
+
 namespace usbipdcpp {
 
 void LibevdevMouseInterfaceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {

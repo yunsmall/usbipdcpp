@@ -18,6 +18,7 @@
 #include "Mouse.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 using namespace usbipdcpp::umouse;
 
 static std::atomic_bool should_exit{false};

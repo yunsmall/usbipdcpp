@@ -44,6 +44,7 @@
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main() {
     // 1. 用 KeyboardHandler::make_interface 建 HID 键盘接口描述符模板
@@ -645,11 +646,11 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 
 | 类 | 说明 |
 |----|------|
-| `Server` | 主服务器类，管理设备列表并接受连接 |
-| `Session` | 表示客户端连接，处理USBIP协议 |
+| `usbip::Server` | 主服务器类，管理设备列表并接受连接 |
+| `usbip::Session` | 表示客户端连接，处理USBIP协议 |
 | `UsbDevice` | USB设备描述符和配置 |
 | `AbstDeviceHandler` | 所有设备处理器的抽象基类 |
-| `LibusbServer` | 物理USB设备转发服务器封装（基于libusb） |
+| `usbip::LibusbServer` | 物理USB设备转发服务器封装（基于libusb） |
 | `StringPool` | 每台虚拟设备内部的 USB 字符串描述符表（由设备 handler 自己持有） |
 
 ### 设备被移除后的释放语义

@@ -7,7 +7,7 @@
 #include "usbipdcpp/host/libusb/LibusbDeviceHandlerConfig.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 /**
  * @brief Result of device bind/unbind operations.

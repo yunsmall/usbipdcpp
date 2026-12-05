@@ -5,7 +5,7 @@
 
 #include "usbipdcpp/transport/usbip/protocol.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 SocketTransferSource::SocketTransferSource(asio::ip::tcp::socket &sock, std::size_t payload_length,
                                            int num_iso_packets) :

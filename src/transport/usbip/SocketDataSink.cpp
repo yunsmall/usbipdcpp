@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/transport/usbip/protocol.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 SocketDataSink::SocketDataSink(asio::ip::tcp::socket &sock) : sock_(sock) {
 }

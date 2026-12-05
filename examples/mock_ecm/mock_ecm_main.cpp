@@ -17,6 +17,7 @@
 #endif
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 namespace {
 

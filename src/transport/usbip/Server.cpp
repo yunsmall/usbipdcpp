@@ -17,12 +17,13 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/transport/usbip/Session.h"
+using namespace usbipdcpp::usbip;
 
-usbipdcpp::Server::Server(const ServerNetworkConfig &network_config) :
+usbipdcpp::usbip::Server::Server(const ServerNetworkConfig &network_config) :
     network_config(std::move(network_config)) {
 }
 
-usbipdcpp::Server::Server(std::vector<UsbDevice> &&devices, ServerNetworkConfig network_config) :
+usbipdcpp::usbip::Server::Server(std::vector<UsbDevice> &&devices, ServerNetworkConfig network_config) :
     network_config(std::move(network_config)) {
     available_devices.reserve(devices.size());
     for (auto &device: devices) {
@@ -30,7 +31,7 @@ usbipdcpp::Server::Server(std::vector<UsbDevice> &&devices, ServerNetworkConfig 
     }
 }
 
-usbipdcpp::error_code usbipdcpp::Server::start(const asio::ip::tcp::endpoint &ep) {
+usbipdcpp::error_code usbipdcpp::usbip::Server::start(const asio::ip::tcp::endpoint &ep) {
     // 幂等防御：已在运行时直接返回成功（正常用法应避免 start 后再 start）
     if (running) {
         return {};
@@ -137,14 +138,14 @@ usbipdcpp::error_code usbipdcpp::Server::start(const asio::ip::tcp::endpoint &ep
     return {};
 }
 
-asio::ip::tcp::endpoint usbipdcpp::Server::endpoint() const {
+asio::ip::tcp::endpoint usbipdcpp::usbip::Server::endpoint() const {
     // 直接返回 start() 时记录的端点：运行期不触碰 acceptor，避免与网络
     // 线程的 async_accept 并发（共享对象并发不在 asio 保证内）。stop()
     // 后已置空（未监听语义）
     return actual_endpoint;
 }
 
-void usbipdcpp::Server::stop() {
+void usbipdcpp::usbip::Server::stop() {
     // 原子置停止标志：与 start()/accept_loop 的原子读写互不阻塞。
     if (!running.exchange(false)) {
         // 防御：即便从未运行，也确保不残留可 join 的线程。
@@ -240,7 +241,7 @@ void usbipdcpp::Server::stop() {
     spdlog::info("All sessions were successfully closed");
 }
 
-usbipdcpp::AddDeviceStatus usbipdcpp::Server::add_device(std::shared_ptr<UsbDevice> device) {
+usbipdcpp::usbip::AddDeviceStatus usbipdcpp::usbip::Server::add_device(std::shared_ptr<UsbDevice> device) {
     const std::string busid = device->busid;
     {
         // 查重与添加必须同一把锁内完成：并发下两个线程同时查到"空闲"然后
@@ -263,7 +264,7 @@ usbipdcpp::AddDeviceStatus usbipdcpp::Server::add_device(std::shared_ptr<UsbDevi
 }
 
 
-bool usbipdcpp::Server::has_bound_device_locked(const std::string &busid) const {
+bool usbipdcpp::usbip::Server::has_bound_device_locked(const std::string &busid) const {
     // 只要存了这个设备就是有设备，不管是在可用设备还是正在使用的设备
     for (auto &device: available_devices) {
         if (device->busid == busid) {
@@ -273,19 +274,19 @@ bool usbipdcpp::Server::has_bound_device_locked(const std::string &busid) const 
     return using_devices.contains(busid);
 }
 
-bool usbipdcpp::Server::has_bound_device(const std::string &busid) {
+bool usbipdcpp::usbip::Server::has_bound_device(const std::string &busid) {
     std::shared_lock lock(devices_mutex);
     return has_bound_device_locked(busid);
 }
 
-size_t usbipdcpp::Server::get_session_count() {
+size_t usbipdcpp::usbip::Server::get_session_count() {
     // 只统计仍存活的会话：已断开的会话在收尾时已被 remove_session 从表中
     // erase（失效的 weak_ptr 不残留），语义是"当前可用的连接数"
     std::lock_guard lock(session_list_mutex);
     return sessions.size();
 }
 
-void usbipdcpp::Server::print_bound_devices() {
+void usbipdcpp::usbip::Server::print_bound_devices() {
     std::shared_lock lock(devices_mutex);
 
     std::size_t device_index = 1;
@@ -304,7 +305,7 @@ void usbipdcpp::Server::print_bound_devices() {
     std::cout << std::endl;
 }
 
-void usbipdcpp::Server::add_observer(ServerObserver *observer) {
+void usbipdcpp::usbip::Server::add_observer(ServerObserver *observer) {
     if (!observer) {
         return;
     }
@@ -321,7 +322,7 @@ void usbipdcpp::Server::add_observer(ServerObserver *observer) {
     observers[observer_count++] = observer;
 }
 
-void usbipdcpp::Server::remove_observer(ServerObserver *observer) {
+void usbipdcpp::usbip::Server::remove_observer(ServerObserver *observer) {
     std::lock_guard lock(observers_mutex);
     for (std::size_t i = 0; i < observer_count; ++i) {
         if (observers[i] == observer) {
@@ -333,13 +334,13 @@ void usbipdcpp::Server::remove_observer(ServerObserver *observer) {
     }
 }
 
-std::size_t usbipdcpp::Server::observer_snapshot(std::array<ServerObserver *, MAX_OBSERVERS> &out) {
+std::size_t usbipdcpp::usbip::Server::observer_snapshot(std::array<ServerObserver *, MAX_OBSERVERS> &out) {
     std::lock_guard lock(observers_mutex);
     out = observers;
     return observer_count;
 }
 
-// bool usbipdcpp::Server::remove_device(const std::string &busid) {
+// bool usbipdcpp::usbip::Server::remove_device(const std::string &busid) {
 //     std::lock_guard lock(devices_mutex);
 //     for (auto it = available_devices.begin(); it != available_devices.end(); ++it) {
 //         if ((*it)->busid == busid) {
@@ -357,7 +358,7 @@ std::size_t usbipdcpp::Server::observer_snapshot(std::array<ServerObserver *, MA
 //     return false;
 // }
 
-usbipdcpp::Server::~Server() {
+usbipdcpp::usbip::Server::~Server() {
     // 析构不自动 stop：Server 生命周期由调用方管理（契约见 Server.h 类注释）。
     // 析构前必须已显式调用 stop()，否则运行中的网络线程仍 joinable 会
     // std::terminate，且存活会话析构时会通过回调访问已析构的 Server
@@ -382,42 +383,42 @@ void notify_each(const Snapshot &snapshot, std::size_t count, Fn &&fn) {
 }
 } // namespace
 
-void usbipdcpp::Server::notify_session_started(std::uint64_t session_id, const std::string &peer) {
+void usbipdcpp::usbip::Server::notify_session_started(std::uint64_t session_id, const std::string &peer) {
     std::array<ServerObserver *, MAX_OBSERVERS> snapshot{};
     const auto count = observer_snapshot(snapshot);
     notify_each(snapshot, count, [&](ServerObserver *observer) { observer->on_session_started(session_id, peer); });
 }
 
-void usbipdcpp::Server::notify_session_ended(std::uint64_t session_id) {
+void usbipdcpp::usbip::Server::notify_session_ended(std::uint64_t session_id) {
     std::array<ServerObserver *, MAX_OBSERVERS> snapshot{};
     const auto count = observer_snapshot(snapshot);
     notify_each(snapshot, count, [&](ServerObserver *observer) { observer->on_session_ended(session_id); });
 }
 
-void usbipdcpp::Server::notify_device_attached(const std::string &busid) {
+void usbipdcpp::usbip::Server::notify_device_attached(const std::string &busid) {
     std::array<ServerObserver *, MAX_OBSERVERS> snapshot{};
     const auto count = observer_snapshot(snapshot);
     notify_each(snapshot, count, [&](ServerObserver *observer) { observer->on_device_attached(busid); });
 }
 
-void usbipdcpp::Server::notify_device_released(const std::string &busid, DeviceReleaseReason reason) {
+void usbipdcpp::usbip::Server::notify_device_released(const std::string &busid, DeviceReleaseReason reason) {
     std::array<ServerObserver *, MAX_OBSERVERS> snapshot{};
     const auto count = observer_snapshot(snapshot);
     notify_each(snapshot, count, [&](ServerObserver *observer) { observer->on_device_released(busid, reason); });
 }
 
-void usbipdcpp::Server::notify_device_added(const std::string &busid) {
+void usbipdcpp::usbip::Server::notify_device_added(const std::string &busid) {
     std::array<ServerObserver *, MAX_OBSERVERS> snapshot{};
     const auto count = observer_snapshot(snapshot);
     notify_each(snapshot, count, [&](ServerObserver *observer) { observer->on_device_added(busid); });
 }
 
-void usbipdcpp::Server::notify_device_gone(const std::string &busid) {
+void usbipdcpp::usbip::Server::notify_device_gone(const std::string &busid) {
     // 从可用列表消失 = 设备被物理移除，与"正在被使用的设备被拔"同一语义
     notify_device_released(busid, DeviceReleaseReason::DeviceRemoved);
 }
 
-std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::Server::detach_available_device(const std::string &busid) {
+std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::usbip::Server::detach_available_device(const std::string &busid) {
     std::shared_ptr<UsbDevice> detached;
     {
         std::lock_guard lock(devices_mutex);
@@ -436,7 +437,7 @@ std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::Server::detach_available_device
     return detached;
 }
 
-void usbipdcpp::Server::remove_session(std::uint64_t id) {
+void usbipdcpp::usbip::Server::remove_session(std::uint64_t id) {
     {
         // 会话析构前调用（session 线程收尾），移除自身的 weak_ptr 记录
         std::lock_guard lock(session_list_mutex);
@@ -454,11 +455,11 @@ void usbipdcpp::Server::remove_session(std::uint64_t id) {
 }
 
 
-void usbipdcpp::Server::set_connection_filter(std::function<bool(const asio::ip::tcp::endpoint &)> filter) {
+void usbipdcpp::usbip::Server::set_connection_filter(std::function<bool(const asio::ip::tcp::endpoint &)> filter) {
     connection_filter = std::move(filter);
 }
 
-asio::awaitable<void> usbipdcpp::Server::accept_loop() {
+asio::awaitable<void> usbipdcpp::usbip::Server::accept_loop() {
     try {
         while (true) {
             if (!running) {
@@ -637,12 +638,12 @@ asio::awaitable<void> usbipdcpp::Server::accept_loop() {
     }
 }
 
-bool usbipdcpp::Server::is_device_using(const std::string &busid) {
+bool usbipdcpp::usbip::Server::is_device_using(const std::string &busid) {
     std::shared_lock lock(devices_mutex);
     return using_devices.contains(busid);
 }
 
-void usbipdcpp::Server::release_device(const std::string &busid) {
+void usbipdcpp::usbip::Server::release_device(const std::string &busid) {
     print_devices();
     SPDLOG_DEBUG("释放设备{}", busid);
     // 通知在锁外发出：回调里可以安全调用 Server 的查询接口（见 ServerObserver 注释）；
@@ -681,7 +682,7 @@ void usbipdcpp::Server::release_device(const std::string &busid) {
     }
 }
 
-std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::Server::try_moving_device_to_using(const std::string &wanted_busid) {
+std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::usbip::Server::try_moving_device_to_using(const std::string &wanted_busid) {
     std::lock_guard lock(devices_mutex);
     //找能用的设备
     for (auto i = available_devices.begin(); i != available_devices.end(); ++i) {
@@ -699,7 +700,7 @@ std::shared_ptr<usbipdcpp::UsbDevice> usbipdcpp::Server::try_moving_device_to_us
     return nullptr;
 }
 
-void usbipdcpp::Server::print_devices() {
+void usbipdcpp::usbip::Server::print_devices() {
     std::shared_lock guard(devices_mutex);
     spdlog::info("有{}个可用设备", available_devices.size());
     spdlog::info("有{}个正在使用的设备，分别为", using_devices.size());

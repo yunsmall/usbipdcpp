@@ -13,6 +13,7 @@
 
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 namespace {
 
@@ -49,15 +50,15 @@ void UsbIpHeaderBasic::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error
 array_data_type<calculate_total_size_with_array<
         decltype(UsbIpIsoPacketDescriptor::offset), decltype(UsbIpIsoPacketDescriptor::length),
         decltype(UsbIpIsoPacketDescriptor::actual_length), decltype(UsbIpIsoPacketDescriptor::status)>()>
-usbipdcpp::UsbIpIsoPacketDescriptor::to_bytes() const {
+usbipdcpp::usbip::UsbIpIsoPacketDescriptor::to_bytes() const {
     return to_network_array(offset, length, actual_length, status);
 }
 
-void usbipdcpp::UsbIpIsoPacketDescriptor::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::UsbIpIsoPacketDescriptor::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     unsigned_integral_read_from_socket(sock, ec, offset, length, actual_length, status);
 }
 
-std::vector<std::uint8_t> usbipdcpp::UsbIpResponse::OpRepDevlist::to_bytes() const {
+std::vector<std::uint8_t> usbipdcpp::usbip::UsbIpResponse::OpRepDevlist::to_bytes() const {
     std::vector<std::uint8_t> result = to_network_data(USBIP_VERSION, OP_REP_DEVLIST, status, device_count);
     for (auto &device: devices) {
         auto bytes = device_to_wire_with_interfaces(device);
@@ -107,8 +108,8 @@ void UsbIpResponse::OpRepDevlist::from_socket(asio::ip::tcp::socket &sock, usbip
 }
 
 
-usbipdcpp::UsbIpResponse::OpRepDevlist
-usbipdcpp::UsbIpResponse::OpRepDevlist::create_from_devices(const std::vector<std::shared_ptr<UsbDevice>> &devices) {
+usbipdcpp::usbip::UsbIpResponse::OpRepDevlist
+usbipdcpp::usbip::UsbIpResponse::OpRepDevlist::create_from_devices(const std::vector<std::shared_ptr<UsbDevice>> &devices) {
     std::vector<UsbDevice> ret_devices;
     ret_devices.reserve(devices.size());
     for (auto &device: devices) {
@@ -117,7 +118,7 @@ usbipdcpp::UsbIpResponse::OpRepDevlist::create_from_devices(const std::vector<st
     return {.status = 0, .device_count = static_cast<uint32_t>(ret_devices.size()), .devices = std::move(ret_devices)};
 }
 
-std::vector<std::uint8_t> usbipdcpp::UsbIpResponse::OpRepImport::to_bytes() const {
+std::vector<std::uint8_t> usbipdcpp::usbip::UsbIpResponse::OpRepImport::to_bytes() const {
     std::vector<std::uint8_t> result = to_network_data(USBIP_VERSION, OP_REP_IMPORT, status);
     if (status == 0) {
         if (device) {
@@ -160,17 +161,17 @@ void UsbIpResponse::OpRepImport::from_socket(asio::ip::tcp::socket &sock, usbipd
     }
 }
 
-usbipdcpp::UsbIpResponse::OpRepImport
-usbipdcpp::UsbIpResponse::OpRepImport::create_on_failure_with_status(std::uint32_t status) {
+usbipdcpp::usbip::UsbIpResponse::OpRepImport
+usbipdcpp::usbip::UsbIpResponse::OpRepImport::create_on_failure_with_status(std::uint32_t status) {
     return {.status = status, .device = {}};
 }
 
-usbipdcpp::UsbIpResponse::OpRepImport usbipdcpp::UsbIpResponse::OpRepImport::create_on_failure() {
+usbipdcpp::usbip::UsbIpResponse::OpRepImport usbipdcpp::usbip::UsbIpResponse::OpRepImport::create_on_failure() {
     return create_on_failure_with_status(static_cast<std::uint32_t>(OperationStatuType::NA));
 }
 
-usbipdcpp::UsbIpResponse::OpRepImport
-usbipdcpp::UsbIpResponse::OpRepImport::create_on_success(std::shared_ptr<UsbDevice> device) {
+usbipdcpp::usbip::UsbIpResponse::OpRepImport
+usbipdcpp::usbip::UsbIpResponse::OpRepImport::create_on_success(std::shared_ptr<UsbDevice> device) {
     return {.status = static_cast<std::uint32_t>(OperationStatuType::OK), .device = std::move(device)};
 }
 
@@ -227,8 +228,8 @@ void UsbIpResponse::UsbIpRetSubmit::from_socket(asio::ip::tcp::socket &sock, usb
 }
 
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(std::uint32_t seqnum, std::uint32_t status,
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(std::uint32_t seqnum, std::uint32_t status,
                                                             std::uint32_t actual_length, std::uint32_t start_frame,
                                                             std::uint32_t number_of_packets, TransferHandle transfer) {
     auto ret = UsbIpRetSubmit{.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_SUBMIT, seqnum),
@@ -241,8 +242,8 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(std::uint32_t seqnum
     return ret;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(std::uint32_t seqnum,
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(std::uint32_t seqnum,
                                                                             std::uint32_t actual_length) {
     auto ret = UsbIpRetSubmit{.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_SUBMIT, seqnum),
                               .status = static_cast<std::uint32_t>(UrbStatusType::StatusOK),
@@ -253,8 +254,8 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(std:
     return ret;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(std::uint32_t seqnum,
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(std::uint32_t seqnum,
                                                                                     std::uint32_t status,
                                                                                     std::uint32_t actual_length) {
     auto ret = UsbIpRetSubmit{.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_SUBMIT, seqnum),
@@ -266,8 +267,8 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_d
     return ret;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(std::uint32_t seqnum,
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(std::uint32_t seqnum,
                                                                                    std::uint32_t status,
                                                                                    std::uint32_t actual_length,
                                                                                    TransferHandle transfer) {
@@ -281,14 +282,14 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_i
     return ret;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_no_iso(
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_no_iso(
         std::uint32_t seqnum, std::uint32_t actual_length, TransferHandle transfer) {
     return create_ret_submit_with_status_and_no_iso(seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE),
                                                     actual_length, std::move(transfer));
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(std::uint32_t seqnum,
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(std::uint32_t seqnum,
                                                                                std::uint32_t actual_length) {
     auto ret = UsbIpRetSubmit{.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_SUBMIT, seqnum),
                               .status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE),
@@ -299,7 +300,7 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(s
     return ret;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
         std::uint32_t seqnum, std::uint32_t actual_length, TransferHandle transfer) {
     return create_ret_submit_with_status_and_no_iso(seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                                                     actual_length, std::move(transfer));
@@ -319,7 +320,7 @@ void UsbIpResponse::UsbIpRetUnlink::to_socket(asio::ip::tcp::socket &sock, error
     asio::write(sock, asio::buffer(to_bytes()), ec);
 }
 
-void usbipdcpp::UsbIpResponse::UsbIpRetUnlink::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::UsbIpResponse::UsbIpRetUnlink::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     // 与 to_bytes 对称：header 20 字节 + status 4 字节 + 24 字节 padding，
     // 凑齐内核 usbip_header 的 48 字节（ret_unlink 在 union 中只占 4 字节）。
     // command 由本函数设置，不读
@@ -331,20 +332,20 @@ void usbipdcpp::UsbIpResponse::UsbIpRetUnlink::from_socket(asio::ip::tcp::socket
     header.command = USBIP_RET_UNLINK;
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetUnlink
-usbipdcpp::UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(std::uint32_t seqnum, std::uint32_t status) {
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetUnlink
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(std::uint32_t seqnum, std::uint32_t status) {
     return {.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_UNLINK, seqnum), .status = status};
 }
 
-usbipdcpp::UsbIpResponse::UsbIpRetUnlink
-usbipdcpp::UsbIpResponse::UsbIpRetUnlink::create_ret_unlink_success(std::uint32_t seqnum) {
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetUnlink
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetUnlink::create_ret_unlink_success(std::uint32_t seqnum) {
     return {.header = UsbIpHeaderBasic::get_server_header(USBIP_RET_UNLINK, seqnum),
             .status = static_cast<std::uint32_t>(UrbStatusType::StatusOK)};
 }
 
 array_data_type<calculate_total_size_with_array<decltype(USBIP_VERSION), decltype(OP_REQ_DEVLIST),
                                                 decltype(UsbIpCommand::OpReqDevlist::status)>()>
-usbipdcpp::UsbIpCommand::OpReqDevlist::to_bytes() const {
+usbipdcpp::usbip::UsbIpCommand::OpReqDevlist::to_bytes() const {
     return to_network_array(USBIP_VERSION, OP_REQ_DEVLIST, status);
 }
 
@@ -358,7 +359,7 @@ void UsbIpCommand::OpReqDevlist::from_socket(asio::ip::tcp::socket &sock, usbipd
 array_data_type<calculate_total_size_with_array<decltype(USBIP_VERSION), decltype(OP_REQ_IMPORT),
                                                 decltype(UsbIpCommand::OpReqImport::status),
                                                 decltype(UsbIpCommand::OpReqImport::busid)>()>
-usbipdcpp::UsbIpCommand::OpReqImport::to_bytes() const {
+usbipdcpp::usbip::UsbIpCommand::OpReqImport::to_bytes() const {
     return to_network_array(USBIP_VERSION, OP_REQ_IMPORT, status, busid);
 }
 
@@ -366,7 +367,7 @@ void UsbIpCommand::OpReqImport::to_socket(asio::ip::tcp::socket &sock, error_cod
     asio::write(sock, asio::buffer(to_bytes()), ec);
 }
 
-void usbipdcpp::UsbIpCommand::OpReqImport::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::UsbIpCommand::OpReqImport::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     data_read_from_socket(sock, ec, status, busid);
     // 同 OpReqDevlist：不 assert status == 0——status 是请求里的保留字段，
     // 恶意客户端可发任意值，debug 构建下 assert 失败会让服务端崩溃
@@ -439,7 +440,7 @@ void UsbIpCommand::UsbIpCmdSubmit::from_socket(asio::ip::tcp::socket &sock, usbi
 array_data_type<calculate_total_size_with_array<decltype(UsbIpHeaderBasic{}.to_bytes()),
                                                 decltype(UsbIpCommand::UsbIpCmdUnlink::unlink_seqnum)>() +
                 24>
-usbipdcpp::UsbIpCommand::UsbIpCmdUnlink::to_bytes() const {
+usbipdcpp::usbip::UsbIpCommand::UsbIpCmdUnlink::to_bytes() const {
     return array_add_padding<24>(to_network_array(header.to_bytes(), unlink_seqnum));
 }
 
@@ -458,7 +459,7 @@ void UsbIpCommand::UsbIpCmdUnlink::from_socket(asio::ip::tcp::socket &sock, usbi
     header.command = USBIP_CMD_UNLINK;
 }
 
-usbipdcpp::UsbIpCommand::OpCmdVariant usbipdcpp::UsbIpCommand::get_op_from_socket(asio::ip::tcp::socket &sock,
+usbipdcpp::usbip::UsbIpCommand::OpCmdVariant usbipdcpp::usbip::UsbIpCommand::get_op_from_socket(asio::ip::tcp::socket &sock,
                                                                                   usbipdcpp::error_code &ec) {
     auto version = read_u16(sock, ec);
     if (ec) {
@@ -502,7 +503,7 @@ usbipdcpp::UsbIpCommand::OpCmdVariant usbipdcpp::UsbIpCommand::get_op_from_socke
     }
 }
 
-usbipdcpp::UsbIpCommand::CmdVariant usbipdcpp::UsbIpCommand::get_cmd_from_socket(asio::ip::tcp::socket &sock,
+usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_cmd_from_socket(asio::ip::tcp::socket &sock,
                                                                                  usbipdcpp::error_code &ec) {
     auto command = read_u32(sock, ec);
     if (ec) {

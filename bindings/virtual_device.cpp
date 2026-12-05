@@ -9,6 +9,8 @@
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/transport/usbip/Session.h"
 
+using namespace usbipdcpp::usbip;
+
 namespace py = pybind11;
 
 // Trampoline 类：允许 Python 继承 C++ 虚类

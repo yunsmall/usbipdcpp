@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/devices/GamepadHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("mock_gamepad", "USB/IP virtual gamepad device");

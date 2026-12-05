@@ -13,7 +13,7 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/error.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/core/transfer/TransferHandle.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
@@ -28,12 +28,8 @@
 #define USBIPDCPP_MAX_ISO_PACKETS 1024
 #endif
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 constexpr std::uint16_t USBIP_VERSION = 0x0111;
-
-
-class AbstDeviceHandler; // 前向声明
-class TransferOperator; // 前向声明
 
 
 constexpr std::uint16_t OP_REQ_DEVLIST = 0x8005;
@@ -191,7 +187,7 @@ namespace UsbIpCommand {
      * @param ec
      * @return 获取到的命令
      */
-    USBIPDCPP_USBIP_API usbipdcpp::UsbIpCommand::OpCmdVariant get_op_from_socket(asio::ip::tcp::socket &sock,
+    USBIPDCPP_USBIP_API usbipdcpp::usbip::UsbIpCommand::OpCmdVariant get_op_from_socket(asio::ip::tcp::socket &sock,
                                                                            usbipdcpp::error_code &ec);
 
 
@@ -201,7 +197,7 @@ namespace UsbIpCommand {
      * @param ec
      * @return 获取到的命令（只含固定头，payload 由 TransferSource 读取）
      */
-    USBIPDCPP_USBIP_API usbipdcpp::UsbIpCommand::CmdVariant
+    USBIPDCPP_USBIP_API usbipdcpp::usbip::UsbIpCommand::CmdVariant
     get_cmd_from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
 } // namespace UsbIpCommand
 

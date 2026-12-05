@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("multi_interface_hid", "USB/IP composite device: relative mouse + keyboard");

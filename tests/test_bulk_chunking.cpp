@@ -12,7 +12,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"

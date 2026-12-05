@@ -7,9 +7,9 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/Interface.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 /**
  * @brief OP_REP_DEVLIST / OP_REP_IMPORT 设备头部的固定长度（312 字节）

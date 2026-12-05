@@ -6,6 +6,8 @@
 #include "device_factory.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 
+using namespace usbipdcpp::usbip;
+
 int main(int argc, char **argv) {
     auto opts = make_example_options("multi_devices", "USB/IP multi-device server");
     opts.add_options()("n,count", "Number of virtual devices", cxxopts::value<int>()->default_value("10"));
@@ -22,7 +24,7 @@ int main(int argc, char **argv) {
     auto devices = DeviceFactory::create_devices(count);
 
     // 创建服务器
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
 
     // 将所有设备添加到服务器
     for (auto &device: devices) {

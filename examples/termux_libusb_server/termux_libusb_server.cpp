@@ -6,6 +6,7 @@
 #include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 auto listen_port_env = "USBIPDCPP_LISTEN_PORT";
 

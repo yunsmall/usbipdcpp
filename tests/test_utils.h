@@ -15,11 +15,13 @@
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
+
+using namespace usbipdcpp::usbip;
 
 namespace usbipdcpp {
 namespace test {

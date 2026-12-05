@@ -7,6 +7,7 @@
 #include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 #ifndef _WIN32
 #include <csignal>

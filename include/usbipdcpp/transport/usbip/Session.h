@@ -19,8 +19,11 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
 namespace usbipdcpp {
-class Server;
 class AbstDeviceHandler;
+}
+
+namespace usbipdcpp::usbip {
+class Server;
 
 /**
  * @brief 一个连接创建一个 Session，生命周期自管：session 线程持有 shared_ptr

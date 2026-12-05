@@ -74,12 +74,13 @@ Current paths before the directory reorganization:
 
 | Module | Current paths |
 |---|---|
-| core descriptors/device model | `include/usbipdcpp/{Device,Interface,Endpoint,SetupPacket}.h` |
-| core transfer contract | `include/usbipdcpp/TransferSource.h`, `include/usbipdcpp/transfer/` |
-| core abstract handlers | `include/usbipdcpp/DeviceHandler/`, `InterfaceHandler/` |
+| core descriptors/device model | `include/usbipdcpp/core/{Device,Interface,Endpoint,SetupPacket}.h` |
+| core transfer contract | `include/usbipdcpp/core/transfer/` |
+| core abstract handlers | `include/usbipdcpp/core/handler/` |
 | device | `include/usbipdcpp/device/` |
-| transport/usbip | `include/usbipdcpp/{Server,Session,protocol,network}.h`, `Socket*.h` |
-| host/libusb | `include/usbipdcpp/LibusbHandler/` |
+| transport helpers | `include/usbipdcpp/transport/network.h` |
+| transport/usbip | `include/usbipdcpp/transport/usbip/` (namespace `usbipdcpp::usbip`) |
+| host/libusb | `include/usbipdcpp/host/libusb/` |
 
 ## 2. One URB's path
 

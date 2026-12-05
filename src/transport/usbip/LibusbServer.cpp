@@ -9,6 +9,7 @@
 #include "usbipdcpp/host/libusb/tools.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 namespace {
 void log_device_state(Server &server) {

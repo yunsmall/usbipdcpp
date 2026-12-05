@@ -9,7 +9,7 @@
 #include "test_utils.h"
 
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

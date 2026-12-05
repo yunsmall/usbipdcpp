@@ -18,6 +18,7 @@
 
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 static constexpr wchar_t SERVICE_NAME[] = L"UsbipdcppServer";
 

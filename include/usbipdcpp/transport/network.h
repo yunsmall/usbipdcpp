@@ -11,6 +11,10 @@
 
 namespace usbipdcpp {
 
+// 传输层通用工具：字节序转换、按类型拆装的 socket 读写、线格式数组构造。
+// 与具体协议无关，任何走二进制线格式的传输都可以用；USB/IP 专属的
+// 类型和解析在同目录的 usbip/ 下（命名空间 usbipdcpp::usbip）。
+
 // is_little_endian 定义在 type.h 中，htole 亦同（USB 线格式小端序列化）
 
 template<std::unsigned_integral T>

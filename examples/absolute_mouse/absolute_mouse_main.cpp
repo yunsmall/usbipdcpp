@@ -13,6 +13,7 @@
 #include "usbipdcpp/device/devices/AbsoluteMouseHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 void print_usage() {
     std::cout << "\n命令列表 (屏幕坐标):\n"

@@ -10,6 +10,7 @@
 #include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("mock_mouse", "USB/IP virtual mouse device");

@@ -115,6 +115,7 @@ public:
 #include "usbipdcpp/Device.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 // 接口定义：class/subclass/protocol 是 USB 类标识（0xFF = vendor 自定义类）
 std::vector<UsbInterface> interfaces = {
@@ -221,6 +222,7 @@ std::size_t write(const PipeXfer &xfer, std::uint32_t timeout_ms = 0); // 发数
 #include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main() {
     // （第一步里的 interfaces 定义，bulk IN 0x81 + bulk OUT 0x02，vendor 类）
@@ -573,6 +575,7 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 #include "usbipdcpp/device/InEndpointChannel.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 // 这里放上面定义的 EchoInterfaceHandler 类
 

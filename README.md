@@ -44,6 +44,7 @@ Minimal virtual keyboard device (full example in `examples/mock_keyboard`):
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main() {
     // 1. Build the HID keyboard interface descriptor with KeyboardHandler::make_interface
@@ -667,11 +668,11 @@ Embedded backends that need small buffers should pull the `TransferSource` in ch
 
 | Class | Description |
 |-------|-------------|
-| `Server` | Main server class that manages device list and accepts connections |
-| `Session` | Represents a client connection, handles USBIP protocol |
+| `usbip::Server` | Main server class that manages device list and accepts connections |
+| `usbip::Session` | Represents a client connection, handles USBIP protocol |
 | `UsbDevice` | USB device descriptor and configuration |
 | `AbstDeviceHandler` | Abstract base class for all device handlers |
-| `LibusbServer` | Server wrapper for physical USB device forwarding via libusb |
+| `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via libusb |
 | `StringPool` | Per-device USB string descriptor table (owned internally by virtual device handlers) |
 
 ### Device Removal Semantics

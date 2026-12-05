@@ -19,8 +19,9 @@
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
+using namespace usbipdcpp::usbip;
 
 namespace {
 
@@ -29,8 +30,8 @@ namespace {
  * @param completion 设备侧完成（transfer 所有权转移给响应）
  * @return 线格式响应
  */
-usbipdcpp::UsbIpResponse::UsbIpRetSubmit to_ret_submit(usbipdcpp::TransferCompletion &&completion) {
-    auto ret = usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
+usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit to_ret_submit(usbipdcpp::TransferCompletion &&completion) {
+    auto ret = usbipdcpp::usbip::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
             completion.id, completion.status, completion.actual_length, completion.start_frame,
             completion.number_of_packets, std::move(completion.transfer));
     ret.error_count = completion.error_count;
@@ -39,7 +40,7 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit to_ret_submit(usbipdcpp::TransferComple
 
 } // namespace
 
-void usbipdcpp::Session::submit_completion(TransferCompletion &&completion) {
+void usbipdcpp::usbip::Session::submit_completion(TransferCompletion &&completion) {
     if (completion.cancel_token != 0) {
         // 被取消的传输：用取消应答替代正常完成应答。cancel_token 是
         // 取消命令自己的 seqnum，原样回填到 RET_UNLINK。
@@ -50,36 +51,36 @@ void usbipdcpp::Session::submit_completion(TransferCompletion &&completion) {
     submit_ret_submit(to_ret_submit(std::move(completion)));
 }
 
-usbipdcpp::Session::Session(Server &server, std::uint64_t id) :
+usbipdcpp::usbip::Session::Session(Server &server, std::uint64_t id) :
     server(server), id(id) {
 }
 
-void usbipdcpp::Session::enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) {
+void usbipdcpp::usbip::Session::enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) {
     std::lock_guard lock(swap_mutex);
     write_buffer.emplace_back(std::move(submit));
 }
 
-void usbipdcpp::Session::enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
+void usbipdcpp::usbip::Session::enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
     std::lock_guard lock(swap_mutex);
     write_buffer.emplace_back(std::move(unlink));
 }
 
-void usbipdcpp::Session::wakeup_sender() {
+void usbipdcpp::usbip::Session::wakeup_sender() {
     has_data.store(true, std::memory_order_release);
     data_available_cv.notify_all();
 }
 
-void usbipdcpp::Session::submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
+void usbipdcpp::usbip::Session::submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
     enqueue_ret_unlink(std::move(unlink));
     wakeup_sender();
 }
 
-void usbipdcpp::Session::submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) {
+void usbipdcpp::usbip::Session::submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) {
     enqueue_ret_submit(std::move(submit));
     wakeup_sender();
 }
 
-usbipdcpp::Session::~Session() {
+usbipdcpp::usbip::Session::~Session() {
     // 成员析构是声明顺序的逆序：current_handler（持有 TransferOperator）
     // 先于 write_buffer/read_buffer 析构。缓冲区里若滞留着带 TransferHandle
     // 的应答（handler 违反"断连后禁止提交"契约的异步提交、或收尾路径漏清），
@@ -100,7 +101,7 @@ usbipdcpp::Session::~Session() {
     server.notify_session_destroyed();
 }
 
-void usbipdcpp::Session::run() {
+void usbipdcpp::usbip::Session::run() {
     // 先获取自身指针，防止被智能指针析构
     auto self = shared_from_this();
     if (server.before_thread_create_callback) {
@@ -143,7 +144,7 @@ void usbipdcpp::Session::run() {
     }
 }
 
-void usbipdcpp::Session::parse_op() {
+void usbipdcpp::usbip::Session::parse_op() {
     usbipdcpp::error_code ec;
     SPDLOG_TRACE("尝试读取OP");
     auto op = UsbIpCommand::get_op_from_socket(socket, ec);
@@ -321,7 +322,7 @@ close_socket:
     }
 }
 
-void usbipdcpp::Session::immediately_stop() {
+void usbipdcpp::usbip::Session::immediately_stop() {
     {
         // 置位须持 swap_mutex（理由同 receiver 收尾处注释）：sender 的
         // 455 wait 谓词在锁内检查 should_immediately_stop，无锁置位会
@@ -364,7 +365,7 @@ void usbipdcpp::Session::immediately_stop() {
     SPDLOG_INFO("成功调用shutdown");
 }
 
-void usbipdcpp::Session::transfer_loop(usbipdcpp::error_code &transferring_ec) {
+void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferring_ec) {
     // on_new_connection 已在 parse_op 中调用，此处不再调用
 
     error_code receiver_ec;
@@ -515,7 +516,7 @@ void usbipdcpp::Session::transfer_loop(usbipdcpp::error_code &transferring_ec) {
     cmd_transferring = false;
 }
 
-std::optional<usbipdcpp::UsbIpResponse::RetVariant> usbipdcpp::Session::sender_get_data(usbipdcpp::error_code &ec) {
+std::optional<usbipdcpp::usbip::UsbIpResponse::RetVariant> usbipdcpp::usbip::Session::sender_get_data(usbipdcpp::error_code &ec) {
     // 如果 read_buffer 为空，尝试交换
     if (read_buffer.empty()) [[likely]] {
         std::unique_lock lock(swap_mutex);
@@ -527,7 +528,7 @@ std::optional<usbipdcpp::UsbIpResponse::RetVariant> usbipdcpp::Session::sender_g
         }
     }
     if (!read_buffer.empty()) [[likely]] {
-        usbipdcpp::UsbIpResponse::RetVariant ret_v = std::move(read_buffer.front());
+        usbipdcpp::usbip::UsbIpResponse::RetVariant ret_v = std::move(read_buffer.front());
         read_buffer.pop_front();
         return ret_v;
     }
@@ -536,7 +537,7 @@ std::optional<usbipdcpp::UsbIpResponse::RetVariant> usbipdcpp::Session::sender_g
     }
 }
 
-void usbipdcpp::Session::receiver(usbipdcpp::error_code &receiver_ec) {
+void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     // spdlog::info("should_immediately_stop:{}", should_immediately_stop.load());
     while (!should_immediately_stop) {
         usbipdcpp::error_code ec;
@@ -715,7 +716,7 @@ void usbipdcpp::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     SPDLOG_TRACE("将当前导入设备的busid设为空");
 }
 
-void usbipdcpp::Session::sender(usbipdcpp::error_code &ec) {
+void usbipdcpp::usbip::Session::sender(usbipdcpp::error_code &ec) {
     // RET_SUBMIT 和 RET_UNLINK 共用一个 write_buffer 队列，入队顺序即是发送顺序，
     // FIFO 发送即可。不像内核/usbipd-libusb 中分成 priv_tx 和 unlink_tx 两个独立
     // 队列无法分辨先后，必须手动先发 SUBMIT 再发 UNLINK。

@@ -10,7 +10,7 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
@@ -68,7 +68,7 @@ TEST(TestNetworkVdev, ServerCanStopWithImportedDevice) {
     // 线程 join 后 stop() 才返回，保证之后析构 Server 时没有线程还在访问它
     asio::io_context io;
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
@@ -128,7 +128,7 @@ TEST(TestNetworkVdev, ClientRstWithoutAnyData) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
     {
         asio::ip::tcp::socket client(io);
@@ -146,7 +146,7 @@ TEST(TestNetworkVdev, ClientSendsHalfOpThenDisconnects) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
     {
         asio::ip::tcp::socket client(io);
@@ -166,7 +166,7 @@ TEST(TestNetworkVdev, ClientDisconnectsRightAfterImportRequest) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -205,7 +205,7 @@ TEST(TestNetworkVdev, ClientDisconnectsAfterSuccessfulImport) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     for (int round = 0; round < 3; round++) {
@@ -227,7 +227,7 @@ TEST(TestNetworkVdev, ClientRstDuringTransfer) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -258,7 +258,7 @@ TEST(TestNetworkVdev, TwoClientsContendForSameDevice) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -293,7 +293,7 @@ TEST(TestNetworkVdev, ClientSendsGarbageThenDisconnects) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     ASSERT_FALSE(server.start(ep));
     {
         asio::ip::tcp::socket client(io);
@@ -314,7 +314,7 @@ TEST(TestNetworkVdev, StopRightAfterImportRequest) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -353,7 +353,7 @@ TEST(TestNetworkVdev, ClientDisconnectsDuringUrbTransfer) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -401,7 +401,7 @@ TEST(TestNetworkVdev, ImportNonexistentDevice) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -433,7 +433,7 @@ TEST(TestNetworkVdev, ClientReconnectLoop) {
     asio::io_context io;
     asio::ip::tcp::endpoint ep(asio::ip::address_v4::loopback(), 0);
 
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
 
     ASSERT_FALSE(server.start(ep));
@@ -460,7 +460,7 @@ TEST(TestNetworkVdev, UnlinkHangingRequestReportsCancelled) {
     // 键盘没有待发报告，IN 请求挂在通道里：cancel_transfer 同步成功，
     // 适配器应直接回 RET_UNLINK(-ECONNRESET)，且不再回 RET_SUBMIT
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
@@ -498,7 +498,7 @@ TEST(TestNetworkVdev, UnlinkHangingRequestReportsCancelled) {
 TEST(TestNetworkVdev, UnlinkUnknownRequestReportsSuccess) {
     // 取消一个不存在的 id：设备返回 NotFound，协议上回 RET_UNLINK(0)
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 

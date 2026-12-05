@@ -112,7 +112,7 @@ void expect_discarded(Server &server) {
 // use_rst 选择断开方式（FIN / RST 走 receiver 的不同收尾分支）
 void expect_removed_device_discarded(bool use_rst) {
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     auto removed_flag = std::make_shared<std::atomic_bool>(false);
     server.add_device(make_removable_keyboard(removed_flag));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
@@ -151,7 +151,7 @@ TEST(TestDeviceRemoval, RemovedDeviceIsNotReturnedToAvailableOnRst) {
 TEST(TestDeviceRemoval, AliveDeviceIsReturnedToAvailable) {
     // 对照组：设备未被移除时断开，照常回可用列表（丢弃逻辑不能误伤正常设备）
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     auto removed_flag = std::make_shared<std::atomic_bool>(false);
     server.add_device(make_removable_keyboard(removed_flag));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
@@ -175,7 +175,7 @@ TEST(TestDeviceRemoval, ImportRemovedDeviceFailsAndIsDiscarded) {
     // 失败（打开已拔出的设备不可能成功），失败后设备被直接丢弃，不会留在
     // 列表里反复被导入——换个连接再导入只会得到"设备不存在"
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     auto removed_flag = std::make_shared<std::atomic_bool>(true); // 拔出后残留在列表里
     server.add_device(make_removable_keyboard(removed_flag));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
@@ -200,7 +200,7 @@ TEST(TestDeviceRemoval, StopWithRemovedImportedDevice) {
     // stop() 打断正在传输且已被移除设备的 session：设备同样要从 using 丢弃，
     // 不能在 stop 的收尾路径上被塞回可用列表
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     auto removed_flag = std::make_shared<std::atomic_bool>(false);
     server.add_device(make_removable_keyboard(removed_flag));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
@@ -220,7 +220,7 @@ TEST(TestDeviceRemoval, SecondClientCannotImportDeviceInUseEvenIfRemoved) {
     // 设备已被移除但第一个客户端还占着（session 未收尾）：第二个客户端导入
     // 必须被拒（设备仍在 using），不能因"已移除"而放行；第一个断开后丢弃
     asio::io_context io;
-    usbipdcpp::Server server;
+    usbipdcpp::usbip::Server server;
     auto removed_flag = std::make_shared<std::atomic_bool>(false);
     server.add_device(make_removable_keyboard(removed_flag));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));

@@ -8,6 +8,8 @@
 #include "usbipdcpp/transport/usbip/Session.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 
+using namespace usbipdcpp::usbip;
+
 /**
  * @brief 简单的虚拟HID设备接口处理器
  * 用于创建基本的虚拟输入设备

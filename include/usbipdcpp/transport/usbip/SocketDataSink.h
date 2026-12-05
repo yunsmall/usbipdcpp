@@ -11,7 +11,7 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 /**
  * @brief USB/IP 的 socket 数据出口

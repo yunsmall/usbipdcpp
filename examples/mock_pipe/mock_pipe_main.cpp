@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("mock_pipe", "USB/IP virtual generic pipe device (read/write)");

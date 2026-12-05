@@ -9,6 +9,7 @@
 #include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
 
 TEST(TestLibusbServerApi, NullDeviceIsRejected) {
     // unbind_host_device 对 nullptr 必须安全返回，不能进 libusb 查询

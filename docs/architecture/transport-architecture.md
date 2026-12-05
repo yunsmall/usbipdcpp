@@ -71,12 +71,13 @@ flowchart TD
 
 | 模块 | 当前路径 |
 |---|---|
-| core 描述符/设备模型 | `include/usbipdcpp/{Device,Interface,Endpoint,SetupPacket}.h` |
-| core 传输契约 | `include/usbipdcpp/TransferSource.h`、`include/usbipdcpp/transfer/` |
-| core 抽象 handler | `include/usbipdcpp/DeviceHandler/`、`InterfaceHandler/` |
+| core 描述符/设备模型 | `include/usbipdcpp/core/{Device,Interface,Endpoint,SetupPacket}.h` |
+| core 传输契约 | `include/usbipdcpp/core/transfer/` |
+| core 抽象 handler | `include/usbipdcpp/core/handler/` |
 | device | `include/usbipdcpp/device/` |
-| transport/usbip | `include/usbipdcpp/{Server,Session,protocol,network}.h`、`Socket*.h` |
-| host/libusb | `include/usbipdcpp/LibusbHandler/` |
+| transport 通用工具 | `include/usbipdcpp/transport/network.h` |
+| transport/usbip | `include/usbipdcpp/transport/usbip/`（命名空间 `usbipdcpp::usbip`） |
+| host/libusb | `include/usbipdcpp/host/libusb/` |
 
 ## 2. 一次 URB 的路径
 

@@ -9,7 +9,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::usbip {
 
 /**
  * @brief 基于 asio socket 的 TransferSource（USB/IP 服务端默认实现）

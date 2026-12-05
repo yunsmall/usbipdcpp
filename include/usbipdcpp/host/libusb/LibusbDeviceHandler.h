@@ -20,6 +20,10 @@
 
 namespace usbipdcpp {
 
+namespace usbip {
+class LibusbServer;
+}
+
 /**
  * @brief libusb 后端设备处理器
  *
@@ -27,7 +31,7 @@ namespace usbipdcpp {
  * “为什么不做 bulk OUT 分块”一节。
  */
 class USBIPDCPP_LIBUSB_API LibusbDeviceHandler : public AbstDeviceHandler {
-    friend class LibusbServer;
+    friend class usbip::LibusbServer;
 
 public:
     /**
