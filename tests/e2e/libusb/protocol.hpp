@@ -42,6 +42,7 @@ enum class Request : std::uint8_t {
     get_out_stats = 0x22,   ///< IN：wIndex=端点地址，返回 OutStats
     stall_out_after = 0x23, ///< OUT 无数据：wValue=再接收多少字节后 halt，wIndex=OUT 端点
     set_out_delay = 0x25,   ///< OUT 无数据：wValue=每次 OUT 读取前延迟毫秒，wIndex=OUT 端点
+    set_out_wait_in = 0x26, ///< OUT 无数据：wValue=累计接收多少字节后等待主机 IN，wIndex=OUT 端点
 };
 
 /**
@@ -52,6 +53,8 @@ struct OutStats {
     std::uint32_t bytes;
     std::uint32_t errors;
     std::uint32_t shorts; ///< 短包次数（read 返回小于 wMaxPacketSize，含零长包）
+    std::uint32_t wait_in_releases; ///< OUT 等待 IN 被正常释放的次数
+    std::uint32_t wait_in_timeouts; ///< OUT 等待 IN 超时的次数
 } __attribute__((packed));
 
 /**

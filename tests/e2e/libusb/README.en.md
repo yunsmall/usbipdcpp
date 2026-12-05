@@ -66,11 +66,12 @@ Case breakdown (one device per client):
 |---|---|---|---|
 | control | 1d6b:0104 | interface 0 with alt 0/alt 1 (no endpoints); vendor requests for IN/OUT/STALL/short/zero/delay | 35 checks: control IN/OUT of many lengths, STALL, short packets, zero-length packets, async cancel, standard descriptor reads, GET/SET_CONFIGURATION, GET/SET_INTERFACE alt switching |
 | bulk | 1d6b:0105 | interface 0 alt 0 (0x81/0x02), alt 1 (0x83/0x04); interface 1 alt 0 (no endpoints) / alt 1 (0x85/0x06) | 46 checks: IN lengths (multiples of 512 up to 1 MiB), zero-length packets, OUT lengths, `ADD_ZERO_PACKET`, 16 concurrent async IN, cancel, timeout, IN/OUT halt + clear_halt recovery, 10 rounds of interface/alt switching (each round transfers on the endpoints of the active alt) |
-| chunk | 1d6b:0105 | same FunctionFS device as bulk; `libusb_server --bulk-out-chunk 1024 --bulk-out-chunk-depth 2` (streaming pipeline) | bulk's 46 checks + 2 chunk-specific ones: a STALL halfway through a chunked URB returns EPIPE for the whole URB and recovers after clear_halt; a vhci-level cancel of an in-flight chunked OUT recovers the endpoint |
+| chunk | 1d6b:0105 | same FunctionFS device as bulk; `libusb_server --bulk-out-chunk 1024 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded` (bounded-memory mode) | bulk's 46 checks + 2 chunk-specific ones: a STALL halfway through a chunked URB returns EPIPE for the whole URB and recovers after clear_halt; a vhci-level cancel of an in-flight chunked OUT recovers the endpoint |
 | chunk-serial | 1d6b:0105 | same; chunk 512, depth 1 (no pipelining) | the same 48 checks |
 | chunk-align | 1d6b:0105 | same; configured chunk 1000 (not a multiple of 512) is rounded down to 512, depth 8 | the same 48 checks; without rounding, chunk boundaries would add short packets and the short-packet assertions would fail |
 | chunk-fs | 1d6b:0105 | same, but gadget `max_speed=full-speed`, bulk maxpacket 64; chunk 128, depth 2 | the same 48 checks (client `--mps 64`), covering alignment and short packets at full speed |
 | chunk-raw | 1d6b:0105 | same device and server options as chunk, no vhci; talks the wire protocol directly to the server | 47 checks: truncated payload + RST, duplicate in-flight seqnum, pipeline ordering, disconnect while in flight, late UNLINK (including a zero-length URB), STALL+UNLINK, repeated UNLINK+recovery, UNLINK after completion |
+| chunk-pipeline | 1d6b:0105 | same FunctionFS device as bulk; `libusb_server --bulk-out-chunk 1024 --bulk-out-chunk-mode pipeline` | 17 checks: the device stops after a threshold of OUT bytes until the host reads the IN response; verifies that pipeline's receiver keeps processing IN and that OUT is really released by IN (`wait_in_releases` increases, `wait_in_timeouts` stays unchanged, not a timeout false pass); an in-flight UNLINK (cancel or late-arrival result); RST while in flight, then re-import and OUT recovery |
 | interrupt | 1d6b:0106 | one interface, interrupt IN 0x81 / OUT 0x02; IN keeps emitting 8-byte counter blocks | 18 checks: lengths, counter continuity across requests, concurrency, cancel, timeout, IN/OUT halt + recovery |
 | iso | 1d6b:0107 | project virtual isochronous device (no gadget): alt 0 has no endpoints, alt 1 has 1024B iso IN/OUT, alt 2 has 512B iso IN; vendor requests expose statistics, an IN delay and a failure mask | 38 checks: descriptor layout, alt 0/1/2 switching, IN with 8/32/64 packets plus variable/zero-length packets, 4 concurrent transfers, OUT with three lengths plus device-side byte verification, vendor requests, nonexistent alt rejected, five alt 1↔0 rounds, submit on alt 0 rejected, UNLINK while pending, partial packet failure (per-packet status + device stats) |
 | raw | 1d6b:0107 | shares the virtual device with iso; no second vhci, talks the USB/IP wire protocol to libusb_server directly | 19 checks: endpoint missing in the active alt is silently dropped, wLength greater than transfer_buffer_length, CLEAR_FEATURE fallback submit, duplicate seqnum, ISO number_of_packets=0, invalid ISO descriptor disconnects; after every error the session/device must recover, and a pending transfer must be cleaned up when the client drops the socket |
@@ -81,35 +82,37 @@ enumerated configuration descriptor, because UDC autoconfig may rewrite them (e.
 
 ### Chunking cases (bulk OUT)
 
-**Why chunking and pipelining exist**: buffering a whole large URB requires a contiguous
-allocation of `transfer_buffer_length` (the protocol cap is 16 MB), which is unfriendly to
-memory-constrained MCUs and embedded gateways; and "receive the whole URB, then forward it"
-serializes socket receive and device transfer completely. Chunking processes one URB in
-fixed-size pieces: it reads one chunk, submits it, and reads the next while the previous one
-is still in flight to the device, overlapping socket receive with forwarding while bounding
-in-flight memory to `depth × chunk`. The device sees several shorter URBs (helping
-firmware/controllers that only accept limited request lengths) while the client still receives
-exactly one RET_SUBMIT.
+**Why chunking exists**: buffering a whole large URB requires a contiguous allocation of
+`transfer_buffer_length` (the protocol cap is 16 MB), which is unfriendly to memory-constrained
+MCUs and embedded gateways; the device may also accept only limited request lengths. Chunking
+splits one URB into fixed-size libusb transfers: the device sees several shorter URBs while the
+client still receives exactly one RET_SUBMIT.
 
-There is a single chunking form: the **streaming pipeline**. The receiver cannot parse the
-next command until the complete payload of this URB has been consumed (and all in-flight
-chunks have completed), because the next command follows the payload on the TCP stream;
-commands for other endpoints and UNLINK therefore wait behind it. That is the inherent cost
-of streaming with bounded memory: without buffering the whole URB, the protocol reader cannot
-skip ahead while the device is still consuming it.
+Two modes are selected with `--bulk-out-chunk-mode` (default `pipeline`):
 
-`libusb_server --bulk-out-chunk <bytes>` enables chunking (default 0 = disabled), and
-`--bulk-out-chunk-depth <N>` sets the number of chunks in flight (default 2): `N=1` is a
-fully serial, lowest-memory mode; `N>=2` overlaps reading the next chunk with the device
-transfer of the previous one, with in-flight memory about `N × chunk`. In steady state both
-the per-chunk contiguous buffer and the `libusb_transfer` come from object pools (buffers are
+- **pipeline (default, throughput)**: the receiver reads one chunk and submits it, returns as
+  soon as the whole payload has been consumed, and the last chunk's libusb callback queues the
+  single RET_SUBMIT. The receiver is never blocked on device completion, which suits devices
+  such as J-Link that require the host to process a following bulk IN while the bulk OUT is
+  still pending. Each chunk owns its slot buffer, so unfinished chunks may grow with the URB,
+  but no single contiguous allocation of the whole URB is required.
+- **bounded (memory-constrained)**: at most `--bulk-out-chunk-depth` chunks are in flight; when
+  the slots are full the receiver waits for a chunk to complete before reading more, and no
+  later command is parsed until the whole URB is done. Memory is fixed at `depth × chunk`,
+  which suits memory-constrained platforms; it deadlocks with devices that need a following
+  IN before the OUT can complete.
+
+`--bulk-out-chunk <bytes>` is the chunk size shared by both modes (default 0 = disabled).
+`--bulk-out-chunk-depth <N>` applies to bounded only (default 2): `N=1` is fully serial,
+`N>=2` overlaps the device transfer of one chunk with reading/submitting the next. Control,
+bulk IN, interrupt and isochronous transfers are never chunked. In steady state both the
+per-chunk contiguous buffer and the `libusb_transfer` come from object pools (buffers are
 reused per slot; transfers use the existing `LibusbTransferOperator` pool), so a chunk causes
-no heap allocation; buffer capacity only grows, bounded by about `depth × chunk`. Control,
-bulk IN, interrupt and isochronous transfers are never chunked. Bulk IN is *not* chunked: its
-RET_SUBMIT must carry the final `actual_length` before the data, so splitting does not reduce
-the memory a single response needs, does not change the "length is decided by the device"
-semantics, and would expose multiple short URBs to the client; low-memory IN needs a separate
-"known total length + streaming send" capability.
+no heap allocation. Bulk IN is *not* chunked: its RET_SUBMIT must carry the final
+`actual_length` before the data, so splitting does not reduce the memory a single response
+needs, does not change the "length is decided by the device" semantics, and would expose
+multiple short URBs to the client; low-memory IN needs a separate "known total length +
+streaming send" capability.
 
 The chunk size is rounded down to a multiple of the endpoint's `wMaxPacketSize` (a value below
 one packet becomes one packet). The device only sees packets: a chunk boundary that is not a
@@ -128,21 +131,24 @@ whether chunking happened**. What the tests can and do verify is:
 - mid-transfer STALL: firmware halts the endpoint after receiving a threshold, verifying that
   the server aggregates EPIPE, stops sending further chunks, reports the accepted byte count,
   and recovers after clear_halt;
+- **OUT waiting for IN (pipeline only)**: the `chunk-pipeline` case makes the device stop after
+  4096 OUT bytes until the host reads the full 4096-byte IN response produced by the device's
+  IN worker. The test asserts that IN completes within 2 seconds and before OUT, and that the
+  device's `wait_in_releases` increases while `wait_in_timeouts` stays unchanged — preventing
+  a false pass where the device simply times out and resumes;
 - raw negative paths: truncated payload + RST, duplicate in-flight seqnum, pipeline ordering,
   disconnect while in flight, late UNLINK (including a zero-length URB), STALL+UNLINK,
   repeated UNLINK+recovery (see `chunk_raw_client.py`).
 
-**UNLINK semantics**: the protocol places CMD_UNLINK after the complete payload of that URB,
-so the server must consume the payload before it can even parse the UNLINK. The streaming
-chunk path has already waited for all in-flight chunks while consuming the payload, so by the
-time the UNLINK is read the URB has completed and its `RET_SUBMIT` has been sent; the UNLINK
-can only observe `RET_UNLINK(status=0)`. It cannot cancel the URB before completion or stop
-data already submitted to the device. The only way to abort a payload the client has not
-finished sending is to drop the connection (RST): the stream loop gets a socket error on its
-next read, stops reading, waits for in-flight callbacks to land, and closes the session. This
-is the inherent trade-off of "forward while receiving with bounded in-flight memory"; if the
-device-side transfer never completes, there is no timeout on the receiver thread that could
-release it early (the device itself is then faulty).
+**UNLINK semantics**: in pipeline mode the receiver returns after submitting the OUT chunks,
+so an UNLINK may arrive while the URB is still in flight: all in-flight chunks are cancelled
+and only `RET_UNLINK` is sent (status is the cancellation or actual completion status); if the
+URB already completed and its `RET_SUBMIT` was sent, the late UNLINK gets
+`RET_UNLINK(0)`. In bounded mode the receiver parses the UNLINK only after the whole URB has
+completed, so `RET_SUBMIT` comes first, then `RET_UNLINK(0)`. To abort a payload the client has
+not finished sending, both modes can only drop the connection (RST): the receiver gets a socket
+error on its next read, stops reading, cancels/waits for in-flight callbacks, and closes the
+session.
 
 Physical device removal during a chunk, submit-time memory exhaustion, and a device "short
 completion" without STALL cannot be reproduced reliably with dummy_hcd and are not covered by

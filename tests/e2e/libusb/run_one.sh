@@ -1,7 +1,7 @@
 #!/bin/bash
 # 手动运行一个 libusb e2e 用例（不注册 ctest）
 #
-# 用法: sudo ./run_one.sh <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|iso|raw>
+# 用法: sudo ./run_one.sh <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
 #
 # control/bulk/interrupt 链路: FunctionFS 设备 -> dummy_hcd -> libusb_server -> USB/IP -> vhci -> libusb 客户端
 # iso 链路: 项目虚拟等时设备 -> vhci -> libusb_server -> vhci -> libusb 客户端（双跳，不经过 gadget）
@@ -22,10 +22,11 @@ VDEV_BUSID="1-1"
 DEVICE_ARGS=()
 SERVER_ARGS=()
 CLIENT_ARGS=()
+RAW_CLIENT_ARGS=()
 
 usage() {
     cat <<EOF
-用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|iso|raw>
+用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
 
 手动运行一个 libusb 后端 e2e 用例（需要 root）。
 
@@ -38,6 +39,7 @@ usage() {
   chunk-align   bulk OUT 分块（配置 1000，自动取整到 512 / 深度 8）
   chunk-raw     bulk OUT 分块 + 直接线协议测试（半包断开、UNLINK、重复 seqnum、断开恢复）
   chunk-fs      bulk OUT 分块（全速设备，wMaxPacketSize=64）
+  chunk-pipeline  bulk OUT 流水线模式（设备 OUT 等主机 IN 才继续，验证 receiver 不阻塞）
   iso           等时传输（虚拟设备双跳，需要 CONFIG_USBIP_VHCI_NR_HCS>=2）
   raw           直接走 USB/IP 协议的负路径（非法端点/wLength/重复 seqnum/iso 描述符）
 
@@ -85,7 +87,7 @@ case "$PROFILE" in
         PID_HEX=0x0105
         PORT=53268
         # 高速 bulk 的 maxpacket 是 512，1024 = 2 个包，分块边界不会是短包
-        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2)
+        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
         CLIENT_ARGS=(--chunked)
         ;;
     chunk-serial)
@@ -94,7 +96,7 @@ case "$PROFILE" in
         PID_HEX=0x0105
         PORT=53269
         # 深度 1：读一块、等它完成、再读下一块，覆盖无流水线路径
-        SERVER_ARGS=(--bulk-out-chunk 512 --bulk-out-chunk-depth 1)
+        SERVER_ARGS=(--bulk-out-chunk 512 --bulk-out-chunk-depth 1 --bulk-out-chunk-mode bounded)
         CLIENT_ARGS=(--chunked)
         ;;
     chunk-align)
@@ -105,7 +107,7 @@ case "$PROFILE" in
         # 1000 不是 512 的整数倍：服务器向下取整到 512（深度 8），
         # 不能产生分块边界短包，也不能因此回错误；深度 8 同时覆盖
         # 多块同时在途时缓冲池的回收
-        SERVER_ARGS=(--bulk-out-chunk 1000 --bulk-out-chunk-depth 8)
+        SERVER_ARGS=(--bulk-out-chunk 1000 --bulk-out-chunk-depth 8 --bulk-out-chunk-mode bounded)
         CLIENT_ARGS=(--chunked)
         ;;
     chunk-raw)
@@ -114,7 +116,7 @@ case "$PROFILE" in
         PID_HEX=0x0105
         PORT=53271
         # 直接连服务器构造半包断开/在途重复 seqnum/UNLINK，不经过 vhci
-        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2)
+        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
         RAW_CHUNK=1
         ;;
     chunk-fs)
@@ -124,8 +126,19 @@ case "$PROFILE" in
         PORT=53272
         # 全速枚举：bulk maxpacket=64，块 128 = 2 个包
         GADGET_MAX_SPEED=full-speed
-        SERVER_ARGS=(--bulk-out-chunk 128 --bulk-out-chunk-depth 2)
+        SERVER_ARGS=(--bulk-out-chunk 128 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
         CLIENT_ARGS=(--chunked --mps 64)
+        ;;
+    chunk-pipeline)
+        DEVICE_BIN=e2e_ffs_bulk
+        CLIENT_BIN=""
+        PID_HEX=0x0105
+        PORT=53273
+        # 流水线模式：设备收到 8192 字节 OUT 后等主机处理 IN，验证
+        # receiver 不在分块 OUT 上阻塞，能继续解析后续 IN
+        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-mode pipeline)
+        RAW_CHUNK=1
+        RAW_CLIENT_ARGS=(--pipeline-only)
         ;;
     iso)
         MODE=vdev
@@ -147,7 +160,7 @@ case "$PROFILE" in
         SERVER_PORT=53267
         ;;
     *)
-        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|iso|raw>（$0 --help 查看说明）" >&2
+        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>（$0 --help 查看说明）" >&2
         exit 2
         ;;
 esac
@@ -576,7 +589,7 @@ if [ "$RAW_CHUNK" = "1" ]; then
     log "运行 chunk_raw_client.py（OUT=$OUT_EP IN=$IN_EP）"
     set +e
     timeout 180 python3 "$SCRIPT_DIR/chunk_raw_client.py" --server-port "$PORT" \
-            --busid "$BUSID" --in-ep "$IN_EP" --out-ep "$OUT_EP"
+            --busid "$BUSID" --in-ep "$IN_EP" --out-ep "$OUT_EP" "${RAW_CLIENT_ARGS[@]}"
     RAW_RC=$?
     set -e
     log "chunk raw 客户端退出码 $RAW_RC"

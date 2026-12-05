@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """bulk OUT 分块路径的线协议测试（不用 vhci/libusb 客户端）。
 
-分块是流式流水线：服务器从 socket 读一块就提交给设备，读下一块时前一块
-仍在设备侧传输，在途内存约为 depth × chunk。受 TCP 线序限制，receiver
-必须把这笔 URB 的完整 payload 读完（且等所有在途块回调）才能解析下一条
-命令，所以 CMD_UNLINK 总是排在这笔 URB 完成之后处理。
+分块有两种模式：
+- bounded（chunk-raw 默认）：服务器读一块提交一块，在途最多 depth 块；受
+  TCP 线序限制，receiver 必须读完整笔 payload 且等所有在途块完成才能解析
+  下一条命令，所以 CMD_UNLINK 总是排在这笔 URB 完成之后处理。
+- pipeline（--pipeline-only）：receiver 提交完整笔 payload 后立即返回，最后
+  一个块的回调发 RET_SUBMIT；UNLINK 可能在 URB 仍在途时到达。
 
 本脚本直接连 libusb_server，精确控制命令顺序和时序，覆盖：
 
@@ -13,8 +15,8 @@
    从设备实际接收的位置接上。
 2. 在途重复 seqnum：先发一条设备侧延迟应答的控制 IN，再发同 seqnum 的
    分块 OUT，必须回 EPIPE 且不读 payload；原控制传输仍正常完成。
-3. 流水线顺序：大分块 OUT 之后立刻从另一端点发 IN。receiver 还在处理
-   这笔 OUT，必须先回 OUT 的 RET_SUBMIT，再处理 IN。
+3. 流水线顺序（bounded）：大分块 OUT 之后立刻从另一端点发 IN。receiver
+   还在处理这笔 OUT，必须先回 OUT 的 RET_SUBMIT，再处理 IN。
 4. 分组在途时客户端断开：流式循环读到 socket 错误后等待在途块回调落地，
    会话清理完设备可重新导入。
 5. 在途 UNLINK：UNLINK 在 payload 之后，服务器必须先把整笔数据传完并回
@@ -24,10 +26,14 @@
    回 status=0；清除 halt 后 OUT 能继续。
 8. 反复「大 OUT + 晚到 UNLINK + 恢复」：压 FFS 端点和分块缓冲回收的稳定性。
 9. 已完成 URB 的 UNLINK：回 RET_UNLINK(0)。
+10. OUT 等 IN（pipeline）：设备收到一部分 OUT 后停住，等主机读满设备的 IN
+    回复才继续；验证 pipeline 的 receiver 不阻塞，且 IN 真正释放 OUT
+    （wait_in_releases 增加、wait_in_timeouts 不变，不是超时假放行）。
 
-用法（由 run_one.sh 的 chunk-raw 用例调用）：
+用法（由 run_one.sh 调用）：
     python3 chunk_raw_client.py --server-port 53271 --busid 7-1 \
         --in-ep 0x81 --out-ep 0x02
+    python3 chunk_raw_client.py ... --pipeline-only   # chunk-pipeline 用例
 """
 
 import argparse
@@ -47,6 +53,7 @@ GET_OUT_STATS = 0x22
 STALL_OUT_AFTER = 0x23
 DELAY_IN = 0x17
 SET_OUT_DELAY = 0x25
+SET_OUT_WAIT_IN = 0x26
 CLEAR_FEATURE = 0x01
 ENDPOINT_HALT = 0x00
 RECIPIENT_ENDPOINT = 0x02
@@ -62,17 +69,27 @@ ARGS = None
 def get_out_stats(sock, seqnum, devid):
     ret = control(sock, seqnum, devid,
                   REQUEST_DEVICE_TO_HOST | REQUEST_VENDOR | RECIPIENT_DEVICE,
-                  GET_OUT_STATS, 0, ARGS.out_ep, 16)
-    if ret["status"] != 0 or len(ret["payload"]) != 16:
+                  GET_OUT_STATS, 0, ARGS.out_ep, 24)
+    if ret["status"] != 0 or len(ret["payload"]) != 24:
         return None, f"status={ret['status']} actual={ret['actual_length']}"
-    chunks, total_bytes, errors, shorts = struct.unpack("<IIII", ret["payload"])
-    return {"chunks": chunks, "bytes": total_bytes, "errors": errors, "shorts": shorts}, ""
+    chunks, total_bytes, errors, shorts, wait_releases, wait_timeouts = \
+        struct.unpack("<IIIIII", ret["payload"])
+    return {"chunks": chunks, "bytes": total_bytes, "errors": errors, "shorts": shorts,
+            "wait_in_releases": wait_releases, "wait_in_timeouts": wait_timeouts}, ""
 
 
 def set_out_delay(sock, seqnum, devid, delay_ms):
     ret = control(sock, seqnum, devid,
                   REQUEST_HOST_TO_DEVICE | REQUEST_VENDOR | RECIPIENT_DEVICE,
                   SET_OUT_DELAY, delay_ms, ARGS.out_ep, 0)
+    return ret["status"] == 0
+
+
+def set_out_wait_in(sock, seqnum, devid, threshold):
+    """设备累计收到 threshold 字节 OUT 后停住，直到主机处理一个 IN。"""
+    ret = control(sock, seqnum, devid,
+                  REQUEST_HOST_TO_DEVICE | REQUEST_VENDOR | RECIPIENT_DEVICE,
+                  SET_OUT_WAIT_IN, threshold, ARGS.out_ep, 0)
     return ret["status"] == 0
 
 
@@ -108,6 +125,37 @@ def read_ret_any(sock, in_seqnums=()):
         return "submit", {"seqnum": seqnum, "status": status,
                           "actual_length": actual, "payload": payload}
     raise RuntimeError(f"未知应答命令码 0x{command:08x}")
+
+
+def read_out_unlink_outcome(sock, out_seq, unlink_seq):
+    """读分块 OUT 被 UNLINK 的响应，返回 (submit_ret|None, unlink_ret)。
+
+    异步（pipeline）模式下有两种合法结果：
+    - URB 仍在途：取消在途块，只回 RET_UNLINK，不再回 RET_SUBMIT；
+    - URB 已完成并已回 RET_SUBMIT：先收到 RET_SUBMIT，再收到 RET_UNLINK(0)。
+    """
+    first_kind, first = read_ret_any(sock)
+    if first_kind == "unlink":
+        return None, first
+    submit = first
+    second_kind, second = read_ret_any(sock)
+    if second_kind != "unlink":
+        raise RuntimeError(
+            f"RET_SUBMIT 之后收到 {second_kind}（seq={second.get('seqnum')}）")
+    return submit, second
+
+
+def unlink_outcome_ok(submit_ret, unlink_ret, out_seq, unlink_seq, data_len):
+    """校验分块 OUT + UNLINK 的两种合法结果（正常完成场景）。"""
+    if unlink_ret["seqnum"] != unlink_seq:
+        return False
+    if submit_ret is None:
+        # 取消：URB 以 CANCELLED 结束（-ECONNRESET）；取消时恰好已完成为 0
+        return unlink_ret["status"] in (0, -104)
+    return (submit_ret["seqnum"] == out_seq and
+            submit_ret["status"] == 0 and
+            submit_ret["actual_length"] == data_len and
+            unlink_ret["status"] == 0)
 
 
 def expect_no_more_responses(sock, detail_prefix):
@@ -630,6 +678,198 @@ def test_unlink_after_completed_out(checker):
         sock.close()
 
 
+def test_out_wait_in(checker):
+    """设备收到一部分 OUT 后必须等主机处理 IN 才能继续（只测 pipeline 模式）。
+
+    bounded 模式在 receiver 线程等这笔 OUT 完成，而设备等 IN，必然死锁；
+    pipeline 模式提交完 OUT 的块后立即解析 IN，IN 完成后设备继续消费 OUT。
+    """
+    reply = import_with_retry(checker, "OUT 等 IN 测试：导入")
+    if reply is None:
+        return
+    sock = reply["sock"]
+    devid = reply["devid"]
+    try:
+        stats, detail = get_out_stats(sock, 300, devid)
+        if stats is None:
+            checker.check(False, "OUT 等 IN 测试：读取设备统计", detail)
+            return
+        wait_threshold = 4096
+        if not set_out_wait_in(sock, 301, devid, wait_threshold):
+            checker.check(False, "OUT 等 IN 测试：设置 OUT 等待 IN")
+            return
+
+        data = pattern_from(stats["bytes"], 64 * 1024)
+        out_seq = 302
+        in_seq = 303
+        u.submit(sock, out_seq, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
+                 transfer_buffer_length=len(data), out_data=data)
+
+        # 先确认设备已经消费到阈值并进入等待，再发 IN。否则 IN 可能先于
+        # 设备到达阈值被处理，设备随后才进入等待，就永远等不到下一个 IN。
+        # GET_OUT_STATS 走 ep0，不受 OUT 阻塞影响。
+        deadline = time.time() + 5
+        reached = False
+        stat_seq = 400
+        now = stats
+        while time.time() < deadline:
+            now, detail = get_out_stats(sock, stat_seq, devid)
+            stat_seq += 1
+            if now is None:
+                checker.check(False, "OUT 等 IN 测试：轮询设备统计", detail)
+                return
+            if now["bytes"] >= stats["bytes"] + wait_threshold:
+                reached = True
+                break
+            time.sleep(0.01)
+        checker.check(reached, "OUT 等 IN 测试：设备到达等待阈值",
+                      f"bytes={now['bytes']}/{stats['bytes'] + wait_threshold}")
+        if not reached:
+            return
+
+        before, detail = get_out_stats(sock, 500, devid)
+        if before is None:
+            checker.check(False, "OUT 等 IN 测试：读取等待前统计", detail)
+            return
+
+        # IN 长度与设备 IN worker 的默认 reply_length 一致（4096）。若主机只
+        # 读 512，FunctionFS 的 write(4096) 不会返回，设备也无法确认 IN 已到；
+        # 读满 4096 后 write 返回、in_events 递增，OUT 才真正被释放。
+        in_length = 4096
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(2.0)
+        start = time.monotonic()
+        u.submit(sock, in_seq, devid, u.DIR_IN, ARGS.in_ep & 0x7f,
+                 transfer_buffer_length=in_length)
+        try:
+            first_kind, first = read_ret_any(sock, in_seqnums={in_seq})
+        finally:
+            sock.settimeout(previous_timeout)
+        elapsed = time.monotonic() - start
+        checker.check(first_kind == "submit" and first["seqnum"] == in_seq and
+                      first["status"] == 0 and first["actual_length"] == in_length,
+                      "OUT 等待的 IN 先完成",
+                      f"first={first_kind} {first['seqnum']} status={first['status']} "
+                      f"actual={first['actual_length']}")
+        checker.check(elapsed < 2.0, "IN 在设备等待超时前到达", f"elapsed={elapsed:.3f}s")
+        second_kind, second = read_ret_any(sock, in_seqnums={in_seq})
+        checker.check(second_kind == "submit" and second["seqnum"] == out_seq and
+                      second["status"] == 0 and second["actual_length"] == len(data),
+                      "IN 释放后 OUT 完成",
+                      f"second={second_kind} {second}")
+        no_more, detail = expect_no_more_responses(sock, "OUT 等 IN")
+        checker.check(no_more, "OUT 等 IN 应答数量正确", detail)
+
+        checker.check(set_out_wait_in(sock, 304, devid, 0),
+                      "OUT 等 IN 测试：清除等待")
+        after, detail = get_out_stats(sock, 305, devid)
+        checker.check(after is not None and after["bytes"] == stats["bytes"] + len(data) and
+                      after["errors"] == stats["errors"],
+                      "OUT 等 IN 后设备收到全部数据", detail)
+        checker.check(after is not None and
+                      after["wait_in_releases"] == before["wait_in_releases"] + 1 and
+                      after["wait_in_timeouts"] == before["wait_in_timeouts"],
+                      "OUT 等待被 IN 释放且没有走超时路径", detail)
+    finally:
+        sock.close()
+
+
+def test_pipeline_unlink(checker):
+    """pipeline 模式下 UNLINK 可能取消在途块，也可能晚到（只测 pipeline）。"""
+    reply = import_with_retry(checker, "pipeline UNLINK：导入")
+    if reply is None:
+        return
+    sock = reply["sock"]
+    devid = reply["devid"]
+    try:
+        stats, detail = get_out_stats(sock, 600, devid)
+        if stats is None:
+            checker.check(False, "pipeline UNLINK：读取设备统计", detail)
+            return
+        if not set_out_delay(sock, 601, devid, OUT_DELAY_MS):
+            checker.check(False, "pipeline UNLINK：设置设备 OUT 延迟")
+            return
+
+        data = pattern_from(stats["bytes"], 64 * 1024)
+        out_seq = 602
+        unlink_seq = 603
+        u.submit(sock, out_seq, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
+                 transfer_buffer_length=len(data), out_data=data)
+        u.send_unlink(sock, unlink_seq, devid, out_seq)
+
+        # pipeline 已经提交完所有块，UNLINK 到达时设备仍可能在消费：
+        # 取消成功就只回 RET_UNLINK；如果恰好完成，就先 RET_SUBMIT 再 0
+        submit_ret, unlink_ret = read_out_unlink_outcome(sock, out_seq, unlink_seq)
+        checker.check(unlink_outcome_ok(submit_ret, unlink_ret, out_seq, unlink_seq, len(data)),
+                      "pipeline 在途 UNLINK 的取消/完成语义",
+                      f"submit={submit_ret} unlink={unlink_ret}")
+        no_more, detail = expect_no_more_responses(sock, "pipeline UNLINK")
+        checker.check(no_more, "pipeline 在途 UNLINK 应答数量正确", detail)
+
+        checker.check(set_out_delay(sock, 604, devid, 0),
+                      "pipeline UNLINK：恢复设备 OUT 延迟")
+        after, detail = get_out_stats(sock, 605, devid)
+        checker.check(after is not None and
+                      stats["bytes"] <= after["bytes"] <= stats["bytes"] + len(data),
+                      "pipeline UNLINK 后设备字节数不超过本次 URB", detail)
+        errors_baseline = after["errors"] if after is not None else stats["errors"]
+        recover_out(checker, sock, devid, 610, "pipeline UNLINK 后 OUT 仍连续",
+                    errors_baseline)
+        alive, detail = read_device_descriptor(sock, 614, devid)
+        checker.check(alive, "pipeline UNLINK 后会话仍正常", detail)
+    finally:
+        sock.close()
+
+
+def test_pipeline_disconnect(checker):
+    """pipeline 大 OUT 在途时客户端 RST：会话清理后设备可重新导入。"""
+    reply = import_with_retry(checker, "pipeline 在途断开：导入")
+    if reply is None:
+        return
+    sock = reply["sock"]
+    devid = reply["devid"]
+    try:
+        stats, detail = get_out_stats(sock, 620, devid)
+        if stats is None:
+            checker.check(False, "pipeline 在途断开：读取设备统计", detail)
+            return
+        if not set_out_delay(sock, 621, devid, OUT_DELAY_MS):
+            checker.check(False, "pipeline 在途断开：设置设备 OUT 延迟")
+            return
+        data = pattern_from(stats["bytes"], 64 * 1024)
+        u.submit(sock, 622, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
+                 transfer_buffer_length=len(data), out_data=data)
+        time.sleep(0.01)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()
+        sock = None
+    finally:
+        if sock is not None:
+            sock.close()
+
+    time.sleep(1.5)
+    reply = import_with_retry(checker, "pipeline 在途断开后重新导入")
+    if reply is None:
+        return
+    sock = reply["sock"]
+    devid = reply["devid"]
+    try:
+        alive, detail = read_device_descriptor(sock, 623, devid)
+        checker.check(alive, "pipeline 在途断开后设备可重新导入", detail)
+        if not alive:
+            return
+        checker.check(set_out_delay(sock, 624, devid, 0),
+                      "pipeline 在途断开：恢复设备 OUT 延迟")
+        stats, detail = get_out_stats(sock, 625, devid)
+        if stats is None:
+            checker.check(False, "pipeline 在途断开后读取设备统计", detail)
+            return
+        recover_out(checker, sock, devid, 630, "pipeline 在途断开后 OUT 仍连续",
+                    stats["errors"])
+    finally:
+        sock.close()
+
+
 def main():
     global ARGS
     parser = argparse.ArgumentParser(description="bulk OUT 分块路径的线协议测试")
@@ -638,9 +878,16 @@ def main():
     parser.add_argument("--busid", required=True)
     parser.add_argument("--in-ep", type=lambda x: int(x, 0), required=True)
     parser.add_argument("--out-ep", type=lambda x: int(x, 0), required=True)
+    parser.add_argument("--pipeline-only", action="store_true",
+                        help="只跑流水线模式的 OUT 等 IN 测试")
     ARGS = parser.parse_args()
 
     checker = Checker()
+    if ARGS.pipeline_only:
+        test_out_wait_in(checker)
+        test_pipeline_unlink(checker)
+        test_pipeline_disconnect(checker)
+        return checker.summary()
     test_half_payload_disconnect(checker)
     test_duplicate_seqnum(checker)
     test_pipeline_order(checker)

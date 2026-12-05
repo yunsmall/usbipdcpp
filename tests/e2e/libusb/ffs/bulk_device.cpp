@@ -5,11 +5,13 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <endian.h>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -219,6 +221,8 @@ protected:
                 stats.bytes = endpoint->bytes.load();
                 stats.errors = endpoint->errors.load();
                 stats.shorts = endpoint->shorts.load();
+                stats.wait_in_releases = endpoint->wait_in_releases.load();
+                stats.wait_in_timeouts = endpoint->wait_in_timeouts.load();
                 send_ep0(&stats, sizeof(stats));
                 break;
             }
@@ -243,6 +247,20 @@ protected:
                     return;
                 }
                 endpoint->out_delay_ms.store(value);
+                complete_ep0_no_data();
+                break;
+            }
+
+            case proto::Request::set_out_wait_in: {
+                // 流水线 e2e：OUT 累计收到 value 字节后停住，直到主机把
+                // 一个 IN 请求送到设备（IN worker 的 write 成功）才继续。
+                // 用来复现「设备要求先处理 IN 才让 OUT 完成」的流控。
+                EndpointState *endpoint = find_endpoint(index, false);
+                if (in || endpoint == nullptr) {
+                    stall_ep0();
+                    return;
+                }
+                endpoint->wait_in_after.store(value);
                 complete_ep0_no_data();
                 break;
             }
@@ -284,6 +302,11 @@ private:
         std::atomic<std::uint32_t> stall_remaining {0};
         // 每次 OUT 读取前的延迟（毫秒），raw 分块用例用它控制传输时长
         std::atomic<std::uint32_t> out_delay_ms {0};
+        // 再接收多少字节后等待主机 IN（0 = 未布防），由 set_out_wait_in 设置
+        std::atomic<std::uint32_t> wait_in_after {0};
+        // OUT 等待 IN 的结果，供测试区分“被 IN 释放”和“超时假放行”
+        std::atomic<std::uint32_t> wait_in_releases {0};
+        std::atomic<std::uint32_t> wait_in_timeouts {0};
         std::atomic<std::uint32_t> next_byte {0};
         std::atomic<bool> halt_requested {false};
         // 只有 OUT worker 线程读写，不需要原子
@@ -312,6 +335,7 @@ private:
      */
     void stop_endpoints() {
         running = false;
+        wait_in_cv_.notify_all();
         for (EndpointState &endpoint : endpoints) {
             if (endpoint.worker.joinable()) {
                 endpoint.worker.join();
@@ -382,6 +406,10 @@ private:
             endpoint.next_byte.fetch_add(static_cast<std::uint32_t>(written));
             endpoint.chunks.fetch_add(1);
             endpoint.bytes.fetch_add(static_cast<std::uint64_t>(written));
+            // 主机确实发出了一个 IN 请求：流水线测试用它释放等待中的 OUT。
+            // 用单调计数而不是布尔标志，避免 IN 先于 OUT 进入等待时丢失。
+            in_events_.fetch_add(1, std::memory_order_release);
+            wait_in_cv_.notify_all();
         }
     }
 
@@ -421,6 +449,23 @@ private:
                 continue;
             }
 
+            // 先判断本次是否会触发“等待 IN”，并在更新统计前记录 IN 事件
+            // 基线：客户端要看到 bytes 达到阈值才会发 IN，因此之后的 IN
+            // 必然对应更大的 in_events_，不会因为等待开始前的旧 IN 而误放行
+            bool will_wait = false;
+            std::uint64_t wait_start_events = 0;
+            const auto wait_in = endpoint.wait_in_after.load();
+            if (received > 0 && wait_in != 0) {
+                if (static_cast<std::uint32_t>(received) >= wait_in) {
+                    will_wait = true;
+                    wait_start_events = in_events_.load();
+                    endpoint.wait_in_after.store(0);
+                }
+                else {
+                    endpoint.wait_in_after.fetch_sub(static_cast<std::uint32_t>(received));
+                }
+            }
+
             endpoint.chunks.fetch_add(1);
             endpoint.bytes.fetch_add(static_cast<std::uint64_t>(received));
             // 短包计数：read 小于请求长度（含零长包）。主机的一次 URB 只应
@@ -455,6 +500,25 @@ private:
                         endpoint.address, received, bytes_ptr[0], static_cast<unsigned>(expected));
                 }
             }
+
+            // 到达阈值后停住，直到主机处理一次 IN。服务器若在 receiver
+            // 线程同步等这笔 OUT 完成，就会与这里互锁；流水线模式不会。
+            if (will_wait) {
+                log("OUT 0x%02x 到达等待阈值，start_events=%llu", endpoint.address,
+                    static_cast<unsigned long long>(wait_start_events));
+                std::unique_lock lock(wait_in_mutex_);
+                const bool released = wait_in_cv_.wait_for(lock, std::chrono::seconds(5), [this, wait_start_events] {
+                    return in_events_.load() > wait_start_events || !running.load();
+                });
+                if (released) {
+                    endpoint.wait_in_releases.fetch_add(1);
+                }
+                else {
+                    endpoint.wait_in_timeouts.fetch_add(1);
+                }
+                log("OUT 0x%02x 等待结束 released=%d，in_events=%llu", endpoint.address,
+                    released ? 1 : 0, static_cast<unsigned long long>(in_events_.load()));
+            }
         }
     }
 
@@ -487,6 +551,10 @@ private:
     }
 
     std::array<EndpointState, 6> endpoints {};
+    // 流水线 e2e 的 OUT 等待 IN：设备级即可，测试只用一个 OUT/IN 端点对
+    std::mutex wait_in_mutex_;
+    std::condition_variable wait_in_cv_;
+    std::atomic<std::uint64_t> in_events_ {0};
     std::atomic<bool> running {false};
     bool defaults_applied = false;
 };
