@@ -22,7 +22,7 @@ namespace usbipdcpp {
  * 提交是异步的：实现可以入队、可以在任意线程被调用；设备侧在
  * on_disconnection 返回后不得再提交。
  */
-class USBIPDCPP_API TransferResponder {
+class USBIPDCPP_CORE_API TransferResponder {
 public:
     virtual ~TransferResponder() = default;
 

@@ -11,7 +11,7 @@ namespace usbipdcpp {
 /**
  * @brief 环形缓冲区，支持延迟分配
  */
-class USBIPDCPP_API RingBuffer {
+class USBIPDCPP_CORE_API RingBuffer {
 public:
     explicit RingBuffer(std::size_t capacity = 64 * 1024);
 

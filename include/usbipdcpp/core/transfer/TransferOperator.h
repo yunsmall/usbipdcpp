@@ -21,7 +21,7 @@ class TransferDataSink;
  * 不同场景各自实现：GenericTransferOperator（默认）、libusb、零拷贝存储等。
  * 数据出口统一为 TransferDataSink，不直接接触任何传输的 socket。
  */
-class USBIPDCPP_API TransferOperator {
+class USBIPDCPP_CORE_API TransferOperator {
 public:
     virtual ~TransferOperator() = default;
 
@@ -170,7 +170,7 @@ static_assert(FromHandleTransfer<GenericTransfer, GenericTransfer>);
  * 创建 GenericTransfer，数据存储在 vector 中，完成时经 TransferDataSink
  * 写出数据与等时描述符。
  */
-class USBIPDCPP_API GenericTransferOperator : public TransferOperator {
+class USBIPDCPP_CORE_API GenericTransferOperator : public TransferOperator {
 public:
     void *alloc_transfer_handle(const TransferRequest &request) override;
     void free_transfer_handle(void *handle) override;

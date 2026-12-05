@@ -9,7 +9,7 @@
 namespace usbipdcpp {
 class VirtualInterfaceHandler;
 
-struct USBIPDCPP_API UsbInterface {
+struct USBIPDCPP_CORE_API UsbInterface {
     std::uint8_t interface_class;
     std::uint8_t interface_subclass;
     std::uint8_t interface_protocol;

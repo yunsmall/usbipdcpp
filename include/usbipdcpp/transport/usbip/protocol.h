@@ -68,7 +68,7 @@ enum class OperationStatuType {
     Error
 };
 
-struct USBIPDCPP_API UsbIpHeaderBasic {
+struct USBIPDCPP_USBIP_API UsbIpHeaderBasic {
     /**
      * 这个字段并不需要从socket里面读，由子命令设置。
      * 根据先读的字段判断应该创建哪个包
@@ -102,7 +102,7 @@ struct USBIPDCPP_API UsbIpHeaderBasic {
 static_assert(Serializable<UsbIpHeaderBasic>);
 
 
-struct USBIPDCPP_API UsbIpIsoPacketDescriptor {
+struct USBIPDCPP_USBIP_API UsbIpIsoPacketDescriptor {
     std::uint32_t offset; ///< 本包数据在 USB 请求 buffer 中的起始位置（按 length 步进，非线上紧凑偏移）
     std::uint32_t length; ///< 本包在 buffer 中分配的槽位大小（由客户端决定，可大于 actual_length，包间可有间隙）
     std::uint32_t actual_length; ///< 包内有效数据的字节数（≤ length），线路上只传这部分的紧凑数据
@@ -117,7 +117,7 @@ struct USBIPDCPP_API UsbIpIsoPacketDescriptor {
 static_assert(Serializable<UsbIpIsoPacketDescriptor>);
 
 namespace UsbIpCommand {
-    struct USBIPDCPP_API OpReqDevlist {
+    struct USBIPDCPP_USBIP_API OpReqDevlist {
         std::uint32_t status;
 
         [[nodiscard]] array_data_type<
@@ -128,7 +128,7 @@ namespace UsbIpCommand {
 
     static_assert(Serializable<OpReqDevlist>);
 
-    struct USBIPDCPP_API OpReqImport {
+    struct USBIPDCPP_USBIP_API OpReqImport {
         std::uint32_t status;
         array_data_type<32> busid;
 
@@ -141,7 +141,7 @@ namespace UsbIpCommand {
 
     static_assert(SerializableFromSocket<OpReqImport>);
 
-    struct USBIPDCPP_API UsbIpCmdSubmit {
+    struct USBIPDCPP_USBIP_API UsbIpCmdSubmit {
         UsbIpHeaderBasic header;
         std::uint32_t transfer_flags;
         // 表明了传输数据的最大值
@@ -166,7 +166,7 @@ namespace UsbIpCommand {
 
     static_assert(SerializableFromSocket<UsbIpCmdSubmit>);
 
-    struct USBIPDCPP_API UsbIpCmdUnlink {
+    struct USBIPDCPP_USBIP_API UsbIpCmdUnlink {
         UsbIpHeaderBasic header;
         std::uint32_t unlink_seqnum;
 
@@ -191,7 +191,7 @@ namespace UsbIpCommand {
      * @param ec
      * @return 获取到的命令
      */
-    USBIPDCPP_API usbipdcpp::UsbIpCommand::OpCmdVariant get_op_from_socket(asio::ip::tcp::socket &sock,
+    USBIPDCPP_USBIP_API usbipdcpp::UsbIpCommand::OpCmdVariant get_op_from_socket(asio::ip::tcp::socket &sock,
                                                                            usbipdcpp::error_code &ec);
 
 
@@ -201,12 +201,12 @@ namespace UsbIpCommand {
      * @param ec
      * @return 获取到的命令（只含固定头，payload 由 TransferSource 读取）
      */
-    USBIPDCPP_API usbipdcpp::UsbIpCommand::CmdVariant
+    USBIPDCPP_USBIP_API usbipdcpp::UsbIpCommand::CmdVariant
     get_cmd_from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
 } // namespace UsbIpCommand
 
 namespace UsbIpResponse {
-    struct USBIPDCPP_API OpRepDevlist {
+    struct USBIPDCPP_USBIP_API OpRepDevlist {
         std::uint32_t status;
         std::uint32_t device_count;
         std::vector<UsbDevice> devices;
@@ -220,7 +220,7 @@ namespace UsbIpResponse {
 
     static_assert(SerializableFromSocket<OpRepDevlist>);
 
-    struct USBIPDCPP_API OpRepImport {
+    struct USBIPDCPP_USBIP_API OpRepImport {
         std::uint32_t status;
         std::shared_ptr<UsbDevice> device;
 
@@ -240,7 +240,7 @@ namespace UsbIpResponse {
 
     static_assert(SerializableFromSocket<OpRepImport>);
 
-    struct USBIPDCPP_API UsbIpRetSubmit {
+    struct USBIPDCPP_USBIP_API UsbIpRetSubmit {
         UsbIpHeaderBasic header;
         std::uint32_t status;
         std::uint32_t actual_length;
@@ -295,7 +295,7 @@ namespace UsbIpResponse {
 
     static_assert(SerializableFromSocket<UsbIpRetSubmit>);
 
-    struct USBIPDCPP_API UsbIpRetUnlink {
+    struct USBIPDCPP_USBIP_API UsbIpRetUnlink {
         UsbIpHeaderBasic header;
         std::uint32_t status;
 

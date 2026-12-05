@@ -39,9 +39,9 @@ Minimal virtual keyboard device (full example in `examples/mock_keyboard`):
 #include <iostream>
 #include <vector>
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
 
@@ -326,14 +326,20 @@ If you encounter an error:
 ## Usage
 
 ```cmake
-find_package(usbipdcpp CONFIG REQUIRED)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
+target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::virtual_device)
 
 # Or if want to use libusb server
 
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS libusb)
 target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 ```
+
+The library is split by dependency direction: `usbipdcpp::core` (device model and
+transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links core),
+`usbipdcpp::virtual_device` (software devices, links only core) and
+`usbipdcpp::libusb` (libusb executor over USB/IP). Virtual-device applications
+link both `usbipdcpp::usbipdcpp` and `usbipdcpp::virtual_device`.
 
 ### Extending Functionality
 

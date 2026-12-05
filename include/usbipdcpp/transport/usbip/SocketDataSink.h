@@ -19,7 +19,7 @@ namespace usbipdcpp {
  * 数据段按 append 顺序收集，等时描述符在 flush 时统一编码并追加到数据之后
  * （USB/IP 线序要求所有包数据在前、描述符在后），最后一次性 writev。
  */
-class USBIPDCPP_API SocketDataSink : public TransferDataSink {
+class USBIPDCPP_USBIP_API SocketDataSink : public TransferDataSink {
 public:
     /**
      * @brief 构造

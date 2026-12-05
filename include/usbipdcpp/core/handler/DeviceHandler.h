@@ -24,7 +24,7 @@ class TransferSource;
  * TransferOperator 完成，由 get_transfer_operator() 获取。
  * 默认使用 GenericTransferOperator，子类可替换。
  */
-class USBIPDCPP_API AbstDeviceHandler {
+class USBIPDCPP_CORE_API AbstDeviceHandler {
 public:
     explicit AbstDeviceHandler(UsbDevice &handle_device, std::unique_ptr<TransferOperator> op = nullptr) :
         handle_device(handle_device), transfer_op_(op ? std::move(op) : std::make_unique<GenericTransferOperator>()) {

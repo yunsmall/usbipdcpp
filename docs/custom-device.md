@@ -111,7 +111,7 @@ public:
 所有设备都从定义描述符结构开始：
 
 ```cpp
-#include "usbipdcpp/Server.h"
+#include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/Device.h"
 
 using namespace usbipdcpp;
@@ -195,7 +195,7 @@ if (auto ec = server.start(endpoint); ec) {
 `PipeDeviceHandler` 把设备实现成一组 FIFO：**不需要实现任何 USB 协议细节**，所有端点自动管道化，标准控制请求自动处理。业务代码只面对两个阻塞函数：
 
 ```cpp
-#include "usbipdcpp/virtual_device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/PipeDeviceHandler.h"
 
 struct PipeXfer {
     std::uint8_t ep;                  // 端点地址（含方向位）；控制请求时为 0
@@ -217,8 +217,8 @@ std::size_t write(const PipeXfer &xfer, std::uint32_t timeout_ms = 0); // 发数
 #include <atomic>
 #include <thread>
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/PipeDeviceHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
 
@@ -367,7 +367,7 @@ GET_REPORT/SET_REPORT 是 class 请求，由 `HidVirtualInterfaceHandler` 在这
 
 ### 核心机制：IN 数据面的「挂起-应答」模式
 
-USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。库提供 `InEndpointChannel` 组件（`include/usbipdcpp/virtual_device/InEndpointChannel.h`）封装这种错峰：
+USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。库提供 `InEndpointChannel` 组件（`include/usbipdcpp/device/InEndpointChannel.h`）封装这种错峰：
 
 ```
 主机发 IN 请求（handle_bulk_transfer，ep 是 IN）
@@ -392,10 +392,10 @@ USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数�
 **完整示例：一个回显接口 handler**（OUT 收什么，IN 还什么，顺带响应一个 vendor 控制请求）：
 
 ```cpp
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/virtual_device/InEndpointChannel.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/transport/usbip/Session.h"
+#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 // 以上是接口 handler 类所需的 includes；整个程序还需要第一步的 includes
 // （Device / Server）
 
@@ -566,11 +566,11 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 
 ```cpp
 #include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/InEndpointChannel.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/Session.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/device/InEndpointChannel.h"
 
 using namespace usbipdcpp;
 
@@ -604,7 +604,7 @@ int main() {
 
 | 文件 | 特点 |
 |---|---|
-| `include/usbipdcpp/virtual_device/devices/KeyboardHandler.h` + 实现 | 继承 `HidVirtualInterfaceHandler` 的完整设备：报告描述符、报告数据面、LED 状态、`wait_for_client` |
+| `include/usbipdcpp/device/devices/KeyboardHandler.h` + 实现 | 继承 `HidVirtualInterfaceHandler` 的完整设备：报告描述符、报告数据面、LED 状态、`wait_for_client` |
 | `examples/mock_keyboard/mock_keyboard_main.cpp` | 上述 handler 的完整用法（含 `press_key` 业务线程） |
 | `src/virtual_device/HidVirtualInterfaceHandler.cpp` | 中断端点的挂起-应答（`MessageInChannel`）+ `send_input_report` push 数据 + UNLINK，最干净的参照 |
 | `src/virtual_device/CdcAcmVirtualInterfaceHandler.cpp` | 多端点 + 阻塞写（`ByteStreamInChannel`，缓冲满等宿主取走）+ pull 回调（`on_data_requested`），接口有 alt 时的样例 |

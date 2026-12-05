@@ -1,18 +1,41 @@
 #pragma once
 
-#if defined(_WIN32) || defined(__CYGWIN__)
-    // 如果是编译的静态库
-    #ifdef USBIPDCPP_STATIC
-        #define USBIPDCPP_API
-    // 没定义则是编译的动态库
-    // 根据是否定义了 USBIPDCPP_EXPORTS 判断是在编译库还是在使用库
+// 每个组件单独导出：同一套头文件会被编进多个动态库（core / USB/IP / device /
+// libusb），若共用一个 *_EXPORTS 宏，core 的类型会在每个库里都按 dllexport
+// 编译，符号重复导出到错误的 DLL。各组件只在自己的目标里定义对应的
+// *_EXPORTS，其他目标与使用者编译时按 dllimport 处理。
+//
+// USBIPDCPP_API 保持为虚拟设备组件的导出宏（历史名字，避免大范围改头文件）。
+
+#ifdef USBIPDCPP_STATIC
+    #define USBIPDCPP_API
+    #define USBIPDCPP_CORE_API
+    #define USBIPDCPP_USBIP_API
+    #define USBIPDCPP_LIBUSB_API
+#elif defined(_WIN32) || defined(__CYGWIN__)
+    #ifdef USBIPDCPP_EXPORTS
+        #define USBIPDCPP_API __declspec(dllexport)
     #else
-        #ifdef USBIPDCPP_EXPORTS
-            #define USBIPDCPP_API __declspec(dllexport)
-        #else
-            #define USBIPDCPP_API __declspec(dllimport)
-        #endif
+        #define USBIPDCPP_API __declspec(dllimport)
+    #endif
+    #ifdef USBIPDCPP_CORE_EXPORTS
+        #define USBIPDCPP_CORE_API __declspec(dllexport)
+    #else
+        #define USBIPDCPP_CORE_API __declspec(dllimport)
+    #endif
+    #ifdef USBIPDCPP_USBIP_EXPORTS
+        #define USBIPDCPP_USBIP_API __declspec(dllexport)
+    #else
+        #define USBIPDCPP_USBIP_API __declspec(dllimport)
+    #endif
+    #ifdef USBIPDCPP_LIBUSB_EXPORTS
+        #define USBIPDCPP_LIBUSB_API __declspec(dllexport)
+    #else
+        #define USBIPDCPP_LIBUSB_API __declspec(dllimport)
     #endif
 #else
     #define USBIPDCPP_API __attribute__((visibility("default")))
+    #define USBIPDCPP_CORE_API __attribute__((visibility("default")))
+    #define USBIPDCPP_USBIP_API __attribute__((visibility("default")))
+    #define USBIPDCPP_LIBUSB_API __attribute__((visibility("default")))
 #endif

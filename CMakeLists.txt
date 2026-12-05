@@ -150,8 +150,6 @@ file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
 set(LIB_TYPE STATIC)
 if (USBIPDCPP_BUILD_SHARED_LIBS)
     set(LIB_TYPE SHARED)
-    # 表明这是动态库，add_compile_definitions 定义的宏不会传播到使用者
-    add_compile_definitions(USBIPDCPP_EXPORTS)
 
     set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
     if (APPLE)
@@ -168,39 +166,66 @@ if (USBIPDCPP_BUILD_SHARED_LIBS)
     endif ()
 endif ()
 
-# 核心库（不含虚拟设备）
-add_library(${PROJECT_NAME} ${LIB_TYPE} ${CORE_SRC_FILES} ${CORE_TRANSFER_SRC_FILES} ${CORE_HANDLER_SRC_FILES} ${UTILS_SRC_FILES} ${USBIP_SRC_FILES})
-# 链接依赖库
+# std::signal 在部分嵌入式平台（如 ESP-IDF）的 libc 只有声明没有实现，链接失败。
+# 默认关闭；不经过本 CMakeLists 的构建系统（如 esp32 的 IDF）直接定义
+# USBIPDCPP_DISABLE_SIGNAL 宏即可，效果等同此选项
+option(USBIPDCPP_DISABLE_SIGNAL "Disable std::signal usage (platforms whose libc declares it but has no implementation)" OFF)
+
+# 核心库：传输无关的设备模型、传输契约与抽象 handler。
+# 不依赖 asio，也不含任何 USB/IP 代码
+add_library(${PROJECT_NAME}_core ${LIB_TYPE} ${CORE_SRC_FILES} ${CORE_TRANSFER_SRC_FILES} ${CORE_HANDLER_SRC_FILES} ${UTILS_SRC_FILES})
+set_target_properties(${PROJECT_NAME}_core PROPERTIES EXPORT_NAME core)
+if (USBIPDCPP_BUILD_SHARED_LIBS)
+    target_compile_definitions(${PROJECT_NAME}_core PRIVATE USBIPDCPP_CORE_EXPORTS)
+endif ()
+target_link_libraries(${PROJECT_NAME}_core PUBLIC spdlog::spdlog)
+target_include_directories(${PROJECT_NAME}_core PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+if (USBIPDCPP_FORCE_TRACK_PACKAGE)
+    target_compile_definitions(${PROJECT_NAME}_core PUBLIC USBIPDCPP_FORCE_TRACK_PACKAGE)
+endif ()
+# 在创建目标后定义 USBIPDCPP_STATIC 宏，设为 PUBLIC 能传播到使用者使用时
+if (NOT USBIPDCPP_BUILD_SHARED_LIBS)
+    target_compile_definitions(${PROJECT_NAME}_core PUBLIC USBIPDCPP_STATIC)
+endif ()
+if (USBIPDCPP_DISABLE_SIGNAL)
+    target_compile_definitions(${PROJECT_NAME}_core PUBLIC USBIPDCPP_DISABLE_SIGNAL)
+endif ()
+
+# USB/IP 传输库：USB/IP 线协议、Server/Session 与 Socket 适配层
+add_library(${PROJECT_NAME} ${LIB_TYPE} ${USBIP_SRC_FILES})
+if (USBIPDCPP_BUILD_SHARED_LIBS)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE USBIPDCPP_USBIP_EXPORTS)
+endif ()
+target_link_libraries(${PROJECT_NAME} PUBLIC ${PROJECT_NAME}_core)
 if (USBIPDCPP_USE_PKGCONF_ASIO)
     target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::asio)
 else ()
     target_link_libraries(${PROJECT_NAME} PUBLIC asio::asio)
 endif ()
-target_link_libraries(${PROJECT_NAME} PUBLIC spdlog::spdlog)
-target_include_directories(${PROJECT_NAME} PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 
 # 设置是否强制延时追踪
 if (USBIPDCPP_FORCE_TRACK_PACKAGE)
     message(STATUS "USBIPDCPP: Force tracking package")
-    target_compile_definitions(${PROJECT_NAME} PUBLIC USBIPDCPP_FORCE_TRACK_PACKAGE)
 endif ()
-# 在创建目标后定义 USBIPDCPP_STATIC 宏，设为 PUBLIC 能传播到使用者使用时
-if (NOT USBIPDCPP_BUILD_SHARED_LIBS)
-    target_compile_definitions(${PROJECT_NAME} PUBLIC USBIPDCPP_STATIC)
-endif()
-# std::signal 在部分嵌入式平台（如 ESP-IDF）的 libc 只有声明没有实现，链接失败。
-# 默认关闭；不经过本 CMakeLists 的构建系统（如 esp32 的 IDF）直接定义
-# USBIPDCPP_DISABLE_SIGNAL 宏即可，效果等同此选项
-option(USBIPDCPP_DISABLE_SIGNAL "Disable std::signal usage (platforms whose libc declares it but has no implementation)" OFF)
 if (USBIPDCPP_DISABLE_SIGNAL)
-    target_compile_definitions(${PROJECT_NAME} PUBLIC USBIPDCPP_DISABLE_SIGNAL)
+    message(STATUS "USBIPDCPP: Disable std::signal usage")
 endif ()
 
-# 虚拟设备库
+# 虚拟设备库：只依赖核心库（设备模型），不依赖任何传输
 if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
     add_library(${PROJECT_NAME}_virtual_device ${LIB_TYPE} ${VIRTUAL_DEVICE_SRC_FILES} ${VIRTUAL_DEVICE_DEVICES_SRC_FILES} ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES} ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES} ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
     set_target_properties(${PROJECT_NAME}_virtual_device PROPERTIES EXPORT_NAME virtual_device)
-    target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC ${PROJECT_NAME})
+    if (USBIPDCPP_BUILD_SHARED_LIBS)
+        target_compile_definitions(${PROJECT_NAME}_virtual_device PRIVATE USBIPDCPP_EXPORTS)
+    endif ()
+    target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC ${PROJECT_NAME}_core)
+    # 帧调度与 HID 缓冲区接口用的是 asio 的定时器/const_buffer，属于通用
+    # 异步 I/O 工具，不是 USB/IP 依赖
+    if (USBIPDCPP_USE_PKGCONF_ASIO)
+        target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC PkgConfig::asio)
+    else ()
+        target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC asio::asio)
+    endif ()
     target_include_directories(${PROJECT_NAME}_virtual_device PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif ()
 
@@ -210,7 +235,11 @@ if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
 
     add_library(${PROJECT_NAME}_libusb ${LIB_TYPE} ${LIBUSB_SRC_FILES} ${LIBUSB_EXPORT_SRC_FILES})
     set_target_properties(${PROJECT_NAME}_libusb PROPERTIES EXPORT_NAME libusb)
+    if (USBIPDCPP_BUILD_SHARED_LIBS)
+        target_compile_definitions(${PROJECT_NAME}_libusb PRIVATE USBIPDCPP_LIBUSB_EXPORTS)
+    endif ()
     target_link_libraries(${PROJECT_NAME}_libusb PUBLIC PkgConfig::libusb)
+    # LibusbServer 是 USB/IP 传输与 libusb 执行器的组合，依赖 USB/IP 库
     target_link_libraries(${PROJECT_NAME}_libusb PUBLIC ${PROJECT_NAME})
 endif ()
 
@@ -234,7 +263,7 @@ if (USBIPDCPP_BUILD_PYTHON_BINDINGS AND USBIPDCPP_BUILD_VIRTUAL_DEVICE)
 endif ()
 
 if (IS_TOP_LEVEL)
-    set(EXPORT_TARGETS ${PROJECT_NAME})
+    set(EXPORT_TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME})
     if (TARGET ${PROJECT_NAME}_virtual_device)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_virtual_device)
     endif ()
@@ -277,6 +306,12 @@ if (IS_TOP_LEVEL)
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}
     )
 
+    install(TARGETS ${PROJECT_NAME}_core
+            EXPORT ${PROJECT_NAME}Targets
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
     install(TARGETS ${PROJECT_NAME}
             EXPORT ${PROJECT_NAME}Targets
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

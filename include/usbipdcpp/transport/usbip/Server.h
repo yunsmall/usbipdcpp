@@ -85,7 +85,7 @@ enum class DeviceReleaseReason {
  *  - 回调抛出的异常由库捕获并记日志，不会波及服务器线程与其他观察者
  *  - 回调处在收尾关键路径上，应快速返回（重活请转交自己的线程）
  */
-class USBIPDCPP_API ServerObserver {
+class USBIPDCPP_USBIP_API ServerObserver {
 public:
     virtual ~ServerObserver() = default;
 
@@ -143,7 +143,7 @@ public:
  *   - set_before_thread_create_callback / set_after_thread_create_callback / set_connection_filter：
  *     必须在 start() 之前调用
  */
-class USBIPDCPP_API Server final {
+class USBIPDCPP_USBIP_API Server final {
 public:
     friend class Session;
 

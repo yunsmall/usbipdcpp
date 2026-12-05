@@ -23,7 +23,7 @@ namespace usbipdcpp {
  * 实现不得在 flush 之后继续引用。等时描述符在 flush 时统一编码，以保证
  * "所有包数据在前、描述符在后"的线序。
  */
-class USBIPDCPP_API TransferDataSink {
+class USBIPDCPP_CORE_API TransferDataSink {
 public:
     virtual ~TransferDataSink() = default;
 

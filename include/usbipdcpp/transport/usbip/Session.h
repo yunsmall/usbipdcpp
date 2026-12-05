@@ -33,7 +33,7 @@ class AbstDeviceHandler;
  * 本会话自己管理，不依赖 Server 的 io_context。
  * 请确保 Session 存活的时候 Server 未被析构，不然是未定义行为。
  */
-class USBIPDCPP_API Session final : public std::enable_shared_from_this<Session> {
+class USBIPDCPP_USBIP_API Session final : public std::enable_shared_from_this<Session> {
     friend class Server;
 
 public:

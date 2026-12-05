@@ -11,8 +11,8 @@ handler、功能内互连、IAD 和设备级要求；`VirtualDeviceBuilder` 负�
 ## 推荐用法：VirtualDeviceBuilder + 内置功能
 
 ```cpp
-#include "usbipdcpp/virtual_device/RndisFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/RndisFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 auto build = VirtualDeviceBuilder(busid, 0x1234, 0x56E5)
                      .set_path("/usbipdcpp/mock_rndis")

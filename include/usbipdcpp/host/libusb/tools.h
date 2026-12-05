@@ -27,5 +27,5 @@ inline std::string get_device_busid(libusb_device *device) {
     return busid;
 }
 
-USBIPDCPP_API UsbSpeed libusb_speed_to_usb_speed(int speed);
+USBIPDCPP_LIBUSB_API UsbSpeed libusb_speed_to_usb_speed(int speed);
 }

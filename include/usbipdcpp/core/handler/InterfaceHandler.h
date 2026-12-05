@@ -15,7 +15,7 @@ class TransferResponder;
 /**
  * @brief 继承 VirtualInterfaceHandler 类，不要继承这个类
  */
-class USBIPDCPP_API AbstInterfaceHandler {
+class USBIPDCPP_CORE_API AbstInterfaceHandler {
 public:
     explicit AbstInterfaceHandler(UsbInterface &handle_interface) :
         handle_interface(handle_interface) {

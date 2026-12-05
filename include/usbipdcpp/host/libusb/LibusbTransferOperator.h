@@ -10,11 +10,11 @@ namespace usbipdcpp {
 namespace detail {
     // 导出：StaticObjectPool 由本类实例化，模板会直接调用这两个管理器的
     // 静态函数；共享库构建隐藏符号时，不导出会链接失败
-    struct USBIPDCPP_API LibusbTransferLM {
+    struct USBIPDCPP_LIBUSB_API LibusbTransferLM {
         static libusb_transfer *create();
         static void destroy(libusb_transfer *p);
     };
-    struct USBIPDCPP_API LibusbTransferReset {
+    struct USBIPDCPP_LIBUSB_API LibusbTransferReset {
         static void reset(libusb_transfer &t);
     };
 } // namespace detail
@@ -22,7 +22,7 @@ namespace detail {
 /**
  * @brief libusb 后端的传输操作器，handle 为 libusb_transfer*
  */
-class USBIPDCPP_API LibusbTransferOperator : public TransferOperator {
+class USBIPDCPP_LIBUSB_API LibusbTransferOperator : public TransferOperator {
 public:
     void *alloc_transfer_handle(const TransferRequest &request) override;
     /**

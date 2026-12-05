@@ -18,7 +18,7 @@ namespace usbipdcpp {
  * 传输无关的 IsoPacketDescriptor。native_handle() 返回 socket 句柄，供存储
  * 后端做 splice 零拷贝。
  */
-class USBIPDCPP_API SocketTransferSource : public TransferSource {
+class USBIPDCPP_USBIP_API SocketTransferSource : public TransferSource {
 public:
     /**
      * @param sock 已连接的 socket

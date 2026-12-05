@@ -26,7 +26,7 @@ namespace usbipdcpp {
  * 不提供 bulk OUT 分块；设计取舍（为什么不做、分块的问题）见 README 的
  * “为什么不做 bulk OUT 分块”一节。
  */
-class USBIPDCPP_API LibusbDeviceHandler : public AbstDeviceHandler {
+class USBIPDCPP_LIBUSB_API LibusbDeviceHandler : public AbstDeviceHandler {
     friend class LibusbServer;
 
 public:

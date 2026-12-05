@@ -28,7 +28,7 @@ class TransferOperator;
  *   // 函数结束时 handle 析构，自动调用 op->free_transfer_handle(ptr)
  * @endcode
  */
-class USBIPDCPP_API TransferHandle {
+class USBIPDCPP_CORE_API TransferHandle {
     void *handle_ = nullptr;
     TransferOperator *op_ = nullptr;
 

@@ -18,7 +18,7 @@ class Session;
 
 class AbstDeviceHandler;
 
-struct USBIPDCPP_API UsbDevice {
+struct USBIPDCPP_CORE_API UsbDevice {
     std::filesystem::path path{};
     std::string busid{};
     std::uint32_t bus_num;

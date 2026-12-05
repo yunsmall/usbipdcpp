@@ -39,9 +39,9 @@
 #include <iostream>
 #include <vector>
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
 
@@ -320,14 +320,19 @@ Python 绑定正在**积极开发中**，可能存在 bug 或崩溃问题。
 ## 使用
 
 ```cmake
-find_package(usbipdcpp CONFIG REQUIRED)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
+target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::virtual_device)
 
 # 或者想使用libusb功能
 
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS libusb)
 target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 ```
+
+库按依赖方向拆成四个目标：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
+`usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::virtual_device`
+（纯软件设备，只依赖 core）和 `usbipdcpp::libusb`（libusb 执行器 + USB/IP）。
+虚拟设备程序同时链接 `usbipdcpp::usbipdcpp` 与 `usbipdcpp::virtual_device`。
 
 ### 扩展功能
 

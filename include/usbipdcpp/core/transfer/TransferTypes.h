@@ -101,7 +101,7 @@ struct TransferRequest {
  * 通过 operator 的 write_transfer_data 把它写到自己的链路上；OUT 方向或无
  * 数据阶段的完成不需要 transfer。
  */
-struct USBIPDCPP_API TransferCompletion {
+struct USBIPDCPP_CORE_API TransferCompletion {
     /// 对应 TransferRequest::id
     std::uint32_t id = 0;
     /// UrbStatusType：0 成功，其余为负 errno

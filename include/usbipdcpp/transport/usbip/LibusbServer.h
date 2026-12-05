@@ -62,7 +62,7 @@ struct LibusbServerConfig {
  *   - get_server：始终安全（仅返回引用），但对返回对象的调用需遵循 Server 自身的线程约束
  *   - set_hotplug_enabled / is_hotplug_enabled：必须在 start() 之前调用/读取
  */
-class USBIPDCPP_API LibusbServer {
+class USBIPDCPP_LIBUSB_API LibusbServer {
 public:
     explicit LibusbServer(const LibusbServerConfig &config = {});
     LibusbServer(const LibusbServer &) = delete;

@@ -25,7 +25,7 @@ namespace usbipdcpp {
  * 适配器调 drain() 兜底：未读完的字节会被丢弃，保证下一条请求从正确位置
  * 开始。
  */
-class USBIPDCPP_API TransferSource {
+class USBIPDCPP_CORE_API TransferSource {
 public:
     virtual ~TransferSource() = default;
 

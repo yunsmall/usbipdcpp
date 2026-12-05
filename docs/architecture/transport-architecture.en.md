@@ -77,7 +77,7 @@ Current paths before the directory reorganization:
 | core descriptors/device model | `include/usbipdcpp/{Device,Interface,Endpoint,SetupPacket}.h` |
 | core transfer contract | `include/usbipdcpp/TransferSource.h`, `include/usbipdcpp/transfer/` |
 | core abstract handlers | `include/usbipdcpp/DeviceHandler/`, `InterfaceHandler/` |
-| device | `include/usbipdcpp/virtual_device/` |
+| device | `include/usbipdcpp/device/` |
 | transport/usbip | `include/usbipdcpp/{Server,Session,protocol,network}.h`, `Socket*.h` |
 | host/libusb | `include/usbipdcpp/LibusbHandler/` |
 

@@ -5,8 +5,7 @@
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/core/handler/InterfaceHandler.h"
 

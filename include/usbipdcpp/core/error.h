@@ -42,12 +42,12 @@ enum class ErrorType {
     STRING_POOL_FULL,
 };
 
-class USBIPDCPP_API TransferErrorCategory : public std::error_category {
+class USBIPDCPP_CORE_API TransferErrorCategory : public std::error_category {
 public:
     [[nodiscard]] const char *name() const noexcept override;
     [[nodiscard]] std::string message(int _Errval) const override;
 };
 
-USBIPDCPP_API std::error_code make_error_code(ErrorType e);
+USBIPDCPP_CORE_API std::error_code make_error_code(ErrorType e);
 
 } // namespace usbipdcpp
