@@ -81,6 +81,11 @@ enumerated configuration descriptor, because UDC autoconfig may rewrite them (e.
 
 ### Chunking cases (bulk OUT)
 
+> The complete rationale (memory limit and pipeline overlap), behavior and constraints live in
+> the `bulk_out_chunk_size` doc comment in
+> `include/usbipdcpp/LibusbHandler/LibusbDeviceHandlerConfig.h`; this section only covers how
+> the e2e verifies it.
+
 **Why chunking exists**: buffering a whole large URB requires a contiguous allocation of
 `transfer_buffer_length` (the protocol cap is 16 MB), which is unfriendly to memory-constrained
 MCUs and embedded gateways; the device may also accept only limited request lengths. Chunking

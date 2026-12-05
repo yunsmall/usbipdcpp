@@ -5,6 +5,7 @@
 // 统计从第一条提交到最后一条完成的时间与有效带宽。
 
 #include "client_common.hpp"
+#include "protocol.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -80,6 +81,8 @@ int main(int argc, char **argv) {
             ("buffer", "单条传输字节数", cxxopts::value<std::size_t>()->default_value("1048576"))
             ("total", "总字节数", cxxopts::value<std::size_t>()->default_value("268435456"))
             ("inflight", "并发在途传输数", cxxopts::value<int>()->default_value("8"))
+            ("out-delay", "设备侧每次 OUT 读取前的延迟（毫秒），0 = 不延迟",
+             cxxopts::value<unsigned>()->default_value("0"))
             ("timeout", "单条传输超时（毫秒）", cxxopts::value<unsigned>()->default_value("5000"))
             ("h,help", "打印帮助");
 
@@ -87,6 +90,7 @@ int main(int argc, char **argv) {
     std::string label;
     int inflight = 0;
     unsigned timeout = 0;
+    unsigned out_delay_ms = 0;
     try {
         const auto result = options.parse(argc, argv);
         if (result.count("help")) {
@@ -102,6 +106,7 @@ int main(int argc, char **argv) {
         target_bytes = result["total"].as<std::size_t>();
         inflight = result["inflight"].as<int>();
         timeout = result["timeout"].as<unsigned>();
+        out_delay_ms = result["out-delay"].as<unsigned>();
     }
     catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n%s\n", error.what(), options.help().c_str());
@@ -147,6 +152,20 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "claim 接口 0 失败\n");
         rc = 1;
         goto cleanup;
+    }
+    if (out_delay_ms != 0) {
+        // 让设备侧每次 OUT 读取前睡指定毫秒，模拟消费速度有限的设备；
+        // wIndex 用实际枚举出来的 OUT 端点地址（UDC 可能改写地址）
+        const int result = libusb_control_transfer(
+                handle, proto::request_type_out,
+                static_cast<std::uint8_t>(proto::Request::set_out_delay),
+                static_cast<std::uint16_t>(out_delay_ms), out_ep, nullptr, 0, 1000);
+        if (result != 0) {
+            std::fprintf(stderr, "设置设备 OUT 延迟失败: %s\n",
+                         libusb_error_string(result).c_str());
+            rc = 1;
+            goto cleanup;
+        }
     }
 
     remaining_bytes = target_bytes;

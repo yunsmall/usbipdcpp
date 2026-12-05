@@ -76,6 +76,10 @@ e2e_ffs_<profile>（设备守护进程）
 
 ### 分块用例（bulk OUT chunking）
 
+> 分块的两个动机（内存受限、流水线重叠）及行为/约束的完整说明见
+> `include/usbipdcpp/LibusbHandler/LibusbDeviceHandlerConfig.h` 中
+> `bulk_out_chunk_size` 的文档注释，本节只讲 e2e 怎么验证。
+
 **为什么要有分块**：客户端一次提交的大 URB 如果整块读进内存，服务器要为
 `transfer_buffer_length`（协议上限 16MB）准备连续缓冲，对单片机、嵌入式网关这类
 内存受限的设备很不友好；设备侧也可能只接受有限长度的请求。分块把单个 URB 按固定

@@ -91,3 +91,41 @@ Conclusions:
 The pipeline mode was kept and bounded mode removed for semantic reasons, not
 performance: bounded makes the receiver thread wait for the whole OUT to finish,
 breaking USB asynchrony (devices such as J-Link deadlock). See commit `b510953`.
+
+## Latency / bandwidth / slow-device scenarios
+
+`bench_bulk_out_latency.sh` adds RTT/bandwidth limits on loopback via `tc netem`
+and uses the device's `set_out_delay` vendor request (client `--out-delay <ms>`)
+to sleep before each 512-byte OUT read, emulating a slow consumer; the client
+uses `inflight=1` to mimic BOT queue depth 1. Defaults: 64KiB URBs, 1ms
+out-delay (about 0.5MB/s device).
+
+```bash
+sudo benchmarks/libusb_bulk_out/bench_bulk_out_latency.sh
+# bandwidth limit: BENCH_RATE=2mbit
+# slower device:   BENCH_OUT_DELAY_MS=8
+```
+
+Measured (2026-12-05, WSL2 dummy_hcd):
+
+| Condition | whole | chunk-16384 |
+|---|---|---|
+| netem 50ms both ways + out-delay 1ms, 8MiB | 32.72s | 32.56s |
+| 2mbit + 5ms + out-delay 1ms, 2MiB | 13.786s | 13.777s |
+| 8mbit + 2ms + out-delay 8ms, 512KiB | 8.973s | 8.914s |
+| 1mbit + out-delay 8ms, 256KiB | 6.299s | 6.039s |
+| 8mbit control (out-delay 0), 512KiB | 0.764s | 0.758s |
+
+Conclusions:
+
+- **Pure RTT does not change the relative performance**: with `inflight=1` every
+  URB pays one RTT in both modes; at 50ms each way they differ by 0.5% only.
+- With limited bandwidth and a slow device, the pipeline should theoretically
+  overlap payload arrival with device consumption (the last row above should be
+  15–25% faster), but this testbed shows at most about 4% (1mbit + 8ms delay),
+  far below theory. FunctionFS/dummy_hcd buffering means device consumption does
+  not start exactly when a chunk is submitted. **The overlap benefit needs
+  validation on a real UDC/physical device; do not draw conclusions from this
+  testbed.**
+- Small chunks (1KB) are already clearly slower on loopback and pay even more
+  per-chunk protocol overhead under latency/rate limits.

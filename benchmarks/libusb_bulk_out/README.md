@@ -85,3 +85,39 @@ sudo benchmarks/libusb_bulk_out/bench_bulk_out.sh   # 四个场景依次对比
 分块模式保留流水线、删除 bounded 的原因与性能无关，是 bounded 会让 receiver
 线程等整笔 OUT 完成，破坏 USB 异步语义（J-Link 这类设备会死锁），见
 `b510953` 提交说明。
+
+## 延迟 / 带宽 / 慢设备场景
+
+`bench_bulk_out_latency.sh` 用 `tc netem` 给回环加 RTT/带宽限制，并用设备的
+`set_out_delay` 厂商请求（客户端 `--out-delay <ms>`）让每次 512 字节 OUT
+读取前睡指定毫秒，模拟消费慢的设备；客户端 `inflight=1` 模拟 BOT 队列深度 1。
+默认参数：64KiB URB、1ms out-delay（设备约 0.5MB/s）。
+
+```bash
+sudo benchmarks/libusb_bulk_out/bench_bulk_out_latency.sh
+# 带宽受限：BENCH_RATE=2mbit
+# 调设备速度：BENCH_OUT_DELAY_MS=8
+```
+
+实测（2026-12-05，WSL2 dummy_hcd）：
+
+| 条件 | whole | chunk-16384 |
+|---|---|---|
+| netem 50ms 双向 + out-delay 1ms，8MiB | 32.72s | 32.56s |
+| 2mbit + 5ms + out-delay 1ms，2MiB | 13.786s | 13.777s |
+| 8mbit + 2ms + out-delay 8ms，512KiB | 8.973s | 8.914s |
+| 1mbit + out-delay 8ms，256KiB | 6.299s | 6.039s |
+| 8mbit 对照（out-delay 0），512KiB | 0.764s | 0.758s |
+
+结论：
+
+- **纯 RTT 不会改变两种模式的相对性能**：`inflight=1` 时每个 URB 都要等一次
+  RTT，整笔和分块都躲不掉；50ms 双向延迟下两者只差 0.5%。
+- 带宽受限 + 设备消费慢时，流水线理论上能把“payload 到达”和“设备消费”
+  重叠起来（上表最后一行理论上应能快 15%–25%），但这个测试环境里最多只测到
+  约 4%（1mbit + 8ms out-delay），远低于理论值。说明设备侧经 FunctionFS/
+  dummy_hcd 的缓冲后，设备实际开始消费的时间并不完全受这里的分块提交时机
+  控制。**流水线的重叠收益需要真实 UDC/物理设备验证，不能拿这套测试床的
+  数字下结论。**
+- 小块（1KB）在本地回环下已经明显更慢，有延迟/限速时每块还要多付一次协议
+  开销，更不划算。
