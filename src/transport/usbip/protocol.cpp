@@ -7,6 +7,7 @@
 #include <spdlog/spdlog.h>
 #include <variant>
 #include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/transport/usbip/DeviceWire.h"
 #include "usbipdcpp/transport/usbip/SocketDataSink.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
@@ -59,7 +60,7 @@ void usbipdcpp::UsbIpIsoPacketDescriptor::from_socket(asio::ip::tcp::socket &soc
 std::vector<std::uint8_t> usbipdcpp::UsbIpResponse::OpRepDevlist::to_bytes() const {
     std::vector<std::uint8_t> result = to_network_data(USBIP_VERSION, OP_REP_DEVLIST, status, device_count);
     for (auto &device: devices) {
-        auto bytes = device.to_bytes_with_interfaces();
+        auto bytes = device_to_wire_with_interfaces(device);
         result.insert(result.end(), bytes.begin(), bytes.end());
     }
     return result;
@@ -71,7 +72,7 @@ void UsbIpResponse::OpRepDevlist::to_socket(asio::ip::tcp::socket &sock, error_c
         // 连接已断时不再逐设备重试写（与 OpRepImport::to_socket 的失败即返回一致）
         if (ec)
             return;
-        asio::write(sock, asio::buffer(device.to_bytes_with_interfaces()), ec);
+        asio::write(sock, asio::buffer(device_to_wire_with_interfaces(device)), ec);
     }
 }
 
@@ -89,14 +90,14 @@ void UsbIpResponse::OpRepDevlist::from_socket(asio::ip::tcp::socket &sock, usbip
     devices.reserve(std::min<std::uint32_t>(device_count, 256));
     for (std::uint32_t i = 0; i < device_count; i++) {
         UsbDevice device;
-        device.from_socket(sock, ec);
+        device_from_socket(device, sock, ec);
         if (ec) {
             return;
         }
-        // 接口体紧跟在设备头部之后（to_bytes_with_interfaces 的格式），
+        // 接口体紧跟在设备头部之后（device_to_wire_with_interfaces 的格式），
         // 数量由头部末尾的接口计数给出
         for (auto &intf: device.interfaces) {
-            intf.from_socket(sock, ec);
+            interface_from_socket(intf, sock, ec);
             if (ec) {
                 return;
             }
@@ -120,7 +121,7 @@ std::vector<std::uint8_t> usbipdcpp::UsbIpResponse::OpRepImport::to_bytes() cons
     std::vector<std::uint8_t> result = to_network_data(USBIP_VERSION, OP_REP_IMPORT, status);
     if (status == 0) {
         if (device) {
-            vector_append_to_net(result, device->to_bytes());
+            vector_append_to_net(result, device_header_to_wire(*device));
         }
     }
     return result;
@@ -132,7 +133,7 @@ void UsbIpResponse::OpRepImport::to_socket(asio::ip::tcp::socket &sock, error_co
     buffers[0] = asio::buffer(data1);
     if (status == 0) {
         if (device) {
-            auto data2 = device->to_bytes();
+            auto data2 = device_header_to_wire(*device);
             buffers[1] = asio::buffer(data2);
             asio::write(sock, buffers, ec);
         }
@@ -147,15 +148,15 @@ void UsbIpResponse::OpRepImport::to_socket(asio::ip::tcp::socket &sock, error_co
 
 void UsbIpResponse::OpRepImport::from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
     // 与 to_socket 对称：status 后（成功时）跟设备描述符（312 字节固定头部，
-    // 不含接口体，服务端 import 响应只发 to_bytes()）。version/command
-    // 由调用方在读命令码时消费
+    // 不含接口体，服务端 import 响应只发头部）。version/command 由调用方在读
+    // 命令码时消费
     data_read_from_socket(sock, ec, status);
     if (ec) {
         return;
     }
     if (status == 0) {
         device = std::make_shared<UsbDevice>();
-        device->from_socket(sock, ec);
+        device_from_socket(*device, sock, ec);
     }
 }
 

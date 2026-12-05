@@ -8,7 +8,6 @@
 #include "usbipdcpp/core/Version.h"
 #include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/transport/usbip/network.h"
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/Export.h"
@@ -144,30 +143,6 @@ struct USBIPDCPP_API UsbDevice {
         return device;
     }
 
-    static constexpr std::size_t bytes_without_interfaces_num = calculate_total_size_with_array<
-        array_data_type<256>,
-        array_data_type<32>,
-        decltype(bus_num),
-        decltype(dev_num),
-        decltype(speed),
-        decltype(vendor_id),
-        decltype(product_id),
-        std::uint16_t,
-        decltype(device_class),
-        decltype(device_subclass),
-        decltype(device_protocol),
-        decltype(configuration_value),
-        decltype(num_configurations),
-        std::uint8_t
-    >();
-
-    [[nodiscard]] std::vector<std::uint8_t> to_bytes_with_interfaces() const;
-    [[nodiscard]] array_data_type<bytes_without_interfaces_num> to_bytes_without_interfaces() const;
-
-    //devlist请求的时候要发送接口信息，import请求时不发送接口信息
-    [[nodiscard]] array_data_type<bytes_without_interfaces_num> to_bytes() const;
-    void from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
-
     std::optional<std::pair<UsbEndpoint, std::optional<UsbInterface>>> find_ep(std::uint8_t ep);
 
     bool operator==(const UsbDevice &other) const {
@@ -187,6 +162,4 @@ struct USBIPDCPP_API UsbDevice {
                interfaces == other.interfaces;
     }
 };
-
-static_assert(Serializable<UsbDevice>);
 }

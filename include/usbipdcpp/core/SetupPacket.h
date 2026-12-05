@@ -4,8 +4,8 @@
 #include <array>
 #include <sstream>
 
-#include "usbipdcpp/transport/usbip/network.h"
 #include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/core/type.h"
 
 namespace usbipdcpp {
 struct SetupPacket {
@@ -36,15 +36,6 @@ struct SetupPacket {
         result[7] = length >> 8;
 
         return result;
-    }
-
-    void from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec) {
-        array_storage setup{};
-        data_read_from_socket(sock, ec, setup);
-        if (ec) {
-            return;
-        }
-        *this = parse(setup);
     }
 
     bool operator==(const SetupPacket &other) const = default;
@@ -180,7 +171,5 @@ inline std::string SetupPacket::to_string() const {
     ss << *this;
     return ss.str();
 }
-
-static_assert(Serializable<SetupPacket>);
 
 }

@@ -5,7 +5,6 @@
 
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/Export.h"
-#include "usbipdcpp/transport/usbip/network.h"
 
 namespace usbipdcpp {
 class VirtualInterfaceHandler;
@@ -61,14 +60,9 @@ struct USBIPDCPP_API UsbInterface {
         return new_handler;
     }
 
-    [[nodiscard]] std::vector<std::uint8_t> to_bytes() const;
-    void from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
-
     bool operator==(const UsbInterface &other) const {
         return interface_class == other.interface_class && interface_subclass == other.interface_subclass &&
                interface_protocol == other.interface_protocol;
     };
 };
-
-static_assert(Serializable<UsbInterface>);
 } // namespace usbipdcpp

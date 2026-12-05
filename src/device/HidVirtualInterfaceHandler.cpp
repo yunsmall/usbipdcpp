@@ -1,5 +1,7 @@
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
+#include "usbipdcpp/utils/utils.h"
+
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"

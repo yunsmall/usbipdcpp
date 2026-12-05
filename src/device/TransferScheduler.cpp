@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <asio/post.hpp>
+
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
