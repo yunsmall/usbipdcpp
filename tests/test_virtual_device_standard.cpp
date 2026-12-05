@@ -239,6 +239,29 @@ TEST(VirtualDeviceStandard, UnknownEndpointFeatureStalls) {
     EXPECT_EQ(status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
 }
 
+TEST(VirtualDeviceStandard, BindInterfaceValidatesIndexAndOwnership) {
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {UsbInterface{}});
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+
+    // 下标越界：不创建 handler，查询也返回空
+    EXPECT_EQ(device_handler->bind_interface<ProbeInterface>(1), nullptr);
+    EXPECT_EQ(device_handler->interface_handler(1), nullptr);
+
+    // 接口不属于本设备：拒绝绑定
+    UsbInterface foreign{};
+    EXPECT_EQ(device_handler->bind_interface<ProbeInterface>(foreign), nullptr);
+    EXPECT_EQ(device_handler->interface_handler(0), nullptr);
+
+    auto first = device_handler->bind_interface<ProbeInterface>(0);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(device_handler->interface_handler(0), first.get());
+
+    // 同一下标重复绑定：新 handler 生效，旧引用由上一轮的 shared_ptr 决定
+    auto second = device_handler->bind_interface<ProbeInterface>(0);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(device_handler->interface_handler(0), second.get());
+}
+
 TEST(VirtualDeviceStandard, HaltedEndpointUrbCompletesWithEpipe) {
 
     UsbInterface intf{};
