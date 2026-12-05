@@ -159,6 +159,44 @@ bool wait_out_total(libusb_device_handle *handle, std::uint8_t endpoint,
     return false;
 }
 
+/**
+ * @brief 等 OUT 统计稳定下来
+ *
+ * 取消/UNLINK 之后，已经提交的块可能已经把数据送进 UDC 队列，而设备
+ * worker 还没读走；此时立即取到的 bytes 偏小，按它续写会让数据流错位。
+ * 这里等 bytes/shorts/errors 连续 100ms 不变再返回。
+ * @param handle 设备句柄
+ * @param endpoint OUT 端点地址
+ * @param stable 输出稳定后的统计
+ * @return 稳定返回 true，读取失败或超时返回 false
+ */
+bool wait_out_stats_stable(libusb_device_handle *handle, std::uint8_t endpoint,
+                           proto::OutStats &stable) {
+    proto::OutStats previous {};
+    if (!get_out_stats(handle, endpoint, previous)) {
+        return false;
+    }
+    auto last_change = std::chrono::steady_clock::now();
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        proto::OutStats current {};
+        if (!get_out_stats(handle, endpoint, current)) {
+            return false;
+        }
+        if (current.bytes != previous.bytes || current.shorts != previous.shorts ||
+            current.errors != previous.errors) {
+            previous = current;
+            last_change = std::chrono::steady_clock::now();
+            continue;
+        }
+        if (std::chrono::steady_clock::now() - last_change >= std::chrono::milliseconds(100)) {
+            stable = current;
+            return true;
+        }
+    }
+    return false;
+}
+
 int bulk_in(libusb_device_handle *handle, std::uint8_t endpoint, std::vector<std::uint8_t> &data,
             int &transferred, int timeout) {
     return libusb_bulk_transfer(handle, endpoint, data.empty() ? nullptr : data.data(),
@@ -332,14 +370,16 @@ bool write_and_verify(libusb_device_handle *handle, const Pair &pair, std::size_
     const bool after_ok = before_ok &&
                           wait_out_total(handle, pair.out, expected_total, after, 0, expected_shorts);
     const bool ok = result == 0 && transferred == static_cast<int>(length) && after_ok &&
-                    after.bytes == expected_total && after.errors == 0 &&
+                    after.bytes == expected_total && after.errors == before.errors &&
                     after.shorts == expected_shorts;
     if (!ok) {
         detail = "out=" + hex_byte(pair.out) + " rc=" + libusb_error_string(result) +
-                 " transferred=" + std::to_string(transferred) + " bytes=" +
-                 std::to_string(after.bytes) + "/" + std::to_string(expected_total) +
+                 " transferred=" + std::to_string(transferred) + " before_ok=" +
+                 std::to_string(before_ok) + " after_ok=" + std::to_string(after_ok) +
+                 " bytes=" + std::to_string(after.bytes) + "/" + std::to_string(expected_total) +
                  " shorts=" + std::to_string(after.shorts) + "/" +
-                 std::to_string(expected_shorts) + " errors=" + std::to_string(after.errors);
+                 std::to_string(expected_shorts) + " errors=" + std::to_string(after.errors) +
+                 "/" + std::to_string(before.errors);
     }
     else {
         // 只有真正到达设备才推进累计基准，失败时不污染后续用例
@@ -466,7 +506,7 @@ void run_out_size_tests(libusb_device_handle *handle, TestRunner &tests) {
                                             total_chunks, expected_shorts);
         const bool ok = after_ok && result == 0 &&
                         transferred == static_cast<int>(length) &&
-                        after.bytes == expected_total && after.errors == 0 &&
+                        after.bytes == expected_total && after.errors == before.errors &&
                         after.shorts == expected_shorts;
         if (ok) {
             main_out_total = expected_total;
@@ -511,7 +551,7 @@ void run_out_zlp_test(libusb_context *context, libusb_device_handle *handle, Tes
     proto::OutStats after {};
     const bool after_ok =
             ok && wait_out_total(handle, main_pair.out, expected_total, after, 0, expected_shorts);
-    ok = ok && after_ok && after.bytes == expected_total && after.errors == 0 &&
+    ok = ok && after_ok && after.bytes == expected_total && after.errors == before.errors &&
          after.shorts == expected_shorts;
     if (after_ok) {
         // 用设备实际接收量作为下一笔的种子基准（失败时也不能污染后续用例）
@@ -570,11 +610,10 @@ void run_chunked_stall_test(libusb_device_handle *handle, TestRunner &tests) {
  * @brief vhci 取消一条分块 OUT：真实 CMD_UNLINK 路径 + 端点恢复
  *
  * 和 raw 用例不同，这里经过内核 vhci：libusb_cancel_transfer 会触发
- * vhci 发 CMD_UNLINK。分块是流式处理的，UNLINK 排在这笔 URB 的 payload
- * 之后，服务器通常已经把整笔 URB 传完才处理它，所以 libusb 最终可能看到
- * CANCELLED（内核先标记 unlink）或 COMPLETED（URB 正常完成）；两种都接受。
- * 关键断言是设备实际收到的字节不超过整笔长度，且取消后从设备实际接收
- * 位置继续传输不能有连续性错误。
+ * vhci 发 CMD_UNLINK。分块是流水线提交的，取消时可能有多块在途，已经
+ * 传了一部分数据的块被取消后会在设备侧留下数据缺口（errors 自增一次），
+ * 这是取消语义允许的；关键断言是取消后从设备实际接收位置继续传输不会
+ * 再产生新的连续性错误。
  */
 void run_chunked_unlink_test(libusb_context *context, libusb_device_handle *handle,
                              TestRunner &tests) {
@@ -603,7 +642,14 @@ void run_chunked_unlink_test(libusb_context *context, libusb_device_handle *hand
 
     const bool disarmed = set_out_delay(handle, main_pair.out, 0);
     proto::OutStats after {};
-    const bool after_ok = get_out_stats(handle, main_pair.out, after);
+    // 取消时可能还有已提交块的数据留在 UDC 队列，等设备读完再取基准
+    const bool after_ok = wait_out_stats_stable(handle, main_pair.out, after);
+    // 取消造成的缺口让「字节计数」和「流相位」不再对应；让设备把下一块
+    // 的首字节对齐到 after.bytes，后面的恢复数据按同一相位生成
+    const bool reset_ok =
+            after_ok && vendor_out(handle, proto::Request::reset_out_stream,
+                                   static_cast<std::uint16_t>(after.bytes & 0xff),
+                                   main_pair.out) == 0;
     const bool status_ok =
             result.done && (result.status == LIBUSB_TRANSFER_CANCELLED ||
                             result.status == LIBUSB_TRANSFER_COMPLETED);
@@ -617,12 +663,12 @@ void run_chunked_unlink_test(libusb_context *context, libusb_device_handle *hand
         recovered = write_and_verify(handle, main_pair, 4096, main_out_total, detail);
     }
     const bool ok = before_ok && armed && submitted && status_ok && freed && disarmed &&
-                    bytes_ok && recovered;
+                    reset_ok && bytes_ok && recovered;
     if (!ok) {
         detail = "armed=" + std::to_string(armed) + " submitted=" + std::to_string(submitted) +
                  " done=" + std::to_string(result.done) + " freed=" + std::to_string(freed) +
                  " status=" + std::to_string(result.status) + " disarmed=" +
-                 std::to_string(disarmed) + " accepted=" +
+                 std::to_string(disarmed) + " reset=" + std::to_string(reset_ok) + " accepted=" +
                  std::to_string(after_ok ? after.bytes - before.bytes : 0) + " " + detail;
     }
     tests.check(ok, "bulk out 分块在途取消（vhci UNLINK）后恢复", detail);

@@ -11,7 +11,7 @@ usage() {
 用法: $0
 
 依次运行全部 libusb 后端 e2e 用例（需要 root）：
-control、bulk、interrupt、chunk、chunk-serial、chunk-align、chunk-raw、chunk-fs、chunk-pipeline、iso、raw。
+control、bulk、interrupt、chunk、chunk-align、chunk-raw、chunk-fs、chunk-pipeline、iso、raw。
 iso 用例需要 CONFIG_USBIP_VHCI_NR_HCS>=2（详见 README.md）。
 
 环境变量:
@@ -34,7 +34,7 @@ case "${1:-}" in
 esac
 
 FAILED=()
-for profile in control bulk interrupt chunk chunk-serial chunk-align chunk-raw chunk-fs chunk-pipeline iso raw; do
+for profile in control bulk interrupt chunk chunk-align chunk-raw chunk-fs chunk-pipeline iso raw; do
     echo "==================== $profile ===================="
     if ! "$SCRIPT_DIR/run_one.sh" "$profile"; then
         FAILED+=("$profile")

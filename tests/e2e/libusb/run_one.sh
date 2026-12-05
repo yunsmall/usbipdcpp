@@ -1,7 +1,7 @@
 #!/bin/bash
 # 手动运行一个 libusb e2e 用例（不注册 ctest）
 #
-# 用法: sudo ./run_one.sh <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
+# 用法: sudo ./run_one.sh <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
 #
 # control/bulk/interrupt 链路: FunctionFS 设备 -> dummy_hcd -> libusb_server -> USB/IP -> vhci -> libusb 客户端
 # iso 链路: 项目虚拟等时设备 -> vhci -> libusb_server -> vhci -> libusb 客户端（双跳，不经过 gadget）
@@ -26,7 +26,7 @@ RAW_CLIENT_ARGS=()
 
 usage() {
     cat <<EOF
-用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
+用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
 
 手动运行一个 libusb 后端 e2e 用例（需要 root）。
 
@@ -34,9 +34,8 @@ usage() {
   control       控制传输（FunctionFS 设备 + dummy_hcd）
   bulk          bulk 传输（不分块）
   interrupt     interrupt 传输
-  chunk         bulk OUT 分块（读一块提交一块、收发重叠，1024 字节 / 深度 2）
-  chunk-serial  bulk OUT 分块（512 字节 / 深度 1，无流水线）
-  chunk-align   bulk OUT 分块（配置 1000，自动取整到 512 / 深度 8）
+  chunk         bulk OUT 分块（读一块提交一块、收发重叠，1024 字节）
+  chunk-align   bulk OUT 分块（配置 1000，自动取整到 512）
   chunk-raw     bulk OUT 分块 + 直接线协议测试（半包断开、UNLINK、重复 seqnum、断开恢复）
   chunk-fs      bulk OUT 分块（全速设备，wMaxPacketSize=64）
   chunk-pipeline  bulk OUT 流水线模式（设备 OUT 等主机 IN 才继续，验证 receiver 不阻塞）
@@ -87,16 +86,7 @@ case "$PROFILE" in
         PID_HEX=0x0105
         PORT=53268
         # 高速 bulk 的 maxpacket 是 512，1024 = 2 个包，分块边界不会是短包
-        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
-        CLIENT_ARGS=(--chunked)
-        ;;
-    chunk-serial)
-        DEVICE_BIN=e2e_ffs_bulk
-        CLIENT_BIN=e2e_libusb_bulk_client
-        PID_HEX=0x0105
-        PORT=53269
-        # 深度 1：读一块、等它完成、再读下一块，覆盖无流水线路径
-        SERVER_ARGS=(--bulk-out-chunk 512 --bulk-out-chunk-depth 1 --bulk-out-chunk-mode bounded)
+        SERVER_ARGS=(--bulk-out-chunk 1024)
         CLIENT_ARGS=(--chunked)
         ;;
     chunk-align)
@@ -104,10 +94,8 @@ case "$PROFILE" in
         CLIENT_BIN=e2e_libusb_bulk_client
         PID_HEX=0x0105
         PORT=53270
-        # 1000 不是 512 的整数倍：服务器向下取整到 512（深度 8），
-        # 不能产生分块边界短包，也不能因此回错误；深度 8 同时覆盖
-        # 多块同时在途时缓冲池的回收
-        SERVER_ARGS=(--bulk-out-chunk 1000 --bulk-out-chunk-depth 8 --bulk-out-chunk-mode bounded)
+        # 1000 不是 512 的整数倍：服务器向下取整到 512，不能产生分块边界短包
+        SERVER_ARGS=(--bulk-out-chunk 1000)
         CLIENT_ARGS=(--chunked)
         ;;
     chunk-raw)
@@ -116,7 +104,7 @@ case "$PROFILE" in
         PID_HEX=0x0105
         PORT=53271
         # 直接连服务器构造半包断开/在途重复 seqnum/UNLINK，不经过 vhci
-        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
+        SERVER_ARGS=(--bulk-out-chunk 1024)
         RAW_CHUNK=1
         ;;
     chunk-fs)
@@ -126,7 +114,7 @@ case "$PROFILE" in
         PORT=53272
         # 全速枚举：bulk maxpacket=64，块 128 = 2 个包
         GADGET_MAX_SPEED=full-speed
-        SERVER_ARGS=(--bulk-out-chunk 128 --bulk-out-chunk-depth 2 --bulk-out-chunk-mode bounded)
+        SERVER_ARGS=(--bulk-out-chunk 128)
         CLIENT_ARGS=(--chunked --mps 64)
         ;;
     chunk-pipeline)
@@ -134,9 +122,9 @@ case "$PROFILE" in
         CLIENT_BIN=""
         PID_HEX=0x0105
         PORT=53273
-        # 流水线模式：设备收到 8192 字节 OUT 后等主机处理 IN，验证
-        # receiver 不在分块 OUT 上阻塞，能继续解析后续 IN
-        SERVER_ARGS=(--bulk-out-chunk 1024 --bulk-out-chunk-mode pipeline)
+        # 设备收到阈值 OUT 后等主机处理 IN，验证 receiver 不在分块 OUT
+        # 上阻塞，能继续解析后续 IN
+        SERVER_ARGS=(--bulk-out-chunk 1024)
         RAW_CHUNK=1
         RAW_CLIENT_ARGS=(--pipeline-only)
         ;;
@@ -160,7 +148,7 @@ case "$PROFILE" in
         SERVER_PORT=53267
         ;;
     *)
-        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-serial|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>（$0 --help 查看说明）" >&2
+        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>（$0 --help 查看说明）" >&2
         exit 2
         ;;
 esac

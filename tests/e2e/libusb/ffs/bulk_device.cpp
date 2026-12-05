@@ -265,6 +265,20 @@ protected:
                 break;
             }
 
+            case proto::Request::reset_out_stream: {
+                // 取消/UNLINK 可能让设备收到带缺口的数据前缀，字节计数和
+                // 流相位不再对应；测试从设备实际字节数重新开始一条流，
+                // 这里把下一块数据的期望首字节重置到 wValue 低字节
+                EndpointState *endpoint = find_endpoint(index, false);
+                if (in || endpoint == nullptr) {
+                    stall_ep0();
+                    return;
+                }
+                endpoint->reset_seed.store(value);
+                complete_ep0_no_data();
+                break;
+            }
+
             case proto::Request::delay_in: {
                 // 控制 IN 在设备侧挂起一段时间，用来制造“同 seqnum 的
                 // 传输仍在途”场景，验证分块路径的重复 seqnum 拒绝
@@ -304,6 +318,9 @@ private:
         std::atomic<std::uint32_t> out_delay_ms {0};
         // 再接收多少字节后等待主机 IN（0 = 未布防），由 set_out_wait_in 设置
         std::atomic<std::uint32_t> wait_in_after {0};
+        // 下一次 OUT 读取前把期望首字节重置为这个值（kNoResetSeed = 不重置）
+        static constexpr std::uint32_t kNoResetSeed = 0xFFFFFFFF;
+        std::atomic<std::uint32_t> reset_seed {kNoResetSeed};
         // OUT 等待 IN 的结果，供测试区分“被 IN 释放”和“超时假放行”
         std::atomic<std::uint32_t> wait_in_releases {0};
         std::atomic<std::uint32_t> wait_in_timeouts {0};
@@ -487,6 +504,12 @@ private:
                 }
             }
             if (received > 0) {
+                // 取消后重新开始一条流：下一块数据的首字节按重置值校验，
+                // 避免把取消造成的缺口算成恢复传输的连续性错误
+                const auto seed = endpoint.reset_seed.exchange(EndpointState::kNoResetSeed);
+                if (seed != EndpointState::kNoResetSeed) {
+                    endpoint.expected_next_byte = static_cast<std::uint8_t>(seed);
+                }
                 // 主机侧整条 OUT 数据流是逐字节 +1 的，跨 read（一包一次）也要接得上
                 const auto *bytes_ptr = buffer.data();
                 const std::uint8_t expected = endpoint.expected_next_byte;

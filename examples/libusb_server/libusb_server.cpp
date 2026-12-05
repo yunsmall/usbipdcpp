@@ -120,13 +120,7 @@ int main(int argc, char **argv) {
     auto opts = make_example_options("libusb_server", "USB/IP libusb server");
     opts.add_options()
             ("bulk-out-chunk", "bulk OUT 分块大小（字节，0=不分块；设备侧会看到多个 URB）",
-             cxxopts::value<std::size_t>()->default_value("0"))
-            ("bulk-out-chunk-mode",
-             "bulk OUT 分块模式：pipeline=流水线提速（默认，不阻塞 receiver，"
-             "内存可随 URB 增长）；bounded=内存受限（在途最多 depth 块）",
-             cxxopts::value<std::string>()->default_value("pipeline"))
-            ("bulk-out-chunk-depth", "bulk OUT 分块流水线深度（bounded 模式下同时在途块数）",
-             cxxopts::value<std::size_t>()->default_value("2"));
+             cxxopts::value<std::size_t>()->default_value("0"));
 #ifndef _WIN32
     opts.add_options()("d,daemon", "以 daemon 模式运行：自动绑定所有设备并等待信号退出");
 #endif
@@ -152,20 +146,6 @@ int main(int argc, char **argv) {
 
     LibusbServerConfig server_config;
     server_config.device_handler_config.bulk_out_chunk_size = result["bulk-out-chunk"].as<std::size_t>();
-    server_config.device_handler_config.bulk_out_chunk_depth =
-            result["bulk-out-chunk-depth"].as<std::size_t>();
-    const auto chunk_mode = result["bulk-out-chunk-mode"].as<std::string>();
-    if (chunk_mode == "pipeline") {
-        server_config.device_handler_config.bulk_out_chunk_mode = BulkOutChunkMode::Pipeline;
-    }
-    else if (chunk_mode == "bounded") {
-        server_config.device_handler_config.bulk_out_chunk_mode = BulkOutChunkMode::Bounded;
-    }
-    else {
-        SPDLOG_ERROR("未知的 bulk-out-chunk-mode：{}（可选 pipeline / bounded）", chunk_mode);
-        libusb_exit(nullptr);
-        return 2;
-    }
     if (daemon_mode) {
         server_config.auto_bind_hotplug = true;
     }

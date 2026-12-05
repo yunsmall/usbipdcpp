@@ -20,7 +20,6 @@
 
 namespace usbipdcpp {
 
-struct BoundedChunkState;
 struct PipelinedChunkState;
 
 class USBIPDCPP_API LibusbDeviceHandler : public AbstDeviceHandler {
@@ -71,25 +70,7 @@ public:
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
 
     /**
-     * @brief 分块 bulk OUT：读一块、提交一块，收发重叠
-     *
-     * 固定 depth 块缓冲轮转：读第 N+1 块时第 N 块已经在设备侧传输，socket
-     * 接收与设备转发重叠，总分配约 depth * chunk，与 transfer_buffer_length
-     * 无关。设备侧看到多个 URB，客户端仍只收到一条 RET_SUBMIT。
-     *
-     * 受 TCP 线序限制，本路径在 receiver 线程处理完整笔 URB 的 payload
-     * （返回前等待所有在途块完成），期间不能解析下一条命令；不登记到
-     * transfers_，UNLINK 只会在返回后被处理（此时 URB 已完成）。
-     * @param cmd 命令（seqnum/长度/标志）
-     * @param source 线上字节源
-     * @param ep bulk OUT 端点
-     * @param ec 错误码（socket 读失败或按策略断开时置位）
-     */
-    void receive_chunked_bulk_out(const UsbIpCommand::UsbIpCmdSubmit &cmd, TransferSource &source,
-                                  const UsbEndpoint &ep, usbipdcpp::error_code &ec);
-
-    /**
-     * @brief 流水线 bulk OUT 分块：不在 receiver 线程等待设备完成
+     * @brief 分块 bulk OUT：读一块、提交一块，不在 receiver 线程等待设备完成
      *
      * 读一块立即提交一块，读/提交完整个 URB 的 payload 后立即返回；每个块
      * 独立占用槽位缓冲，未完成块的总量可随 URB 增长，但不要求整笔连续大
@@ -220,17 +201,13 @@ public:
     struct ChunkSlot {
         std::vector<unsigned char> buffer;
         libusb_transfer *trx = nullptr; // 在途的 libusb 传输（未提交时为空）
-        bool in_flight = false;
-        BoundedChunkState *state = nullptr; // Bounded 模式（栈对象，仅借用）
-        std::shared_ptr<PipelinedChunkState> pipelined_state; // Pipeline 模式
+        std::shared_ptr<PipelinedChunkState> pipelined_state;
     };
 
     struct ChunkSlotReset {
         static void reset(ChunkSlot &slot) {
             // buffer 容量保留复用，只清本次传输的状态
             slot.trx = nullptr;
-            slot.in_flight = false;
-            slot.state = nullptr;
             slot.pipelined_state.reset();
         }
     };

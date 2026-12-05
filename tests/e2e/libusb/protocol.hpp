@@ -43,6 +43,7 @@ enum class Request : std::uint8_t {
     stall_out_after = 0x23, ///< OUT 无数据：wValue=再接收多少字节后 halt，wIndex=OUT 端点
     set_out_delay = 0x25,   ///< OUT 无数据：wValue=每次 OUT 读取前延迟毫秒，wIndex=OUT 端点
     set_out_wait_in = 0x26, ///< OUT 无数据：wValue=累计接收多少字节后等待主机 IN，wIndex=OUT 端点
+    reset_out_stream = 0x27,///< OUT 无数据：wValue 低字节=新的流首字节，wIndex=OUT 端点
 };
 
 /**

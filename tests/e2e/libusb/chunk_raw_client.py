@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """bulk OUT 分块路径的线协议测试（不用 vhci/libusb 客户端）。
 
-分块有两种模式：
-- bounded（chunk-raw 默认）：服务器读一块提交一块，在途最多 depth 块；受
-  TCP 线序限制，receiver 必须读完整笔 payload 且等所有在途块完成才能解析
-  下一条命令，所以 CMD_UNLINK 总是排在这笔 URB 完成之后处理。
-- pipeline（--pipeline-only）：receiver 提交完整笔 payload 后立即返回，最后
-  一个块的回调发 RET_SUBMIT；UNLINK 可能在 URB 仍在途时到达。
+分块是流水线模式：receiver 读一块提交一块，读完整笔 payload 后立即返回解析
+下一条命令；最后一个块在 libusb 回调里发 RET_SUBMIT。因此 CMD_UNLINK 可能在
+URB 仍在途时到达，UNLINK 与 URB 完成存在竞争。
 
 本脚本直接连 libusb_server，精确控制命令顺序和时序，覆盖：
 
@@ -15,20 +12,21 @@
    从设备实际接收的位置接上。
 2. 在途重复 seqnum：先发一条设备侧延迟应答的控制 IN，再发同 seqnum 的
    分块 OUT，必须回 EPIPE 且不读 payload；原控制传输仍正常完成。
-3. 流水线顺序（bounded）：大分块 OUT 之后立刻从另一端点发 IN。receiver
-   还在处理这笔 OUT，必须先回 OUT 的 RET_SUBMIT，再处理 IN。
-4. 分组在途时客户端断开：流式循环读到 socket 错误后等待在途块回调落地，
+3. 分块 OUT 在途时的另一端点 IN：receiver 提交完 OUT 块后立即解析 IN，
+   IN 在 OUT 完成前返回（J-Link 那类设备的必要行为）。
+4. 分块在途时客户端断开：receiver 读到 socket 错误后取消/等待在途块回调，
    会话清理完设备可重新导入。
-5. 在途 UNLINK：UNLINK 在 payload 之后，服务器必须先把整笔数据传完并回
-   RET_SUBMIT(0)，再回 RET_UNLINK(0)；取消不可能抢在 URB 完成之前。
-6. 零长分块 URB 的 UNLINK：先回 RET_SUBMIT(actual=0)，再回 RET_UNLINK(0)。
-7. STALL 与 UNLINK 竞争：URB 以 EPIPE 结束并回 RET_SUBMIT，随后 UNLINK
-   回 status=0；清除 halt 后 OUT 能继续。
+5. 在途 UNLINK：UNLINK 在 payload 之后，可能取消在途块（只回 RET_UNLINK），
+   也可能晚到（先 RET_SUBMIT(0)，再 RET_UNLINK(0)），两种都合法。
+6. 零长分块 URB 的 UNLINK：同样接受取消（只回 RET_UNLINK）和晚到两种结果。
+7. STALL 与 UNLINK 竞争：URB 以 EPIPE 结束（若已完成）或取消；随后清除
+   halt 后 OUT 能继续。
 8. 反复「大 OUT + 晚到 UNLINK + 恢复」：压 FFS 端点和分块缓冲回收的稳定性。
 9. 已完成 URB 的 UNLINK：回 RET_UNLINK(0)。
-10. OUT 等 IN（pipeline）：设备收到一部分 OUT 后停住，等主机读满设备的 IN
-    回复才继续；验证 pipeline 的 receiver 不阻塞，且 IN 真正释放 OUT
-    （wait_in_releases 增加、wait_in_timeouts 不变，不是超时假放行）。
+10. OUT 等 IN：设备收到一部分 OUT 后停住，等主机读满设备的 IN 回复才继续；
+    验证 receiver 不阻塞，且 IN 真正释放 OUT（wait_in_releases 增加、
+    wait_in_timeouts 不变，不是超时假放行）。
+11. 分块在途 RST：会话清理后设备可重新导入，分块路径继续传输。
 
 用法（由 run_one.sh 调用）：
     python3 chunk_raw_client.py --server-port 53271 --busid 7-1 \
@@ -302,9 +300,9 @@ def test_duplicate_seqnum(checker):
         sock.close()
 
 
-def test_pipeline_order(checker):
-    """大分块 OUT 还在传输时，另一端点 IN 的请求要排在它后面处理。"""
-    reply = import_with_retry(checker, "流水线测试：导入")
+def test_in_during_out(checker):
+    """分块 OUT 在途时，另一端点 IN 要能被 receiver 处理并先完成。"""
+    reply = import_with_retry(checker, "在途 IN 测试：导入")
     if reply is None:
         return
     sock = reply["sock"]
@@ -312,18 +310,18 @@ def test_pipeline_order(checker):
     try:
         stats, detail = get_out_stats(sock, 50, devid)
         if stats is None:
-            checker.check(False, "流水线测试：读取设备统计", detail)
+            checker.check(False, "在途 IN 测试：读取设备统计", detail)
             return
         if not set_out_delay(sock, 51, devid, OUT_DELAY_MS):
-            checker.check(False, "流水线测试：设置设备 OUT 延迟")
+            checker.check(False, "在途 IN 测试：设置设备 OUT 延迟")
             return
 
         data = pattern_from(stats["bytes"], LARGE_OUT_BYTES)
         u.submit(sock, 60, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
                  transfer_buffer_length=len(data), out_data=data)
-        # OUT payload 之后立刻发另一端点（bulk IN）的 URB。streaming 的
-        # receiver 还在读/发这笔 OUT，必须先把 OUT 完成并回 RET_SUBMIT，
-        # 才能解析这条 IN；sender 按入队顺序发送，所以 OUT 应答先到
+        # OUT payload 之后立刻发另一端点（bulk IN）的 URB。receiver 提交完
+        # 全部 OUT 块后立即解析这条 IN，不等设备把 OUT 消费完；设备 OUT
+        # 每块有 2ms 延迟，整笔约 0.5s，IN 应该先完成
         u.submit(sock, 61, devid, u.DIR_IN, ARGS.in_ep & 0x7f, transfer_buffer_length=512)
 
         responses = [read_ret_any(sock, in_seqnums={61}) for _ in range(2)]
@@ -332,8 +330,8 @@ def test_pipeline_order(checker):
         in_ret = next((r for kind, r in responses
                        if kind == "submit" and r["seqnum"] == 61), None)
         order = [r["seqnum"] for _, r in responses]
-        checker.check(order[0] == 60, "分块 OUT 完成前不处理下一端点命令",
-                      f"期望先回 60，实际 {order}")
+        checker.check(order[0] == 61, "分块 OUT 在途时另一端点 IN 先完成",
+                      f"期望先回 61，实际 {order}")
         checker.check(out_ret is not None and out_ret["status"] == 0 and
                       out_ret["actual_length"] == len(data),
                       "分块 OUT 完整传输", f"{out_ret}")
@@ -342,11 +340,11 @@ def test_pipeline_order(checker):
                       "另一端点 IN 正常完成", f"{in_ret}")
 
         checker.check(set_out_delay(sock, 62, devid, 0),
-                      "流水线测试：恢复设备 OUT 延迟")
+                      "在途 IN 测试：恢复设备 OUT 延迟")
         after, detail = get_out_stats(sock, 63, devid)
         checker.check(after is not None and after["bytes"] == stats["bytes"] + len(data) and
                       after["errors"] == stats["errors"],
-                      "流水线测试：设备收到全部数据且无连续性错误", detail)
+                      "在途 IN 测试：设备收到全部数据且无连续性错误", detail)
     finally:
         sock.close()
 
@@ -371,8 +369,8 @@ def test_disconnect_in_flight(checker):
         u.submit(sock, 72, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
                  transfer_buffer_length=len(data), out_data=data)
         # payload 已全部发完（server 已从 socket 读入/提交），设备侧还有
-        # 约 1 秒才消费完；RST 后流式循环在下一块 socket 读上拿错误，
-        # 等在途块回调落地后返回，会话正常清理
+        # 约 1 秒才消费完；receiver 已返回等待下一条命令，RST 让它在读
+        # 命令头时拿错误，取消/等待在途块回调后清理会话
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         sock.close()
         sock = None
@@ -404,7 +402,7 @@ def test_disconnect_in_flight(checker):
 
 
 def test_unlink_after_payload(checker):
-    """UNLINK 排在 payload 之后：先回完整 RET_SUBMIT(0)，再回 RET_UNLINK(0)。"""
+    """UNLINK 排在 payload 之后：可能取消在途块，也可能晚到。"""
     reply = import_with_retry(checker, "在途 UNLINK 测试：导入")
     if reply is None:
         return
@@ -424,25 +422,21 @@ def test_unlink_after_payload(checker):
                  transfer_buffer_length=len(data), out_data=data)
         u.send_unlink(sock, 83, devid, 82)
 
-        # 线序决定了 UNLINK 只能在这笔 URB 的 payload 之后被解析；streaming
-        # 此时已经同步完成整笔 URB，所以先有 RET_SUBMIT(0)，后有 UNLINK(0)
-        submit_ret = u.read_ret_submit(sock, u.DIR_OUT)
-        unlink_ret = u.read_ret_unlink(sock)
-        ok = (submit_ret["seqnum"] == 82 and submit_ret["status"] == 0 and
-              submit_ret["actual_length"] == len(data) and
-              unlink_ret["seqnum"] == 83 and unlink_ret["status"] == 0)
-        checker.check(ok, "在途 UNLINK 不打断已开始的 URB",
-                      f"submit(status={submit_ret['status']},"
-                      f"actual={submit_ret['actual_length']}) "
-                      f"unlink(seq={unlink_ret['seqnum']},status={unlink_ret['status']})")
+        # receiver 提交完 payload 后立即返回，UNLINK 到达时块可能仍在途：
+        # 取消成功就只回 RET_UNLINK；恰好全部完成则先 RET_SUBMIT(0) 再 0
+        submit_ret, unlink_ret = read_out_unlink_outcome(sock, 82, 83)
+        checker.check(unlink_outcome_ok(submit_ret, unlink_ret, 82, 83, len(data)),
+                      "在途 UNLINK 的取消/完成语义",
+                      f"submit={submit_ret} unlink={unlink_ret}")
         no_more, detail = expect_no_more_responses(sock, "在途 UNLINK")
         checker.check(no_more, "在途 UNLINK 应答数量正确", detail)
 
         checker.check(set_out_delay(sock, 84, devid, 0),
                       "在途 UNLINK 测试：恢复设备 OUT 延迟")
         after, detail = get_out_stats(sock, 85, devid)
-        checker.check(after is not None and after["bytes"] == stats["bytes"] + len(data),
-                      "UNLINK 前数据已全部到达设备", detail)
+        checker.check(after is not None and
+                      stats["bytes"] <= after["bytes"] <= stats["bytes"] + len(data),
+                      "在途 UNLINK 后设备字节数不超过本次 URB", detail)
         errors_baseline = after["errors"] if after is not None else stats["errors"]
         recover_out(checker, sock, devid, 210, "在途 UNLINK 后 OUT 仍连续",
                     errors_baseline)
@@ -453,7 +447,7 @@ def test_unlink_after_payload(checker):
 
 
 def test_unlink_zero_length(checker):
-    """零长分块 URB 被 UNLINK：先回 RET_SUBMIT(0,0)，再回 RET_UNLINK(0)。"""
+    """零长分块 URB 被 UNLINK：可能取消在途块，也可能晚到。"""
     reply = import_with_retry(checker, "零长 UNLINK 测试：导入")
     if reply is None:
         return
@@ -471,15 +465,10 @@ def test_unlink_zero_length(checker):
         u.submit(sock, 132, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
                  transfer_buffer_length=0)
         u.send_unlink(sock, 133, devid, 132)
-        submit_ret = u.read_ret_submit(sock, u.DIR_OUT)
-        unlink_ret = u.read_ret_unlink(sock)
-        checker.check(submit_ret["seqnum"] == 132 and submit_ret["status"] == 0 and
-                      submit_ret["actual_length"] == 0 and
-                      unlink_ret["seqnum"] == 133 and unlink_ret["status"] == 0,
+        submit_ret, unlink_ret = read_out_unlink_outcome(sock, 132, 133)
+        checker.check(unlink_outcome_ok(submit_ret, unlink_ret, 132, 133, 0),
                       "零长分块 URB 的 UNLINK 语义",
-                      f"submit(status={submit_ret['status']},"
-                      f"actual={submit_ret['actual_length']}) "
-                      f"unlink(seq={unlink_ret['seqnum']},status={unlink_ret['status']})")
+                      f"submit={submit_ret} unlink={unlink_ret}")
         no_more, detail = expect_no_more_responses(sock, "零长 UNLINK")
         checker.check(no_more, "零长 UNLINK 应答数量正确", detail)
 
@@ -527,14 +516,17 @@ def test_stall_then_unlink(checker):
         time.sleep(0.05)
         u.send_unlink(sock, 144, devid, 143)
 
-        submit_ret = u.read_ret_submit(sock, u.DIR_OUT)
-        unlink_ret = u.read_ret_unlink(sock)
-        checker.check(submit_ret["seqnum"] == 143 and submit_ret["status"] == EPIPE and
-                      unlink_ret["seqnum"] == 144 and unlink_ret["status"] == 0,
-                      "STALL 的 URB 先回 EPIPE，UNLINK 再回 status=0",
-                      f"submit(status={submit_ret['status']},"
-                      f"actual={submit_ret['actual_length']}) "
-                      f"unlink(seq={unlink_ret['seqnum']},status={unlink_ret['status']})")
+        submit_ret, unlink_ret = read_out_unlink_outcome(sock, 143, 144)
+        # 取消先到：只回 RET_UNLINK，状态可能是取消(-104)或已经发生的 EPIPE；
+        # URB 在 UNLINK 前已结束：先回 RET_SUBMIT(EPIPE)，再 RET_UNLINK(0)
+        if submit_ret is None:
+            ok = (unlink_ret["seqnum"] == 144 and
+                  unlink_ret["status"] in (0, -104, EPIPE))
+        else:
+            ok = (submit_ret["seqnum"] == 143 and submit_ret["status"] == EPIPE and
+                  unlink_ret["seqnum"] == 144 and unlink_ret["status"] == 0)
+        checker.check(ok, "STALL 的 URB 以 EPIPE/取消结束并只回一次 UNLINK 应答",
+                      f"submit={submit_ret} unlink={unlink_ret}")
         no_more, detail = expect_no_more_responses(sock, "STALL+UNLINK")
         checker.check(no_more, "STALL+UNLINK 应答数量正确", detail)
 
@@ -580,7 +572,6 @@ def test_repeated_unlink_recovery(checker):
         if not set_out_delay(sock, 151, devid, 1):
             checker.check(False, "重复 UNLINK 测试：设置设备 OUT 延迟")
             return
-        base_errors = stats["errors"]
         seq = 160
         all_ok = True
         for index in range(8):
@@ -597,13 +588,9 @@ def test_repeated_unlink_recovery(checker):
             u.submit(sock, out_seq, devid, u.DIR_OUT, ARGS.out_ep & 0x7f,
                      transfer_buffer_length=len(data), out_data=data)
             u.send_unlink(sock, unlink_seq, devid, out_seq)
-            submit_ret = u.read_ret_submit(sock, u.DIR_OUT)
-            unlink_ret = u.read_ret_unlink(sock)
-            transfer_ok = (submit_ret["seqnum"] == out_seq and
-                           submit_ret["status"] == 0 and
-                           submit_ret["actual_length"] == len(data) and
-                           unlink_ret["seqnum"] == unlink_seq and
-                           unlink_ret["status"] == 0)
+            submit_ret, unlink_ret = read_out_unlink_outcome(sock, out_seq, unlink_seq)
+            transfer_ok = unlink_outcome_ok(submit_ret, unlink_ret, out_seq,
+                                            unlink_seq, len(data))
             now, detail = get_out_stats(sock, seq, devid)
             seq += 1
             if now is None:
@@ -621,13 +608,13 @@ def test_repeated_unlink_recovery(checker):
             ok = (transfer_ok and ret["seqnum"] == rec_seq and ret["status"] == 0 and
                   ret["actual_length"] == len(rec) and after is not None and
                   after["bytes"] == now["bytes"] + len(rec) and
-                  after["errors"] == base_errors)
+                  after["errors"] == now["errors"])
             if not ok:
                 detail = (f"transfer_ok={transfer_ok} ret_status={ret['status']} "
                           f"ret_actual={ret['actual_length']} "
                           f"bytes={after['bytes'] if after else '?'}/"
                           f"{now['bytes'] + len(rec)} "
-                          f"errors={after['errors'] if after else '?'}/{base_errors}")
+                          f"errors={after['errors'] if after else '?'}/{now['errors']}")
             checker.check(ok, f"重复 UNLINK+恢复 #{index + 1}", detail)
             all_ok = all_ok and ok
 
@@ -679,10 +666,10 @@ def test_unlink_after_completed_out(checker):
 
 
 def test_out_wait_in(checker):
-    """设备收到一部分 OUT 后必须等主机处理 IN 才能继续（只测 pipeline 模式）。
+    """设备收到一部分 OUT 后必须等主机处理 IN 才能继续。
 
-    bounded 模式在 receiver 线程等这笔 OUT 完成，而设备等 IN，必然死锁；
-    pipeline 模式提交完 OUT 的块后立即解析 IN，IN 完成后设备继续消费 OUT。
+    如果 receiver 同步等这笔 OUT 完成，而设备等 IN，就会死锁；分块路径提交
+    完 OUT 的块后立即解析 IN，IN 完成后设备继续消费 OUT。
     """
     reply = import_with_retry(checker, "OUT 等 IN 测试：导入")
     if reply is None:
@@ -775,7 +762,7 @@ def test_out_wait_in(checker):
 
 
 def test_pipeline_unlink(checker):
-    """pipeline 模式下 UNLINK 可能取消在途块，也可能晚到（只测 pipeline）。"""
+    """UNLINK 可能取消在途块，也可能晚到。"""
     reply = import_with_retry(checker, "pipeline UNLINK：导入")
     if reply is None:
         return
@@ -879,7 +866,7 @@ def main():
     parser.add_argument("--in-ep", type=lambda x: int(x, 0), required=True)
     parser.add_argument("--out-ep", type=lambda x: int(x, 0), required=True)
     parser.add_argument("--pipeline-only", action="store_true",
-                        help="只跑流水线模式的 OUT 等 IN 测试")
+                        help="只跑 OUT 等 IN、在途 UNLINK、在途断开三项")
     ARGS = parser.parse_args()
 
     checker = Checker()
@@ -890,7 +877,7 @@ def main():
         return checker.summary()
     test_half_payload_disconnect(checker)
     test_duplicate_seqnum(checker)
-    test_pipeline_order(checker)
+    test_in_during_out(checker)
     test_disconnect_in_flight(checker)
     test_unlink_after_payload(checker)
     test_unlink_zero_length(checker)

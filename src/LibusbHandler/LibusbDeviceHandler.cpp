@@ -39,89 +39,12 @@ std::string get_trx_device_busid(libusb_transfer *trx) {
 namespace usbipdcpp {
 
 /**
- * @brief 一次流式分块 URB 的共享状态
- *
- * 槽位对象和连续缓冲由 handler 的 ChunkSlotPool 跨 URB 复用；libusb_transfer
- * 从 LibusbTransferOperator 已有的传输池借用，填充时指向槽位缓冲（归还
- * transfer 时不释放该缓冲）。回调把 transfer 归还传输池、把槽位标回空闲；
- * receiver 等 all_idle 后统一把槽位归还 ChunkSlotPool。
- */
-struct BoundedChunkState {
-    LibusbTransferOperator *transfer_operator = nullptr;
-    std::mutex mutex;
-    std::condition_variable cv;
-    SmallVector<LibusbDeviceHandler::ChunkSlot *, 8> active;
-    std::size_t actual_total = 0; // 已完成的块累计实际字节
-    libusb_transfer_status status = LIBUSB_TRANSFER_COMPLETED; // 第一个错误状态
-    bool aborted = false; // 错误/短包：不再提交后续块
-    bool device_gone = false;
-
-    bool all_idle() const {
-        for (auto *slot: active) {
-            if (slot->in_flight) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool any_idle() const {
-        for (auto *slot: active) {
-            if (!slot->in_flight) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    LibusbDeviceHandler::ChunkSlot *find_idle() {
-        for (auto *slot: active) {
-            if (!slot->in_flight) {
-                return slot;
-            }
-        }
-        return nullptr;
-    }
-};
-
-void LIBUSB_CALL bounded_chunk_complete(libusb_transfer *trx) {
-    auto *slot = static_cast<LibusbDeviceHandler::ChunkSlot *>(trx->user_data);
-    auto *state = slot->state;
-    auto status = trx->status;
-    const auto flags = trx->flags;
-    const std::size_t submitted = static_cast<std::size_t>(trx->length);
-    const std::size_t actual = static_cast<std::size_t>(trx->actual_length);
-
-    // 先把需要的字段全部读出来，再归还 transfer：归还后别的传输可以立刻
-    // 复用它。buffer 归槽位所有，free_transfer 不会释放它。
-    state->transfer_operator->free_transfer(trx);
-
-    std::lock_guard lock(state->mutex);
-    slot->in_flight = false;
-    // 与普通传输回调一致：SHORT_NOT_OK 未设置时，短包导致的 ERROR 按完成处理
-    if (status == LIBUSB_TRANSFER_ERROR && !(flags & LIBUSB_TRANSFER_SHORT_NOT_OK)) {
-        status = LIBUSB_TRANSFER_COMPLETED;
-    }
-    if (status == LIBUSB_TRANSFER_NO_DEVICE) {
-        state->device_gone = true;
-    }
-    state->actual_total += actual;
-    if (status != LIBUSB_TRANSFER_COMPLETED || actual < submitted) {
-        state->aborted = true;
-        if (status != LIBUSB_TRANSFER_COMPLETED && state->status == LIBUSB_TRANSFER_COMPLETED) {
-            state->status = status;
-        }
-    }
-    state->cv.notify_all();
-}
-
-/**
  * @brief 一次流水线分块 bulk OUT URB 的共享状态
  *
- * 与 BoundedChunkState 的区别：receiver 读一块提交一块后立即继续，
- * 不在 receiver 线程等设备完成，因此不需要 cv；最后一个块的回调负责收尾。
- * 每个块独立持有槽位缓冲，未完成块的总量可以随 URB 增长，不会为整笔
- * transfer_buffer_length 分配一段连续内存。
+ * receiver 读一块提交一块后立即继续，不在 receiver 线程等设备完成，
+ * 因此不需要 cv；最后一个块的回调负责收尾。每个块独立持有槽位缓冲，
+ * 未完成块的总量可以随 URB 增长，不会为整笔 transfer_buffer_length
+ * 分配一段连续内存。
  */
 struct PipelinedChunkState {
     LibusbDeviceHandler *handler = nullptr;
@@ -172,7 +95,6 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::pipelined_chunk_complete(libusb
         // 先在锁内把 transfer 从槽位摘除，再归还传输池：否则 UNLINK/断连
         // 路径可能在 free_transfer 之后、清空之前拿到旧 trx 去取消
         slot->trx = nullptr;
-        slot->in_flight = false;
         auto effective_status = status;
         // 与普通传输回调一致：SHORT_NOT_OK 未设置时，短包导致的 ERROR
         // 按完成处理
@@ -423,13 +345,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
     if (device_handler_config.bulk_out_chunk_size != 0 &&
         ep.attributes == static_cast<std::uint8_t>(EndpointAttributes::Bulk) && !ep.is_in() &&
         (cmd.number_of_packets == 0 || cmd.number_of_packets == 0xFFFFFFFF)) {
-        // 两种模式解决不同问题，见 BulkOutChunkMode 的说明
-        if (device_handler_config.bulk_out_chunk_mode == BulkOutChunkMode::Pipeline) {
-            receive_pipelined_bulk_out(cmd, source, ep, ec);
-        }
-        else {
-            receive_chunked_bulk_out(cmd, source, ep, ec);
-        }
+        receive_pipelined_bulk_out(cmd, source, ep, ec);
         return;
     }
 
@@ -722,187 +638,6 @@ std::size_t usbipdcpp::LibusbDeviceHandler::align_bulk_out_chunk(std::size_t chu
     return aligned == 0 ? max_packet_size : aligned;
 }
 
-void usbipdcpp::LibusbDeviceHandler::receive_chunked_bulk_out(const UsbIpCommand::UsbIpCmdSubmit &cmd,
-                                                              TransferSource &source, const UsbEndpoint &ep,
-                                                              usbipdcpp::error_code &ec) {
-    const std::size_t total = cmd.transfer_buffer_length;
-    // libusb_fill_bulk_transfer 的长度参数是 int，超大块在这里截断即可；
-    // 实际块大小不可能超过 URB 长度（uint32）
-    const std::size_t depth = std::max<std::size_t>(device_handler_config.bulk_out_chunk_depth, 1);
-    // 块必须落在 wMaxPacketSize 的边界上：否则每个分块都以短包收尾，设备
-    // 固件会把分块边界当成一次传输的结束。配置值向下取整到整数倍，
-    // 不够一个包时按一个包分块；取不到 MPS 的异常描述符不强行对齐
-    const std::size_t chunk = align_bulk_out_chunk(
-            std::min<std::size_t>(device_handler_config.bulk_out_chunk_size,
-                                  static_cast<std::size_t>(std::numeric_limits<int>::max())),
-            ep.max_packet_size);
-
-    // 本路径同步完成、不登记 transfers_（不需要回调组），但仍要拒绝与在途
-    // 异步传输重复的 seqnum：两条命令共用一个 seqnum 会让客户端收到两条应答
-    {
-        std::shared_lock lock(transfers_mutex_);
-        if (transfers_.contains(cmd.header.seqnum)) [[unlikely]] {
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(
-                    cmd.header.seqnum, 0));
-            return;
-        }
-    }
-
-    // 槽位对象/缓冲从 handler 的 ChunkSlotPool 跨 URB 复用；libusb_transfer
-    // 从 LibusbTransferOperator 已有的传输池借用。上一次 URB 返回前已等所有
-    // 在途块回调落地，因此这里分配槽位不会与回调并发。
-    BoundedChunkState state;
-    state.transfer_operator = static_cast<LibusbTransferOperator *>(get_transfer_operator());
-    // 只按实际需要的块数使用槽位：URB 很短时不要按配置的深度/块大小
-    // 一次性占满（例如 8 字节 URB 配了 1MiB 块和深度 8）。缓冲只增不减，
-    // 后续更大的 URB 再慢慢扩到 depth × chunk。
-    // 用除法+余数而不是 (total + chunk - 1) / chunk：32 位平台上
-    // transfer_buffer_length 接近 4GB 时后者会溢出
-    const std::size_t chunk_count = total == 0 ? 1 : total / chunk + (total % chunk != 0 ? 1 : 0);
-    const std::size_t buffer_size = std::max<std::size_t>(1, std::min(chunk, total));
-    const std::size_t active_count = std::min(depth, chunk_count);
-    for (std::size_t i = 0; i < active_count; ++i) {
-        auto *slot = chunk_slot_pool_.alloc();
-        if (!slot) [[unlikely]] {
-            // 深度超过池容量（32）时回退；URB 结束时 delete
-            slot = new ChunkSlot{};
-        }
-        slot->state = &state;
-        if (slot->buffer.size() < buffer_size) {
-            slot->buffer.resize(buffer_size);
-        }
-        state.active.push_back(slot);
-    }
-
-    const unsigned char transfer_flags = get_libusb_transfer_flags(cmd.transfer_flags);
-
-    std::size_t remaining = total;
-    bool submitted_any = false;
-    bool submit_failed = false;
-    int submit_err = 0;
-
-    // 流水线循环：有空闲块就从 socket 读一块并提交，在途块数不超过 depth
-    while (remaining > 0 || !submitted_any) {
-        ChunkSlot *slot = nullptr;
-        {
-            std::unique_lock lock(state.mutex);
-            state.cv.wait(lock, [&state] { return state.aborted || state.any_idle(); });
-            if (state.aborted) {
-                break;
-            }
-            slot = state.find_idle();
-        }
-
-        const std::size_t length = (total == 0 && !submitted_any) ? 0 : std::min(chunk, remaining);
-        const std::size_t got = source.read({reinterpret_cast<std::byte *>(slot->buffer.data()), length}, ec);
-        if (ec) {
-            break;
-        }
-        if (got != length) [[unlikely]] {
-            // 声明长度与实际可读不一致（对端提前关闭）：按协议流错误结束
-            ec = std::make_error_code(std::errc::bad_message);
-            break;
-        }
-
-        {
-            std::lock_guard lock(state.mutex);
-            if (state.aborted) {
-                // 读 socket 期间设备已报错；刚读到的一块属于已中止的 URB，丢弃
-                break;
-            }
-        }
-
-        // transfer 从传输池借用；buffer 指向槽位自己复用的连续缓冲，
-        // free_transfer 归还时不会释放它
-        auto *trx = state.transfer_operator->alloc_transfer();
-        if (!trx) [[unlikely]] {
-            submit_failed = true;
-            submit_err = LIBUSB_ERROR_NO_MEM;
-            break;
-        }
-        libusb_fill_bulk_transfer(trx, native_handle, ep.address, slot->buffer.data(),
-                                  static_cast<int>(length), bounded_chunk_complete, slot,
-                                  timeout_milliseconds);
-        trx->flags = transfer_flags;
-        // ZLP 只属于整个 URB 的末尾：每块都带会让设备看到一串零长包
-        if (length == 0 || remaining != length) {
-            trx->flags &= static_cast<unsigned char>(~LIBUSB_TRANSFER_ADD_ZERO_PACKET);
-        }
-        masking_bogus_flags(true, trx);
-
-        {
-            std::lock_guard lock(state.mutex);
-            slot->in_flight = true;
-        }
-        const int err = libusb_submit_transfer(trx);
-        if (err < 0) [[unlikely]] {
-            {
-                std::lock_guard lock(state.mutex);
-                slot->in_flight = false;
-            }
-            // 提交失败时 transfer 未在途，直接归还传输池
-            state.transfer_operator->free_transfer(trx);
-            submit_failed = true;
-            submit_err = err;
-            break;
-        }
-        submitted_any = true;
-        remaining -= length;
-    }
-
-    // 错误路径也必须等所有在途块回调落地。state 是栈对象，安全性依赖：
-    // 每个回调在 state->mutex 内把 slot 标空闲并 notify，lock_guard 释放锁
-    // 是回调对 state 的最后一次访问；receiver 重新拿到锁看到 all_idle 时，
-    // 所有回调都已释放锁，之后不会再解引用 state，因此这里可以安全地复制
-    // 聚合结果并在函数返回时销毁 state
-    std::size_t actual_total = 0;
-    libusb_transfer_status final_status = LIBUSB_TRANSFER_COMPLETED;
-    bool device_gone = false;
-    {
-        std::unique_lock lock(state.mutex);
-        state.cv.wait(lock, [&state] { return state.all_idle(); });
-        actual_total = state.actual_total;
-        final_status = state.status;
-        device_gone = state.device_gone;
-    }
-    // 回调都已把槽位标回空闲，统一归还对象池；深度超过池容量（32）时回退
-    // new 出来的槽位在这里释放。缓冲容量留在池里给下一个 URB 复用
-    for (auto *slot: state.active) {
-        if (!chunk_slot_pool_.free(slot)) {
-            delete slot;
-        }
-    }
-    state.active.clear();
-
-    // 先记录设备是否已经消失：后面 socket 读错误/提交失败的提前 return
-    // 也必须把 device_removed 传播出去，不能把已拔出的设备放回可用列表
-    if (device_gone) {
-        device_removed = true;
-    }
-
-    if (ec) {
-        return; // socket 读失败：会话即将关闭，不回复
-    }
-    if (submit_failed) [[unlikely]] {
-        if (should_disconnect_on_submit_error(submit_err, device_handler_config.submit_error_policy)) [[unlikely]] {
-            if (submit_err == LIBUSB_ERROR_NO_DEVICE) {
-                device_removed = true;
-            }
-            ec = make_error_code(ErrorType::NO_DEVICE);
-        }
-        else {
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(
-                    cmd.header.seqnum, 0));
-        }
-        return;
-    }
-
-    // 客户端只看到一条 RET_SUBMIT：状态/实际长度是所有块的聚合
-    const std::uint32_t actual = static_cast<std::uint32_t>(std::min(actual_total, total));
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
-            cmd.header.seqnum, trxstat2error(final_status), actual));
-}
-
 void usbipdcpp::LibusbDeviceHandler::receive_pipelined_bulk_out(const UsbIpCommand::UsbIpCmdSubmit &cmd,
                                                                 TransferSource &source, const UsbEndpoint &ep,
                                                                 usbipdcpp::error_code &ec) {
@@ -910,7 +645,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_pipelined_bulk_out(const UsbIpComma
     // 线程串行执行（同一 Session 只有一个收包循环），读取/提交循环期间不会
     // 有 cancel 并发；已提交块只由 libusb 回调线程完成并收尾
     const std::size_t total = cmd.transfer_buffer_length;
-    // 块必须落在 wMaxPacketSize 的边界上，理由同 receive_chunked_bulk_out
+    // 块必须落在 wMaxPacketSize 的边界上，理由同 align_bulk_out_chunk 的说明
     const std::size_t chunk = align_bulk_out_chunk(
             std::min<std::size_t>(device_handler_config.bulk_out_chunk_size,
                                   static_cast<std::size_t>(std::numeric_limits<int>::max())),
@@ -999,14 +734,12 @@ void usbipdcpp::LibusbDeviceHandler::receive_pipelined_bulk_out(const UsbIpComma
         {
             std::lock_guard lock(state->mutex);
             slot->trx = trx;
-            slot->in_flight = true;
             // 提交成功后才计入 pending；on_disconnection 等它归零时每个
             // 回调都已完整执行完（包括 finish 归还槽位）
             pending_count_.fetch_add(1, std::memory_order_release);
             const int err = libusb_submit_transfer(trx);
             if (err < 0) [[unlikely]] {
                 slot->trx = nullptr;
-                slot->in_flight = false;
                 state->submit_failed = true;
                 state->submit_err = err;
                 pending_count_.fetch_sub(1, std::memory_order_release);
