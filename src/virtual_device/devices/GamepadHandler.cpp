@@ -163,11 +163,9 @@ void GamepadHandler::on_new_connection(TransferResponder &current_session, error
     client_connect_cv_.notify_all();
 
     should_stop_ = false;
-    {
-        std::lock_guard lock(state_mutex_);
-        current_state_ = GamepadState{};
-        last_state_ = GamepadState{};
-    }
+    // 不复位 current_state_/last_state_：按钮、轴是设备状态，客户端连接/
+    // 断开不改变设备本身（与 VirtualInterfaceHandler 的连接生命周期约定
+    // 一致）。断连期间通过 API 设置的新状态，会在连接后由发送线程立即上报
 
     send_thread_ = std::thread([this]() {
         while (!should_stop_) {

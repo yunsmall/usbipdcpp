@@ -95,3 +95,34 @@ TEST(TestGamepadHandler, ControlSetReportIsFallbackAndSharesState) {
     EXPECT_EQ(handler.get_rumble_left(), 0x33);
     EXPECT_EQ(handler.get_rumble_right(), 0x33);
 }
+
+TEST(TestGamepadHandler, NewConnectionKeepsInputState) {
+    UsbInterface intf = GamepadHandler::make_interface(IN_EP);
+    GamepadHandler handler{intf};
+
+    // 连接前设置的状态属于设备状态，新客户端连接不能把它清掉
+    handler.set_button(2, true);
+    handler.set_axis(0, 0x1234);
+
+    // op 必须比 stub 先声明：submits 里的 RetSubmit 析构要用 op 释放
+    GenericTransferOperator op;
+    CaptureResponder stub;
+    error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    EXPECT_TRUE(handler.get_button(2));
+    EXPECT_EQ(handler.get_axis(0), 0x1234);
+
+    // 连接前改过的状态与上一次发送的快照不同，发送线程应立刻上报
+    handler.handle_interrupt_transfer(1, intf.endpoints[0][0], 0, GamepadHandler::REPORT_SIZE,
+                                      make_transfer(op, UsbIpDirection::In, GamepadHandler::REPORT_SIZE), ec);
+    ASSERT_FALSE(ec);
+    ASSERT_TRUE(wait_for_submits(stub));
+    auto report = submit_data_locked(stub, 0);
+    ASSERT_EQ(report.size(), GamepadHandler::REPORT_SIZE);
+    EXPECT_EQ(report[0] & 0x04, 0x04); // 按钮 2
+    EXPECT_EQ(report[3] | (report[4] << 8), 0x1234);
+
+    handler.on_disconnection(ec);
+}
