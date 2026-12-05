@@ -5,6 +5,7 @@
 #include <system_error>
 
 #include "usbipdcpp/Export.h"
+#include "usbipdcpp/transfer/DirectTransferIo.h"
 #include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
@@ -47,11 +48,14 @@ public:
     virtual void flush(std::error_code &ec) = 0;
 
     /**
-     * @brief 底层 socket 句柄，用于存储后端的 sendfile/TransmitFile 零拷贝
-     * @return >= 0 的句柄；不支持零拷贝时返回 -1
+     * @brief 查询直接 I/O 能力（可选）
+     *
+     * 默认不支持（handle = -1）。只有能暴露底层句柄的传输（如 socket）
+     * 才覆写；存储后端据此决定是否走 sendfile/TransmitFile。
+     * @return 能力描述；handle < 0 表示不支持
      */
-    [[nodiscard]] virtual std::intptr_t native_handle() noexcept {
-        return -1;
+    [[nodiscard]] virtual DirectTransferIo direct_io() noexcept {
+        return {};
     }
 };
 

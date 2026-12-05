@@ -39,8 +39,8 @@ void SocketDataSink::flush(std::error_code &ec) {
     }
 }
 
-std::intptr_t SocketDataSink::native_handle() noexcept {
-    return static_cast<std::intptr_t>(sock_.native_handle());
+DirectTransferIo SocketDataSink::direct_io() noexcept {
+    return DirectTransferIo{.handle = static_cast<std::intptr_t>(sock_.native_handle())};
 }
 
 } // namespace usbipdcpp

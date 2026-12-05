@@ -38,8 +38,13 @@ public:
     std::size_t read_some(std::span<std::byte> dst, std::error_code &ec) override;
     void read_iso_descriptors(std::span<IsoPacketDescriptor> out, std::error_code &ec) override;
     void skip_remaining(std::error_code &ec) override;
-    [[nodiscard]] std::intptr_t native_handle() noexcept override;
-    void mark_consumed(std::size_t n) noexcept override;
+    [[nodiscard]] DirectTransferIo direct_io() noexcept override;
+
+    /**
+     * @brief 标记已从 socket 直接消费 n 字节 payload（splice 路径用）
+     * @param n 已消费字节数
+     */
+    void mark_consumed(std::size_t n) noexcept;
 
 private:
     asio::ip::tcp::socket &sock_;

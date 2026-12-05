@@ -323,8 +323,6 @@ public:
         pos_ = payload_.size();
     }
 
-    void mark_consumed(std::size_t n) noexcept override { pos_ += std::min(n, remaining()); }
-
 private:
     data_type payload_;
     std::size_t pos_ = 0;

@@ -247,5 +247,5 @@ TEST(TestSocketTransferSource, ReadAndDrainPropagateSocketEof) {
 TEST(TestSocketTransferSource, SocketPointerIsTheUnderlyingSocket) {
     SocketPair pair;
     SocketTransferSource source(pair.recv_sock, 0, 0);
-    EXPECT_EQ(source.native_handle(), static_cast<std::intptr_t>(pair.recv_sock.native_handle()));
+    EXPECT_EQ(source.direct_io().handle, static_cast<std::intptr_t>(pair.recv_sock.native_handle()));
 }

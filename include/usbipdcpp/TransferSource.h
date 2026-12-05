@@ -6,6 +6,7 @@
 #include <system_error>
 
 #include "usbipdcpp/Export.h"
+#include "usbipdcpp/transfer/DirectTransferIo.h"
 #include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
@@ -69,25 +70,15 @@ public:
     virtual void skip_remaining(std::error_code &ec) = 0;
 
     /**
-     * @brief 可直接消费的底层句柄（如 socket fd）
+     * @brief 查询直接 I/O 能力（可选）
      *
-     * 仅用于存储后端的 sendfile/splice 零拷贝：返回 >= 0 时调用方可以直接
-     * 从该句柄读数据，然后用 mark_consumed 记账；返回 -1 表示不支持，调用方
-     * 回退到 read()。绝大多数实现（内存源、usbredir、raw-gadget）返回 -1。
+     * 默认不支持（handle = -1）。只有能暴露底层句柄的传输（如 socket）
+     * 才覆写；存储后端据此决定是否走 sendfile/splice，普通字节源不需要
+     * 关心这个函数。
+     * @return 能力描述；handle < 0 表示不支持
      */
-    [[nodiscard]] virtual std::intptr_t native_handle() noexcept {
-        return -1;
-    }
-
-    /**
-     * @brief 标记已经通过 native_handle() 直接消费了 n 字节 payload
-     *
-     * 调用者负责确保这 n 字节确实已经从底层句柄读走；本函数只做记账，
-     * 不会读写句柄。超过剩余量时按剩余量钳位（不会下溢）。只应在
-     * native_handle() 返回有效句柄的实现里使用。
-     */
-    virtual void mark_consumed(std::size_t n) noexcept {
-        (void) n;
+    [[nodiscard]] virtual DirectTransferIo direct_io() noexcept {
+        return {};
     }
 
     /**

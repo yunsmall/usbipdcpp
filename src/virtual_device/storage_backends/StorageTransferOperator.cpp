@@ -62,11 +62,11 @@ void StorageTransferOperator::write_transfer_data(void *handle, TransferDataSink
                  static_cast<const void *>(trx->external_buf));
 
     // 仅 mmap READ 走零拷贝 sendfile/TransmitFile，CSW 等 fallback 数据不碰文件。
-    // 只有传输层提供原生句柄（如 USB/IP 的 socket）时才能零拷贝；usbredir/
-    // 回环返回 -1，走下面的普通发送。
-    const auto native = sink.native_handle();
-    if (trx->direct_io && backend && native >= 0 &&
-        backend->send_direct(trx->file_lba, trx->file_offset, length, native, ec)) {
+    // 只有传输层提供直接 I/O 能力（如 USB/IP 的 socket）时才能零拷贝；
+    // usbredir/回环的 direct_io().handle 为 -1，走下面的普通发送。
+    const auto direct = sink.direct_io();
+    if (trx->direct_io && backend && direct.handle >= 0 &&
+        backend->send_direct(trx->file_lba, trx->file_offset, length, direct.handle, ec)) {
         SPDLOG_DEBUG("STO::send direct OK");
         return;
     }
@@ -94,12 +94,14 @@ void StorageTransferOperator::recv_transfer_data(void *handle, TransferSource &s
                  static_cast<const void *>(trx->external_buf));
 
     // 仅 mmap WRITE 走零拷贝 splice，CBW/staging 数据不碰文件。
-    // 传输层没有原生句柄（usbredir/回环）时走下面普通读取。
-    const auto source_native = source.native_handle();
-    if (trx->direct_io && trx->external_buf && backend && source_native >= 0 &&
-        backend->recv_direct(trx->file_lba, trx->file_offset, length, source_native, ec)) {
+    // 传输层没有直接 I/O 能力（usbredir/回环）时走下面普通读取。
+    const auto direct = source.direct_io();
+    if (trx->direct_io && trx->external_buf && backend && direct.handle >= 0 &&
+        backend->recv_direct(trx->file_lba, trx->file_offset, length, direct.handle, ec)) {
         SPDLOG_DEBUG("STO::recv direct OK");
-        source.mark_consumed(length);
+        if (direct.mark_consumed) {
+            direct.mark_consumed(direct.context, length);
+        }
         handler_->on_out_data_received(trx, length);
         return;
     }

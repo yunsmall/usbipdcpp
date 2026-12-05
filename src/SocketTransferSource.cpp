@@ -68,8 +68,23 @@ void SocketTransferSource::skip_remaining(std::error_code &ec) {
     }
 }
 
-std::intptr_t SocketTransferSource::native_handle() noexcept {
-    return static_cast<std::intptr_t>(sock_.native_handle());
+namespace {
+/**
+ * @brief DirectTransferIo::mark_consumed 的转发函数
+ * @param context SocketTransferSource 实例
+ * @param n 已直接消费的字节数
+ */
+void mark_consumed_thunk(void *context, std::size_t n) noexcept {
+    static_cast<SocketTransferSource *>(context)->mark_consumed(n);
+}
+} // namespace
+
+DirectTransferIo SocketTransferSource::direct_io() noexcept {
+    return DirectTransferIo{
+            .handle = static_cast<std::intptr_t>(sock_.native_handle()),
+            .context = this,
+            .mark_consumed = &mark_consumed_thunk,
+    };
 }
 
 void SocketTransferSource::mark_consumed(std::size_t n) noexcept {

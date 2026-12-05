@@ -30,7 +30,7 @@ public:
     void append(std::span<const std::byte> data, std::error_code &ec) override;
     void append_iso_descriptor(const IsoPacketDescriptor &descriptor, std::error_code &ec) override;
     void flush(std::error_code &ec) override;
-    [[nodiscard]] std::intptr_t native_handle() noexcept override;
+    [[nodiscard]] DirectTransferIo direct_io() noexcept override;
 
 private:
     asio::ip::tcp::socket &sock_;
