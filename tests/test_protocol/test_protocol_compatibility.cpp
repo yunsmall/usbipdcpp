@@ -2,10 +2,10 @@
 
 #include <asio.hpp>
 
-#include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 
 using namespace usbipdcpp;
 

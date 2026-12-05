@@ -6,7 +6,7 @@
 #include <asio.hpp>
 #include <libusb.h>
 
-#include "usbipdcpp/LibusbHandler/LibusbServer.h"
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
 

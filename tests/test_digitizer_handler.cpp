@@ -5,8 +5,8 @@
 #include <cstdint>
 
 #include "test_utils.h"
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/devices/DigitizerHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/devices/DigitizerHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

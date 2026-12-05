@@ -7,7 +7,7 @@
 #include <fstream>
 #include <vector>
 
-#include "usbipdcpp/virtual_device/audio_sinks/WavFileSink.h"
+#include "usbipdcpp/device/audio_sinks/WavFileSink.h"
 
 using namespace usbipdcpp;
 

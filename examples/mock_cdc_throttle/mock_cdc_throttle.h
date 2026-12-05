@@ -4,7 +4,7 @@
 #include <mutex>
 #include <thread>
 
-#include "usbipdcpp/virtual_device/CdcAcmVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 
 /**
  * @brief 限流 + 统计串口数据接口处理器

@@ -2,11 +2,11 @@
 
 #include "../example_utils.h"
 #include "FfmpegSource.h"
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/UvcCameraFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 using namespace usbipdcpp;
 

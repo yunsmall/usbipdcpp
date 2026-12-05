@@ -15,12 +15,12 @@
 #include <span>
 
 #include "../example_utils.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualFunction.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualFunction.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
 

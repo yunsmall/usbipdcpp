@@ -4,7 +4,7 @@
 
 #include "../example_utils.h"
 #include "device_factory.h"
-#include "usbipdcpp/Server.h"
+#include "usbipdcpp/transport/usbip/Server.h"
 
 int main(int argc, char **argv) {
     auto opts = make_example_options("multi_devices", "USB/IP multi-device server");

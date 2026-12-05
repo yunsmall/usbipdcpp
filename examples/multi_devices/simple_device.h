@@ -2,11 +2,11 @@
 
 #include <cstdint>
 
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/Session.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 
 /**
  * @brief 简单的虚拟HID设备接口处理器

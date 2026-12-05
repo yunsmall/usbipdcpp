@@ -6,10 +6,10 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/protocol.h"
-#include "usbipdcpp/virtual_device/PipeDeviceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

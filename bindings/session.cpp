@@ -1,5 +1,5 @@
 #include <pybind11/pybind11.h>
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/transport/usbip/Session.h"
 
 namespace py = pybind11;
 

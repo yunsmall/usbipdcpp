@@ -3,7 +3,7 @@
 #include <memory>
 #include <string>
 
-#include "usbipdcpp/Device.h"
+#include "usbipdcpp/core/Device.h"
 
 /**
  * @brief 设备工厂类，用于创建虚拟USB设备

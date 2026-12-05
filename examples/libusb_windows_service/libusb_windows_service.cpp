@@ -5,7 +5,7 @@
 // 删除: sc delete UsbipdcppServer
 
 
-#include "usbipdcpp/LibusbHandler/LibusbServer.h"
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 #include <windows.h>
 

@@ -8,8 +8,8 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/network.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/network.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

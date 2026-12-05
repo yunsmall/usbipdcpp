@@ -9,14 +9,14 @@
 #include <set>
 #include <vector>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/UvcVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
-#include "usbipdcpp/virtual_device/video_sources/ColorBarSource.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/UacFunction.h"
+#include "usbipdcpp/device/UacVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/UvcCameraFunction.h"
+#include "usbipdcpp/device/UvcVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/video_sources/ColorBarSource.h"
 
 using namespace usbipdcpp;
 

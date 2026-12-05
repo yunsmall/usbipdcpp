@@ -2,8 +2,8 @@
 
 #include <cstdint>
 
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/CdcAcmVirtualInterfaceHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
 

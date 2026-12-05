@@ -10,8 +10,8 @@
 #include <numbers>
 #include <vector>
 
-#include "usbipdcpp/virtual_device/audio_sources/FourierSource.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/audio_sources/FourierSource.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 
 using namespace usbipdcpp;
 

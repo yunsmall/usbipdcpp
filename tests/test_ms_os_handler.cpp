@@ -12,11 +12,11 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/MSOSSimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/MsOsConstants.h"
-#include "usbipdcpp/virtual_device/RndisMsOsDeviceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/MsOsConstants.h"
+#include "usbipdcpp/device/RndisMsOsDeviceHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

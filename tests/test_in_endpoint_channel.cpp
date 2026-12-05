@@ -7,9 +7,9 @@
 #include <thread>
 #include <vector>
 
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/utils/RingBuffer.h"
-#include "usbipdcpp/virtual_device/InEndpointChannel.h"
+#include "usbipdcpp/device/InEndpointChannel.h"
 
 using namespace usbipdcpp;
 

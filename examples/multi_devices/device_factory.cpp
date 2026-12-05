@@ -4,7 +4,7 @@
 #include <format>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/virtual_device/devices/RelativeMouseHandler.h"
+#include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
 std::shared_ptr<usbipdcpp::UsbDevice> DeviceFactory::create_simple_device(int index) {
     // 接口描述与 RelativeMouseHandler 相同（HID 03/00/00 + 中断 IN 8/10），复用其工厂建接口

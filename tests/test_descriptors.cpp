@@ -5,10 +5,10 @@
 
 #include <gtest/gtest.h>
 
-#include "usbipdcpp/virtual_device/CdcAcmConstants.h"
-#include "usbipdcpp/virtual_device/UacConstants.h"
-#include "usbipdcpp/virtual_device/UsbClassConstants.h"
-#include "usbipdcpp/virtual_device/UvcConstants.h"
+#include "usbipdcpp/device/CdcAcmConstants.h"
+#include "usbipdcpp/device/UacConstants.h"
+#include "usbipdcpp/device/UsbClassConstants.h"
+#include "usbipdcpp/device/UvcConstants.h"
 
 using namespace usbipdcpp;
 

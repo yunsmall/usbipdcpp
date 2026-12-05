@@ -1,8 +1,8 @@
-#include "usbipdcpp/Interface.h"
+#include "usbipdcpp/core/Interface.h"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include "usbipdcpp/Endpoint.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/core/Endpoint.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 namespace py = pybind11;
 

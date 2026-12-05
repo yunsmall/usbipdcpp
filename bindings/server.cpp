@@ -1,8 +1,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/functional.h>
 #include <asio/ip/tcp.hpp>
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/Device.h"
 
 namespace py = pybind11;
 

@@ -8,9 +8,9 @@
 #include <cstdint>
 
 #include "test_utils.h"
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/HidConstants.h"
-#include "usbipdcpp/virtual_device/devices/GamepadHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/HidConstants.h"
+#include "usbipdcpp/device/devices/GamepadHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

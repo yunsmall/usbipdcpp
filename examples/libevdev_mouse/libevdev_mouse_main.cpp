@@ -9,9 +9,9 @@
 #include <poll.h>
 #include <thread>
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/virtual_device/devices/RelativeMouseHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/Session.h"
+#include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
 #include <libevdev/libevdev.h>
 

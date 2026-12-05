@@ -6,13 +6,13 @@
 #include <memory>
 #include <vector>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/UacFunction.h"
+#include "usbipdcpp/device/UacVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 #include "virtual_function_test_utils.h"
 
 using namespace usbipdcpp;

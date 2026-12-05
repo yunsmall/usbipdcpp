@@ -1,16 +1,16 @@
 #pragma once
 
 // 核心类型
-#include "usbipdcpp/type.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/Endpoint.h"
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/Device.h"
+#include "usbipdcpp/core/type.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/Endpoint.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/core/Device.h"
 
 // 核心功能
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/Session.h"
 
 // 工具
 #include "usbipdcpp/utils/StringPool.h"

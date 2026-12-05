@@ -13,15 +13,15 @@
 #endif
 
 #include "../example_utils.h"
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/audio_sources/FourierSource.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
-#include "usbipdcpp/virtual_device/video_sources/ColorBarSource.h"
+#include "usbipdcpp/device/UacFunction.h"
+#include "usbipdcpp/device/UvcCameraFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/audio_sources/FourierSource.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/video_sources/ColorBarSource.h"
 #ifdef USBIPDCPP_USE_FFMPEG
 #include "AudioVideoFileSource.h"
 #endif

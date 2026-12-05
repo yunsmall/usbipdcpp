@@ -6,13 +6,13 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/devices/MscBulkOnlyHandler.h"
-#include "usbipdcpp/virtual_device/storage_backends/MemoryBackend.h"
-#include "usbipdcpp/virtual_device/storage_backends/RawImageBackend.h"
-#include "usbipdcpp/virtual_device/storage_backends/StorageIoTransfer.h"
-#include "usbipdcpp/virtual_device/storage_backends/StorageTransferOperator.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
+#include "usbipdcpp/device/storage_backends/MemoryBackend.h"
+#include "usbipdcpp/device/storage_backends/RawImageBackend.h"
+#include "usbipdcpp/device/storage_backends/StorageIoTransfer.h"
+#include "usbipdcpp/device/storage_backends/StorageTransferOperator.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

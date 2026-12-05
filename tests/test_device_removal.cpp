@@ -13,11 +13,11 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/protocol.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

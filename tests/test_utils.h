@@ -12,14 +12,14 @@
 #include <mutex>
 #include <thread>
 
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/TransferSource.h"
-#include "usbipdcpp/network.h"
-#include "usbipdcpp/protocol.h"
-#include "usbipdcpp/type.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
-#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
 
 namespace usbipdcpp {
 namespace test {

@@ -7,13 +7,13 @@
 #include <spdlog/spdlog.h>
 
 #include "../example_utils.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/EcmFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/network_backends/EthernetEchoBackend.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/EcmFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/network_backends/EthernetEchoBackend.h"
 // TunBackend 仅 Linux 内核提供 /dev/net/tun（含 Android/termux），Windows/macOS 不编译
 #if defined(__linux__) || defined(__ANDROID__)
-#include "usbipdcpp/virtual_device/network_backends/TunBackend.h"
+#include "usbipdcpp/device/network_backends/TunBackend.h"
 #endif
 
 using namespace usbipdcpp;

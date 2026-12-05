@@ -6,10 +6,10 @@
 #include <thread>
 #include <vector>
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/TransferResponder.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/TransferScheduler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/TransferScheduler.h"
 
 using namespace usbipdcpp;
 using namespace std::chrono_literals;

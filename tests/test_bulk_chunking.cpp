@@ -5,17 +5,17 @@
 #include <memory>
 #include <vector>
 
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/transfer/TransferDataSink.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/core/transfer/TransferDataSink.h"
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/TransferSource.h"
-#include "usbipdcpp/network.h"
-#include "usbipdcpp/protocol.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/transport/usbip/network.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

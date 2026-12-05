@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "usbipdcpp/virtual_device/MSOSSimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/audio_sinks/AudioSink.h"
+#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/audio_sinks/AudioSink.h"
 
 namespace usbipdcpp_test {
 

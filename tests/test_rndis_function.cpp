@@ -5,14 +5,14 @@
 
 #include <memory>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/MSOSSimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/MsOsDescriptorHost.h"
-#include "usbipdcpp/virtual_device/RndisFunction.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/MsOsDescriptorHost.h"
+#include "usbipdcpp/device/RndisFunction.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 using namespace usbipdcpp;
 

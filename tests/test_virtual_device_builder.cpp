@@ -10,17 +10,17 @@
 #include <system_error>
 #include <vector>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/CdcAcmFunction.h"
-#include "usbipdcpp/virtual_device/MSOSSimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualFunction.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
-#include "usbipdcpp/virtual_device/video_sources/ColorBarSource.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/CdcAcmFunction.h"
+#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/UacFunction.h"
+#include "usbipdcpp/device/UvcCameraFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualFunction.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/video_sources/ColorBarSource.h"
 #include "virtual_function_test_utils.h"
 
 using namespace usbipdcpp;

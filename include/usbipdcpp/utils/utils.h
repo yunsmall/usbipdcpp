@@ -6,7 +6,7 @@
 #include <exception>
 #include <type_traits>
 
-#include "usbipdcpp/type.h"
+#include "usbipdcpp/core/type.h"
 
 namespace usbipdcpp {
 

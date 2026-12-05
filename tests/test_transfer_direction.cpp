@@ -11,8 +11,8 @@
 
 #include <asio.hpp>
 
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 #include "test_utils.h"
 
 using namespace usbipdcpp;

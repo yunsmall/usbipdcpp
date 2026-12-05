@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <initializer_list>
 
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/HidConstants.h"
-#include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/HidConstants.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
 #include "test_utils.h"
 
 using namespace usbipdcpp;

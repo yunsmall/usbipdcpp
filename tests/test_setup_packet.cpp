@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/constant.h"
+#include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/constant.h"
 
 using namespace usbipdcpp;
 

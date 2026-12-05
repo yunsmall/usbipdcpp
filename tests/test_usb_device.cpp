@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Endpoint.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/Endpoint.h"
 
 using namespace usbipdcpp;
 

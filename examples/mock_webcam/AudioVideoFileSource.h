@@ -14,8 +14,8 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
-#include "usbipdcpp/virtual_device/audio_sources/AudioSource.h"
-#include "usbipdcpp/virtual_device/video_sources/VideoSource.h"
+#include "usbipdcpp/device/audio_sources/AudioSource.h"
+#include "usbipdcpp/device/video_sources/VideoSource.h"
 
 namespace usbipdcpp {
 

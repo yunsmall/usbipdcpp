@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "usbipdcpp/virtual_device/audio_sources/AudioSource.h"
+#include "usbipdcpp/device/audio_sources/AudioSource.h"
 
 namespace usbipdcpp {
 

@@ -11,10 +11,10 @@
 #include <vector>
 
 #include "test_utils.h"
-#include "usbipdcpp/SocketTransferSource.h"
+#include "usbipdcpp/transport/usbip/SocketTransferSource.h"
 
-#include "usbipdcpp/TransferSource.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

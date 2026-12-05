@@ -5,8 +5,8 @@
 #include <thread>
 
 #include "../example_utils.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/PipeDeviceHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
 

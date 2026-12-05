@@ -2,7 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/virtual_device/UvcConstants.h"
+#include "usbipdcpp/device/UvcConstants.h"
 
 namespace usbipdcpp {
 

@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 #include "test_utils.h"
 
 using namespace usbipdcpp;

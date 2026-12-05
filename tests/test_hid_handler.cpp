@@ -5,8 +5,8 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

@@ -1,7 +1,7 @@
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include <gtest/gtest.h>
 
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
 
 using namespace usbipdcpp;
 

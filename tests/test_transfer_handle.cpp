@@ -4,9 +4,9 @@
 #include <thread>
 #include <vector>
 
-#include "usbipdcpp/protocol.h"
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/DeviceHandler/DeviceHandler.h"
+#include "usbipdcpp/transport/usbip/protocol.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "test_utils.h"
 
 using namespace usbipdcpp;

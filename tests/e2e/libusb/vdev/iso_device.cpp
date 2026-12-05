@@ -10,12 +10,12 @@
 #include "iso_pattern.hpp"
 #include "protocol.hpp"
 
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/constant.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/usbipdcpp_core.h"
 #include "usbipdcpp/utils/utils.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 #include <atomic>
 #include <cerrno>

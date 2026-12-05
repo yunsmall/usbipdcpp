@@ -9,10 +9,10 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/virtual_device/RndisConstants.h"
-#include "usbipdcpp/virtual_device/RndisVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/network_backends/NetworkBackend.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/device/RndisConstants.h"
+#include "usbipdcpp/device/RndisVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

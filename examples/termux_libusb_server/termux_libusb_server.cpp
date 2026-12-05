@@ -3,7 +3,7 @@
 #include <libusb-1.0/libusb.h>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/LibusbHandler/LibusbServer.h"
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
 

@@ -2,7 +2,7 @@
 
 #include <atomic>
 
-#include "usbipdcpp/virtual_device/CdcAcmVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 
 
 /**

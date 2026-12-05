@@ -5,8 +5,8 @@
 #include <thread>
 #include <vector>
 
-#include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/virtual_device/OutEndpointChannel.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/device/OutEndpointChannel.h"
 
 using namespace usbipdcpp;
 

@@ -4,11 +4,11 @@
 
 #include <memory>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/EcmFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/EcmFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 using namespace usbipdcpp;
 

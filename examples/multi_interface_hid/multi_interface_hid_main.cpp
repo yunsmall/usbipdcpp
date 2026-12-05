@@ -3,10 +3,10 @@
 #include <thread>
 
 #include "../example_utils.h"
-#include "usbipdcpp/Server.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/devices/KeyboardHandler.h"
-#include "usbipdcpp/virtual_device/devices/RelativeMouseHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
+#include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
 using namespace usbipdcpp;
 

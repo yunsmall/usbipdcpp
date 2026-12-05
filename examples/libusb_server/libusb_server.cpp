@@ -4,7 +4,7 @@
 #include <spdlog/spdlog.h>
 #include "../example_utils.h"
 
-#include "usbipdcpp/LibusbHandler/LibusbServer.h"
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
 
 using namespace usbipdcpp;
 

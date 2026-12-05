@@ -13,13 +13,13 @@
 #endif
 
 #include "../example_utils.h"
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Server.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/UacFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/audio_sources/FourierSource.h"
-#include "usbipdcpp/virtual_device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/UacFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/audio_sources/FourierSource.h"
+#include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 #ifdef USBIPDCPP_USE_MINIAUDIO
 #include "AudioFileSource.h"
 #endif

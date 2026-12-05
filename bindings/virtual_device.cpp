@@ -1,13 +1,13 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
-#include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/virtual_device/TransferResponder.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/transport/usbip/Session.h"
 
 namespace py = pybind11;
 

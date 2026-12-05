@@ -1,5 +1,5 @@
 #include <pybind11/pybind11.h>
-#include "usbipdcpp/constant.h"
+#include "usbipdcpp/core/constant.h"
 
 namespace py = pybind11;
 

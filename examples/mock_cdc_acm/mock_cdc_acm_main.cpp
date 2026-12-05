@@ -3,8 +3,8 @@
 #include "../example_utils.h"
 #include "mock_cdc_acm.h"
 #include "usbipdcpp/usbipdcpp_core.h"
-#include "usbipdcpp/virtual_device/CdcAcmFunction.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/CdcAcmFunction.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 using namespace usbipdcpp;
 

@@ -4,13 +4,13 @@
 
 #include <memory>
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/constant.h"
-#include "usbipdcpp/virtual_device/UvcCameraFunction.h"
-#include "usbipdcpp/virtual_device/UvcVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/video_sources/ColorBarSource.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/UvcCameraFunction.h"
+#include "usbipdcpp/device/UvcVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/video_sources/ColorBarSource.h"
 
 using namespace usbipdcpp;
 

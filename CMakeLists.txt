@@ -119,18 +119,22 @@ else ()
     )
 endif ()
 
-file(GLOB BASE_SRC_FILES CONFIGURE_DEPENDS src/*.cpp)
-file(GLOB TRANSFER_SRC_FILES CONFIGURE_DEPENDS src/transfer/*.cpp)
+file(GLOB CORE_SRC_FILES CONFIGURE_DEPENDS src/core/*.cpp)
+file(GLOB CORE_TRANSFER_SRC_FILES CONFIGURE_DEPENDS src/core/transfer/*.cpp)
+file(GLOB CORE_HANDLER_SRC_FILES CONFIGURE_DEPENDS src/core/handler/*.cpp)
 file(GLOB UTILS_SRC_FILES CONFIGURE_DEPENDS src/utils/*.cpp)
-file(GLOB DEVICE_HANDLER_SRC_FILES CONFIGURE_DEPENDS src/DeviceHandler/*.cpp)
-file(GLOB INTERFACE_HANDLER_SRC_FILES CONFIGURE_DEPENDS src/InterfaceHandler/*.cpp)
-file(GLOB VIRTUAL_DEVICE_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/*.cpp)
-file(GLOB VIRTUAL_DEVICE_DEVICES_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/devices/*.cpp)
-file(GLOB VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/storage_backends/*.cpp)
-file(GLOB VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/video_sources/*.cpp)
-file(GLOB VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/audio_sources/*.cpp)
-file(GLOB VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/audio_sinks/*.cpp)
-file(GLOB VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/virtual_device/network_backends/*.cpp)
+file(GLOB USBIP_SRC_FILES CONFIGURE_DEPENDS src/transport/usbip/*.cpp)
+# LibusbServer 是“USB/IP 传输 + libusb 执行器”的导出组合，归 libusb 组件，
+# 不编进核心库
+set(LIBUSB_EXPORT_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/usbip/LibusbServer.cpp)
+list(REMOVE_ITEM USBIP_SRC_FILES ${LIBUSB_EXPORT_SRC_FILES})
+file(GLOB VIRTUAL_DEVICE_SRC_FILES CONFIGURE_DEPENDS src/device/*.cpp)
+file(GLOB VIRTUAL_DEVICE_DEVICES_SRC_FILES CONFIGURE_DEPENDS src/device/devices/*.cpp)
+file(GLOB VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/storage_backends/*.cpp)
+file(GLOB VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/video_sources/*.cpp)
+file(GLOB VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sources/*.cpp)
+file(GLOB VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sinks/*.cpp)
+file(GLOB VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/network_backends/*.cpp)
 # TunBackend 依赖 Linux 的 /dev/net/tun + TUNSETIFF ioctl（Android/termux 内核同样
 # 提供），macOS 无此接口（utun 是三层设备且无公开 TAP API），不编译
 list(FILTER VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES EXCLUDE REGEX ".*TunBackend\\.cpp$")
@@ -138,9 +142,9 @@ list(FILTER VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES EXCLUDE REGEX ".*TunBacken
 # 两者都提供 TUN；其他 UNIX 没有这套 ioctl
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
     list(APPEND VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/virtual_device/network_backends/TunBackend.cpp)
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/device/network_backends/TunBackend.cpp)
 endif ()
-file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/LibusbHandler/*.cpp)
+file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
 
 # 控制编译动态库还是静态库
 set(LIB_TYPE STATIC)
@@ -165,7 +169,7 @@ if (USBIPDCPP_BUILD_SHARED_LIBS)
 endif ()
 
 # 核心库（不含虚拟设备）
-add_library(${PROJECT_NAME} ${LIB_TYPE} ${BASE_SRC_FILES} ${TRANSFER_SRC_FILES} ${UTILS_SRC_FILES} ${DEVICE_HANDLER_SRC_FILES} ${INTERFACE_HANDLER_SRC_FILES})
+add_library(${PROJECT_NAME} ${LIB_TYPE} ${CORE_SRC_FILES} ${CORE_TRANSFER_SRC_FILES} ${CORE_HANDLER_SRC_FILES} ${UTILS_SRC_FILES} ${USBIP_SRC_FILES})
 # 链接依赖库
 if (USBIPDCPP_USE_PKGCONF_ASIO)
     target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::asio)
@@ -204,7 +208,7 @@ if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
 
-    add_library(${PROJECT_NAME}_libusb ${LIB_TYPE} ${LIBUSB_SRC_FILES})
+    add_library(${PROJECT_NAME}_libusb ${LIB_TYPE} ${LIBUSB_SRC_FILES} ${LIBUSB_EXPORT_SRC_FILES})
     set_target_properties(${PROJECT_NAME}_libusb PROPERTIES EXPORT_NAME libusb)
     target_link_libraries(${PROJECT_NAME}_libusb PUBLIC PkgConfig::libusb)
     target_link_libraries(${PROJECT_NAME}_libusb PUBLIC ${PROJECT_NAME})
@@ -249,16 +253,20 @@ if (IS_TOP_LEVEL)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME})
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "LibusbHandler" EXCLUDE)
+                    PATTERN "host" EXCLUDE
+                    PATTERN "LibusbServer.h" EXCLUDE)
         endif ()
     else ()
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "virtual_device" EXCLUDE)
+                    PATTERN "device" EXCLUDE
+                    PATTERN "usbipdcpp_device.h" EXCLUDE)
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "virtual_device" EXCLUDE
-                    PATTERN "LibusbHandler" EXCLUDE)
+                    PATTERN "device" EXCLUDE
+                    PATTERN "usbipdcpp_device.h" EXCLUDE
+                    PATTERN "host" EXCLUDE
+                    PATTERN "LibusbServer.h" EXCLUDE)
         endif ()
     endif ()
 

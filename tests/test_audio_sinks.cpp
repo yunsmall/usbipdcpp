@@ -9,13 +9,13 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/virtual_device/UacConstants.h"
-#include "usbipdcpp/virtual_device/UacVirtualInterfaceHandler.h"
-#include "usbipdcpp/virtual_device/UsbClassConstants.h"
-#include "usbipdcpp/virtual_device/audio_sinks/AudioSink.h"
-#include "usbipdcpp/virtual_device/audio_sources/AudioSource.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/device/UacConstants.h"
+#include "usbipdcpp/device/UacVirtualInterfaceHandler.h"
+#include "usbipdcpp/device/UsbClassConstants.h"
+#include "usbipdcpp/device/audio_sinks/AudioSink.h"
+#include "usbipdcpp/device/audio_sources/AudioSource.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

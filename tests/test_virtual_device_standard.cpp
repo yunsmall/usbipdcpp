@@ -8,13 +8,13 @@
 
 #include "test_utils.h"
 
-#include "usbipdcpp/Device.h"
-#include "usbipdcpp/Interface.h"
-#include "usbipdcpp/SetupPacket.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/Interface.h"
+#include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/utils/StringPool.h"
-#include "usbipdcpp/virtual_device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/virtual_device/UsbClassConstants.h"
-#include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/UsbClassConstants.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::test;

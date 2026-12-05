@@ -1,4 +1,4 @@
-#include "usbipdcpp/Endpoint.h"
+#include "usbipdcpp/core/Endpoint.h"
 #include <pybind11/pybind11.h>
 
 namespace py = pybind11;
