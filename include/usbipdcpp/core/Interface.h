@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/Export.h"

@@ -214,6 +214,12 @@ void bind_virtual_device(py::module_ &m) {
              // 同接口 handler：设备的引用由 handler 长期持有
              py::keep_alive<1, 2>())
         .def("setup_interface_handlers", &usbipdcpp::device::SimpleVirtualDeviceHandler::setup_interface_handlers)
+        .def("bind_interface",
+             [](usbipdcpp::device::SimpleVirtualDeviceHandler &self, std::size_t index,
+                std::shared_ptr<usbipdcpp::device::VirtualInterfaceHandler> handler) {
+                 self.bind_interface(index, std::move(handler));
+             },
+             py::arg("index"), py::arg("handler"))
         .def("change_string_manufacturer", &usbipdcpp::device::SimpleVirtualDeviceHandler::change_string_manufacturer,
              py::arg("new_str"))
         .def("change_string_product", &usbipdcpp::device::SimpleVirtualDeviceHandler::change_string_product,

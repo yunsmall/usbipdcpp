@@ -50,14 +50,14 @@ def main():
     # 在设备内的接口上创建 handler（确保 handler 引用的是 vector 内的接口）
     iface_in_device = device.get_interface(0)
     mouse = usbipdcpp.AbsoluteMouseHandler(iface_in_device, 1920, 1080)
-    iface_in_device.set_handler(mouse)
 
-    # 设置设备 handler 并初始化接口
+    # 设置设备 handler，并把接口 handler 绑到设备 handler 上
     device_handler = usbipdcpp.SimpleVirtualDeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Absolute Mouse (Python)")
     device_handler.change_string_serial("python-abs-mouse-001")
     device.set_handler(device_handler)
+    device_handler.bind_interface(0, mouse)
     device_handler.setup_interface_handlers()
 
     # 启动服务器

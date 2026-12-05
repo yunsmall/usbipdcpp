@@ -138,13 +138,13 @@ def main():
     # 在 Python 中创建自定义 Handler
     iface_in_device = device.get_interface(0)
     mouse = FlipMouseHandler(iface_in_device)
-    iface_in_device.set_handler(mouse)
 
     device_handler = usbipdcpp.SimpleVirtualDeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Flip Mouse (Python)")
     device_handler.change_string_serial("python-flip-001")
     device.set_handler(device_handler)
+    device_handler.bind_interface(0, mouse)
     device_handler.setup_interface_handlers()
 
     server = usbipdcpp.Server()
