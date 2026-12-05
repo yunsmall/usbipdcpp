@@ -187,7 +187,8 @@ public:
 
     // 对象池：256个，alloc 时自动调用 reset() 清理脏数据
     using CallbackArgsPool =
-            ObjectPool<libusb_callback_args, 256, true, detail::DefaultLM<libusb_callback_args>, CallbackArgsReset>;
+            StaticObjectPool<libusb_callback_args, 256, true, detail::DefaultLM<libusb_callback_args>,
+                             CallbackArgsReset>;
     CallbackArgsPool callback_args_pool_;
 
     /**
@@ -213,7 +214,7 @@ public:
     };
 
     // 常见流水线深度（<= 32）全部走池子；更大的配置回退到 new，URB 结束时释放
-    using ChunkSlotPool = ObjectPool<ChunkSlot, 32, true, detail::DefaultLM<ChunkSlot>, ChunkSlotReset>;
+    using ChunkSlotPool = StaticObjectPool<ChunkSlot, 32, true, detail::DefaultLM<ChunkSlot>, ChunkSlotReset>;
     ChunkSlotPool chunk_slot_pool_;
 
     // 用于等待所有传输完成

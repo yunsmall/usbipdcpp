@@ -673,7 +673,7 @@ Transfer data is managed via [`TransferHandle`](include/protocol.h), an RAII wra
 
 | Class | Description |
 |-------|-------------|
-| `ObjectPool<T, PoolSize, ThreadSafe, LifeManager, Reset>` | Fixed-size object pool. Supports custom create/destroy/reset policies. alloc O(1), free O(log n). |
+| `ObjectPool<T, Storage, ThreadSafe, LifeManager, Reset>` | Object pool with pluggable storage: `StaticObjectPool<T, N, ...>` (fixed capacity, no heap allocation) and `DynamicObjectPool<T, ...>` (capacity set at runtime via constructor). Supports custom create/destroy/reset policies. alloc O(1), free O(log n). |
 
 ### Virtual Device Classes
 

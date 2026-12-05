@@ -1,9 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
+#include <cstddef>
 #include <mutex>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace usbipdcpp {
 
@@ -23,13 +26,124 @@ namespace detail {
         static void reset(T &) {
         }
     };
+
+    /**
+     * @brief 对象池的静态存储策略
+     *
+     * 槽位数组内嵌在池对象里，容量编译期固定、无运行时分配，用于嵌入式路径。
+     *
+     * @tparam T 对象类型
+     * @tparam N 槽位数量
+     */
+    template<typename T, std::size_t N>
+    class StaticPoolStorage {
+        static_assert(N > 0, "StaticPoolStorage size must be greater than 0");
+
+    public:
+        using Slot = std::pair<T *, bool>;
+
+        /// @return 槽位数量（编译期常量）
+        static constexpr std::size_t size() {
+            return N;
+        }
+
+        Slot *begin() {
+            return slots_;
+        }
+
+        Slot *end() {
+            return slots_ + N;
+        }
+
+        Slot &slot(std::size_t i) {
+            return slots_[i];
+        }
+
+        std::size_t &free_index(std::size_t i) {
+            return free_[i];
+        }
+
+    private:
+        Slot slots_[N] = {};
+        std::size_t free_[N] = {};
+    };
+
+    /**
+     * @brief 对象池的动态存储策略
+     *
+     * 容量在构造时决定、槽位在堆上，用于容量需要按运行时配置（并发数等）
+     * 决定的桌面/服务器路径。池运行期间 alloc/free 不再分配内存。
+     *
+     * @tparam T 对象类型
+     */
+    template<typename T>
+    class DynamicPoolStorage {
+    public:
+        using Slot = std::pair<T *, bool>;
+
+        /**
+         * @brief 构造动态存储
+         * @param capacity 槽位数量
+         */
+        explicit DynamicPoolStorage(std::size_t capacity) :
+            slots_(capacity), free_(capacity) {
+        }
+
+        /// @return 槽位数量
+        std::size_t size() const {
+            return slots_.size();
+        }
+
+        Slot *begin() {
+            return slots_.data();
+        }
+
+        Slot *end() {
+            return slots_.data() + slots_.size();
+        }
+
+        Slot &slot(std::size_t i) {
+            return slots_[i];
+        }
+
+        std::size_t &free_index(std::size_t i) {
+            return free_[i];
+        }
+
+    private:
+        std::vector<Slot> slots_;
+        std::vector<std::size_t> free_;
+    };
+
+    /**
+     * @brief 对象池存储策略概念：ObjectPool 只通过这套接口访问槽位
+     *
+     * 每个槽位是一个 pair<T*, bool>（对象指针 + 是否已分配），另有一份与
+     * 槽位一一对应的空闲索引栈存储。静态和动态策略只在这两个数组的来源上
+     * 不同，接口完全一致。
+     *
+     * @tparam S 存储策略类型
+     * @tparam T 对象类型
+     */
+    template<typename S, typename T>
+    concept PoolStorage = requires(S s, const S cs, std::size_t i) {
+        typename S::Slot;
+        requires std::same_as<typename S::Slot, std::pair<T *, bool>>;
+        { cs.size() } -> std::convertible_to<std::size_t>;
+        { s.begin() } -> std::same_as<typename S::Slot *>;
+        { s.end() } -> std::same_as<typename S::Slot *>;
+        { s.slot(i) } -> std::same_as<typename S::Slot &>;
+        { s.free_index(i) } -> std::same_as<std::size_t &>;
+    };
 } // namespace detail
 
 /**
- * @brief 固定大小的对象池
+ * @brief 对象池
  *
  * 特点：
- * - 预分配所有对象，避免运行时内存分配
+ * - 预分配所有对象，运行期 alloc/free 不再分配内存
+ * - 容量与槽位存储方式由 Storage 策略决定：静态（编译期固定，嵌入式）
+ *   或动态（运行时指定容量，桌面/服务器）
  * - 可验证指针归属，防止重复 free
  * - alloc O(1)，free O(log n)
  * - 可选线程安全
@@ -41,29 +155,26 @@ namespace detail {
  * Reset 策略仅负责重置对象值字段，不应用于资源释放。
  *
  * @tparam T 对象类型
- * @tparam PoolSize 池大小
+ * @tparam Storage 存储策略（detail::StaticPoolStorage / detail::DynamicPoolStorage）
  * @tparam ThreadSafe 是否线程安全（默认 false）
  * @tparam LifeManager 生命周期管理器，提供 create() / destroy(T*)
  * @tparam Reset 重置策略，alloc 时调 reset(T&, args...)，默认空操作
  */
-template<typename T, size_t PoolSize, bool ThreadSafe = false, typename LifeManager = detail::DefaultLM<T>,
-         typename Reset = detail::DefaultReset<T>>
+template<typename T, detail::PoolStorage<T> Storage, bool ThreadSafe = false,
+         typename LifeManager = detail::DefaultLM<T>, typename Reset = detail::DefaultReset<T>>
 class ObjectPool {
-    static_assert(PoolSize > 0, "PoolSize must be greater than 0");
-
 public:
-    ObjectPool() {
-        // 创建对象
-        for (size_t i = 0; i < PoolSize; ++i) {
-            pool_[i] = {LifeManager::create(), false};
-        }
-        // 按指针排序，用于二分查找
-        std::sort(pool_, pool_ + PoolSize, [](const auto &a, const auto &b) { return a.first < b.first; });
-        // 初始化空闲索引栈
-        for (size_t i = 0; i < PoolSize; ++i) {
-            free_stack_[i] = i;
-        }
-        free_top_ = PoolSize;
+    /// 构造静态存储的池（容量由 Storage 决定）
+    ObjectPool() : storage_() {
+        initialize();
+    }
+
+    /**
+     * @brief 构造动态存储的池
+     * @param capacity 槽位数量（仅 DynamicPoolStorage 可用）
+     */
+    explicit ObjectPool(std::size_t capacity) : storage_(capacity) {
+        initialize();
     }
 
     ~ObjectPool() {
@@ -125,7 +236,7 @@ public:
     /**
      * @brief 获取池中可用数量
      */
-    size_t available() const {
+    std::size_t available() const {
         if constexpr (ThreadSafe) {
             std::lock_guard<std::mutex> lock(mutex_);
             return free_top_;
@@ -138,8 +249,8 @@ public:
     /**
      * @brief 获取池总容量
      */
-    constexpr size_t capacity() const {
-        return PoolSize;
+    std::size_t capacity() const {
+        return storage_.size();
     }
 
     /**
@@ -169,28 +280,44 @@ public:
     }
 
 private:
-    std::pair<T *, bool> pool_[PoolSize] = {};
-    size_t free_stack_[PoolSize] = {};
-    size_t free_top_ = 0;
+    Storage storage_;
+    std::size_t free_top_ = 0;
     mutable std::conditional_t<ThreadSafe, std::mutex, char> mutex_{};
+
+    void initialize() {
+        auto capacity = storage_.size();
+        // 创建对象
+        for (std::size_t i = 0; i < capacity; ++i) {
+            storage_.slot(i) = {LifeManager::create(), false};
+        }
+        // 按指针排序，用于二分查找
+        std::sort(storage_.begin(), storage_.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        // 初始化空闲索引栈
+        for (std::size_t i = 0; i < capacity; ++i) {
+            storage_.free_index(i) = i;
+        }
+        free_top_ = capacity;
+    }
 
     template<typename... Args>
     T *alloc_impl(Args &&...args) {
         if (free_top_ == 0) {
             return nullptr;
         }
-        size_t index = free_stack_[--free_top_];
-        pool_[index].second = true;
-        T *obj = pool_[index].first;
+        std::size_t index = storage_.free_index(--free_top_);
+        storage_.slot(index).second = true;
+        T *obj = storage_.slot(index).first;
         Reset::reset(*obj, std::forward<Args>(args)...);
         return obj;
     }
 
     bool free_impl(T *obj) {
         // 二分查找指针
-        auto it = std::lower_bound(pool_, pool_ + PoolSize, obj,
+        auto begin = storage_.begin();
+        auto it = std::lower_bound(begin, storage_.end(), obj,
                                    [](const auto &elem, T *val) { return elem.first < val; });
-        if (it == pool_ + PoolSize || it->first != obj) {
+        if (it == storage_.end() || it->first != obj) {
             return false; // 不是本池的对象
         }
         if (!it->second) {
@@ -198,16 +325,18 @@ private:
         }
         it->second = false;
         // 计算索引并压回栈
-        size_t index = it - pool_;
-        free_stack_[free_top_++] = index;
+        std::size_t index = static_cast<std::size_t>(it - begin);
+        storage_.free_index(free_top_++) = index;
         return true;
     }
 
     void clear_impl() {
-        for (size_t i = 0; i < PoolSize; ++i) {
-            if (pool_[i].first) {
-                LifeManager::destroy(pool_[i].first);
-                pool_[i] = {nullptr, false};
+        auto capacity = storage_.size();
+        for (std::size_t i = 0; i < capacity; ++i) {
+            auto &slot = storage_.slot(i);
+            if (slot.first) {
+                LifeManager::destroy(slot.first);
+                slot = {nullptr, false};
             }
         }
         free_top_ = 0;
@@ -215,15 +344,41 @@ private:
 
     void reset_impl() {
         // 归还所有对象到池，不删除
-        for (size_t i = 0; i < PoolSize; ++i) {
-            pool_[i].second = false;
+        auto capacity = storage_.size();
+        for (std::size_t i = 0; i < capacity; ++i) {
+            storage_.slot(i).second = false;
         }
         // 重建空闲索引栈
-        for (size_t i = 0; i < PoolSize; ++i) {
-            free_stack_[i] = i;
+        for (std::size_t i = 0; i < capacity; ++i) {
+            storage_.free_index(i) = i;
         }
-        free_top_ = PoolSize;
+        free_top_ = capacity;
     }
 };
+
+/**
+ * @brief 静态容量对象池：容量编译期固定，槽位无堆分配（嵌入式路径）
+ *
+ * @tparam T 对象类型
+ * @tparam PoolSize 池大小
+ * @tparam ThreadSafe 是否线程安全
+ * @tparam LifeManager 生命周期管理器
+ * @tparam Reset 重置策略
+ */
+template<typename T, std::size_t PoolSize, bool ThreadSafe = false, typename LifeManager = detail::DefaultLM<T>,
+         typename Reset = detail::DefaultReset<T>>
+using StaticObjectPool = ObjectPool<T, detail::StaticPoolStorage<T, PoolSize>, ThreadSafe, LifeManager, Reset>;
+
+/**
+ * @brief 动态容量对象池：容量运行时指定（桌面/服务器路径）
+ *
+ * @tparam T 对象类型
+ * @tparam ThreadSafe 是否线程安全
+ * @tparam LifeManager 生命周期管理器
+ * @tparam Reset 重置策略
+ */
+template<typename T, bool ThreadSafe = false, typename LifeManager = detail::DefaultLM<T>,
+         typename Reset = detail::DefaultReset<T>>
+using DynamicObjectPool = ObjectPool<T, detail::DynamicPoolStorage<T>, ThreadSafe, LifeManager, Reset>;
 
 } // namespace usbipdcpp

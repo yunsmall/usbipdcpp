@@ -8,7 +8,7 @@ struct libusb_transfer;
 namespace usbipdcpp {
 
 namespace detail {
-    // 导出：ObjectPool<...> 由使用方（包括测试）实例化，模板会直接调用
+    // 导出：StaticObjectPool<...> 由使用方（包括测试）实例化，模板会直接调用
     // 这两个管理器的静态函数；共享库构建隐藏符号时，不导出会链接失败
     struct USBIPDCPP_API LibusbTransferLM {
         static libusb_transfer *create();
@@ -60,7 +60,7 @@ public:
 
 private:
     // 非同步传输对象池（num_iso_packets == 0），同步传输直接走 libusb_alloc_transfer
-    ObjectPool<libusb_transfer, 64, true, detail::LibusbTransferLM, detail::LibusbTransferReset> transfer_pool_;
+    StaticObjectPool<libusb_transfer, 64, true, detail::LibusbTransferLM, detail::LibusbTransferReset> transfer_pool_;
 };
 
 } // namespace usbipdcpp

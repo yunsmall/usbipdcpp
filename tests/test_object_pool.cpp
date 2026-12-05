@@ -19,7 +19,7 @@ struct TestObject {
 };
 
 TEST(ObjectPool, BasicAllocFree) {
-    ObjectPool<TestObject, 4> pool;
+    StaticObjectPool<TestObject, 4> pool;
 
     // 初始状态
     EXPECT_EQ(pool.available(), 4u);
@@ -43,7 +43,7 @@ TEST(ObjectPool, BasicAllocFree) {
 }
 
 TEST(ObjectPool, PoolExhausted) {
-    ObjectPool<int, 2> pool;
+    StaticObjectPool<int, 2> pool;
 
     auto *obj1 = pool.alloc();
     auto *obj2 = pool.alloc();
@@ -56,7 +56,7 @@ TEST(ObjectPool, PoolExhausted) {
 }
 
 TEST(ObjectPool, InvalidFree) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
 
     int external_value = 0;
     EXPECT_FALSE(pool.free(&external_value)); // 不是池中的对象
@@ -65,7 +65,7 @@ TEST(ObjectPool, InvalidFree) {
 }
 
 TEST(ObjectPool, DoubleFree) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
 
     auto *obj = pool.alloc();
     ASSERT_NE(obj, nullptr);
@@ -75,7 +75,7 @@ TEST(ObjectPool, DoubleFree) {
 }
 
 TEST(ObjectPool, ObjectReuse) {
-    ObjectPool<TestObject, 2> pool;
+    StaticObjectPool<TestObject, 2> pool;
 
     // 分配并设置值
     auto *obj1 = pool.alloc();
@@ -91,7 +91,7 @@ TEST(ObjectPool, ObjectReuse) {
 }
 
 TEST(ObjectPool, Clear) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
 
     pool.alloc();
     pool.alloc();
@@ -105,7 +105,7 @@ TEST(ObjectPool, Clear) {
 }
 
 TEST(ObjectPool, Reset) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
 
     // 分配部分对象
     auto *obj1 = pool.alloc();
@@ -139,7 +139,7 @@ TEST(ObjectPool, Reset) {
 }
 
 TEST(ObjectPool, ResetPreservesObjects) {
-    ObjectPool<TestObject, 4> pool;
+    StaticObjectPool<TestObject, 4> pool;
 
     // 分配并设置值
     auto *obj1 = pool.alloc();
@@ -158,7 +158,7 @@ TEST(ObjectPool, ResetPreservesObjects) {
 }
 
 TEST(ObjectPool, ResetVsClear) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
 
     // 分配部分
     pool.alloc();
@@ -176,7 +176,7 @@ TEST(ObjectPool, ResetVsClear) {
 }
 
 TEST(ObjectPoolThreadSafe, ResetThreadSafe) {
-    ObjectPool<int, 100, true> pool;
+    StaticObjectPool<int, 100, true> pool;
 
     // 并发分配
     std::vector<std::thread> threads;
@@ -214,7 +214,7 @@ TEST(ObjectPoolThreadSafe, ResetThreadSafe) {
 // ============== ObjectPool Tests (线程安全) ==============
 
 TEST(ObjectPoolThreadSafe, ConcurrentAllocFree) {
-    ObjectPool<int, 1000, true> pool;
+    StaticObjectPool<int, 1000, true> pool;
     std::atomic<int> alloc_count{0};
     std::atomic<int> free_count{0};
     constexpr int num_threads = 8;
@@ -262,7 +262,7 @@ TEST(ObjectPoolThreadSafe, ConcurrentAllocFree) {
 }
 
 TEST(ObjectPoolThreadSafe, StressTest) {
-    ObjectPool<int, 100, true> pool;
+    StaticObjectPool<int, 100, true> pool;
     std::atomic<bool> running{true};
     std::atomic<int> total_ops{0};
     constexpr int num_threads = 4;
@@ -307,7 +307,7 @@ TEST(ObjectPoolThreadSafe, StressTest) {
 // ============== 极端情况测试 ==============
 
 TEST(ObjectPool, AllocateAllFreeAll) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
     std::vector<int *> ptrs;
 
     // 分配所有
@@ -332,7 +332,7 @@ TEST(ObjectPool, AllocateAllFreeAll) {
 }
 
 TEST(ObjectPool, FreeWrongPointer) {
-    ObjectPool<int, 2> pool;
+    StaticObjectPool<int, 2> pool;
 
     auto *p1 = pool.alloc();
     auto *p2 = pool.alloc();
@@ -345,7 +345,7 @@ TEST(ObjectPool, FreeWrongPointer) {
 }
 
 TEST(ObjectPoolThreadSafe, AvailableThreadSafe) {
-    ObjectPool<int, 100, true> pool;
+    StaticObjectPool<int, 100, true> pool;
     std::atomic<bool> running{true};
     std::atomic<int> min_available{100};
 
@@ -417,7 +417,7 @@ struct CountingLM {
 TEST(ObjectPool, CustomLifeManagerCreateDestroy) {
     CountingLM::reset_counts();
     {
-        ObjectPool<int, 4, false, CountingLM> pool;
+        StaticObjectPool<int, 4, false, CountingLM> pool;
         EXPECT_EQ(CountingLM::create_count.load(), 4);
         EXPECT_EQ(CountingLM::destroy_count.load(), 0);
 
@@ -433,7 +433,7 @@ TEST(ObjectPool, CustomLifeManagerCreateDestroy) {
 TEST(ObjectPool, CustomLifeManagerClear) {
     CountingLM::reset_counts();
     {
-        ObjectPool<int, 4, false, CountingLM> pool;
+        StaticObjectPool<int, 4, false, CountingLM> pool;
         CountingLM::reset_counts(); // 排除构造函数里的 create
         pool.clear();
         EXPECT_EQ(CountingLM::destroy_count.load(), 4);
@@ -449,7 +449,7 @@ struct SetValueReset {
 };
 
 TEST(ObjectPool, CustomResetForwardArgs) {
-    ObjectPool<int, 4, false, detail::DefaultLM<int>, SetValueReset> pool;
+    StaticObjectPool<int, 4, false, detail::DefaultLM<int>, SetValueReset> pool;
 
     auto *p = pool.alloc(42);
     ASSERT_NE(p, nullptr);
@@ -498,7 +498,7 @@ struct MockTransferReset {
 TEST(ObjectPool, CustomLifeManagerAndReset) {
     MockTransferLM::reset_counts();
 
-    ObjectPool<MockTransfer, 4, false, MockTransferLM, MockTransferReset> pool;
+    StaticObjectPool<MockTransfer, 4, false, MockTransferLM, MockTransferReset> pool;
     EXPECT_EQ(MockTransferLM::alloc_count.load(), 4);
 
     auto *t = pool.alloc();
@@ -523,7 +523,7 @@ TEST(ObjectPool, CustomLifeManagerAndReset) {
 TEST(ObjectPool, LifeManagerFallbackPattern) {
     CountingLM::reset_counts();
 
-    ObjectPool<int, 2, false, CountingLM> pool;
+    StaticObjectPool<int, 2, false, CountingLM> pool;
     CountingLM::reset_counts(); // 排除构造
 
     auto *p1 = pool.alloc();
@@ -550,7 +550,7 @@ TEST(ObjectPool, LifeManagerFallbackPattern) {
 
 // 默认 LifeManager 行为验证
 TEST(ObjectPool, DefaultLifeManagerUsesNewDelete) {
-    ObjectPool<int, 4> pool;
+    StaticObjectPool<int, 4> pool;
     auto *p = pool.alloc();
     ASSERT_NE(p, nullptr);
     *p = 123;
@@ -563,7 +563,7 @@ TEST(ObjectPool, DefaultLifeManagerUsesNewDelete) {
 }
 
 TEST(ObjectPool, SingleElement) {
-    ObjectPool<int, 1> pool;
+    StaticObjectPool<int, 1> pool;
 
     EXPECT_EQ(pool.capacity(), 1u);
     EXPECT_EQ(pool.available(), 1u);
@@ -576,4 +576,98 @@ TEST(ObjectPool, SingleElement) {
 
     EXPECT_TRUE(pool.free(p));
     EXPECT_EQ(pool.available(), 1u);
+}
+
+// ============== 动态容量存储策略 ==============
+
+TEST(DynamicObjectPool, RuntimeCapacityAllocFree) {
+    DynamicObjectPool<int> pool(6);
+
+    EXPECT_EQ(pool.capacity(), 6u);
+    EXPECT_EQ(pool.available(), 6u);
+
+    std::vector<int *> ptrs;
+    for (int i = 0; i < 6; ++i) {
+        auto *p = pool.alloc();
+        ASSERT_NE(p, nullptr);
+        ptrs.push_back(p);
+    }
+    // 容量边界：恰好用完后再分配返回 nullptr
+    EXPECT_EQ(pool.alloc(), nullptr);
+    EXPECT_EQ(pool.available(), 0u);
+
+    // 归还后复用
+    EXPECT_TRUE(pool.free(ptrs[0]));
+    EXPECT_FALSE(pool.free(ptrs[0])); // 重复 free
+    EXPECT_EQ(pool.available(), 1u);
+    EXPECT_EQ(pool.alloc(), ptrs[0]);
+
+    for (std::size_t i = 1; i < ptrs.size(); ++i) {
+        EXPECT_TRUE(pool.free(ptrs[i]));
+    }
+}
+
+TEST(DynamicObjectPool, ZeroCapacity) {
+    DynamicObjectPool<int> pool(0);
+
+    EXPECT_EQ(pool.capacity(), 0u);
+    EXPECT_EQ(pool.available(), 0u);
+    EXPECT_EQ(pool.alloc(), nullptr);
+
+    int external = 0;
+    EXPECT_FALSE(pool.free(&external));
+    EXPECT_FALSE(pool.free(nullptr));
+}
+
+TEST(DynamicObjectPool, ClearDestroyAndReset) {
+    DynamicObjectPool<TestObject> pool(4);
+    auto *obj = pool.alloc();
+    obj->value = 7;
+    pool.free(obj);
+
+    // reset 保留对象（值不变），clear 销毁后不可再分配
+    pool.reset();
+    EXPECT_EQ(pool.available(), 4u);
+    auto *again = pool.alloc();
+    EXPECT_EQ(again, obj);
+    EXPECT_EQ(again->value, 7);
+
+    pool.clear();
+    EXPECT_EQ(pool.available(), 0u);
+    EXPECT_EQ(pool.alloc(), nullptr);
+}
+
+TEST(DynamicObjectPool, CustomLifeManagerUsesRuntimeCapacity) {
+    CountingLM::reset_counts();
+    {
+        DynamicObjectPool<int, false, CountingLM> pool(3);
+        EXPECT_EQ(CountingLM::create_count.load(), 3);
+        pool.clear();
+        EXPECT_EQ(CountingLM::destroy_count.load(), 3);
+    }
+    // clear 后析构不再重复销毁
+    EXPECT_EQ(CountingLM::destroy_count.load(), 3);
+}
+
+TEST(DynamicObjectPoolThreadSafe, ConcurrentAllocFree) {
+    DynamicObjectPool<int, true> pool(64);
+    std::atomic<int> allocated{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&]() {
+            for (int i = 0; i < 200; ++i) {
+                if (auto *p = pool.alloc()) {
+                    allocated++;
+                    if (!pool.free(p)) {
+                        ADD_FAILURE() << "free 自己分配的对象失败";
+                    }
+                }
+            }
+        });
+    }
+    for (auto &th: threads) {
+        th.join();
+    }
+    EXPECT_GT(allocated.load(), 0);
+    EXPECT_EQ(pool.available(), pool.capacity());
 }

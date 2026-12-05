@@ -652,7 +652,7 @@ USB 通信和网络通信都是 I/O 密集型任务，本项目的架构组合�
 
 | 类 | 说明 |
 |----|------|
-| `ObjectPool<T, PoolSize, ThreadSafe, LifeManager, Reset>` | 固定大小对象池，支持自定义创建/销毁/重置策略。alloc O(1)，free O(log n)。 |
+| `ObjectPool<T, Storage, ThreadSafe, LifeManager, Reset>` | 对象池，存储策略可插拔：`StaticObjectPool<T, N, ...>`（容量编译期固定、无堆分配）与 `DynamicObjectPool<T, ...>`（构造时指定运行时容量）。支持自定义创建/销毁/重置策略。alloc O(1)，free O(log n)。 |
 
 ### 虚拟设备类
 

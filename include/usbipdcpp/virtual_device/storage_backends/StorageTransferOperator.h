@@ -36,7 +36,7 @@ public:
 private:
     MscBulkOnlyHandler *handler_;
     /// BOT 最多 2-3 个传输在途，8 个槽足够
-    ObjectPool<StorageIoTransfer, 8> pool_;
+    StaticObjectPool<StorageIoTransfer, 8> pool_;
 };
 
 } // namespace usbipdcpp
