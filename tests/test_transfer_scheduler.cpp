@@ -21,10 +21,7 @@ namespace {
 class StubResponder : public TransferResponder {
 public:
     void submit(TransferCompletion &&) override {}
-    void enqueue(TransferCompletion &&) override {}
-    void flush() override {}
     void submit_unlink(std::uint32_t, std::uint32_t) override {}
-    void enqueue_unlink(std::uint32_t, std::uint32_t) override {}
     void stop_transfer() override {}
 };
 

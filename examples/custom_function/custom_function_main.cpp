@@ -77,7 +77,7 @@ void VendorControlHandler::handle_non_standard_request_type_control_urb(
                      static_cast<std::uint8_t>(FIRMWARE_VERSION >> 8)};
         trx->actual_length = trx->data.size();
         trx->data_offset = 0;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, 0, static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
         return;
     }
@@ -111,7 +111,7 @@ void VendorEchoHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndp
     trx->data.assign(send.begin(), send.begin() + send_len);
     trx->actual_length = send_len;
     trx->data_offset = 0;
-    responder->submit(TransferCompletion::ok_with_no_iso(
+    responder->submit(TransferCompletion::ok_with_transfer(
             seqnum, static_cast<std::uint32_t>(send_len), std::move(transfer)));
 }
 

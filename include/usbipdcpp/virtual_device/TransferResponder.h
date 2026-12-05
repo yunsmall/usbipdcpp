@@ -26,20 +26,11 @@ class USBIPDCPP_API TransferResponder {
 public:
     virtual ~TransferResponder() = default;
 
-    /// 提交一条完成（异步，实现方入队/发出）
+    /// 提交一条完成（异步：入队并唤醒发送端）
     virtual void submit(TransferCompletion &&completion) = 0;
-
-    /// 只入队不唤醒（连续入队多条再统一 flush 的场景）
-    virtual void enqueue(TransferCompletion &&completion) = 0;
-
-    /// 唤醒发送端（与 enqueue 配合，最后一次入队后调用）
-    virtual void flush() = 0;
 
     /// 提交一条取消应答（对应 USB/IP 的 RET_UNLINK）
     virtual void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) = 0;
-
-    /// 只入队取消应答，不唤醒
-    virtual void enqueue_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) = 0;
 
     /// 中断当前传输（设备拔出/服务器停止时由 trigger_session_stop 调用）
     virtual void stop_transfer() = 0;

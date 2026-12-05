@@ -46,7 +46,7 @@ void CdcAcmCommunicationInterfaceHandler::handle_non_standard_request_type_contr
                     trx->actual_length = 0;
                 }
             }
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, status, static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
         }
         else {

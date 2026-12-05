@@ -234,17 +234,8 @@ public:
         submits.push_back(std::move(completion));
         submitted_count.store(submits.size(), std::memory_order_release);
     }
-    void enqueue(TransferCompletion &&completion) override {
-        enqueued_submits.push_back(std::move(completion));
-    }
     void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
         unlinks.push_back({unlink_cmd_id, status});
-    }
-    void enqueue_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
-        enqueued_unlinks.push_back({unlink_cmd_id, status});
-    }
-    void flush() override {
-        ++wakeup_count;
     }
     void stop_transfer() override {
         stopped = true;
@@ -254,9 +245,6 @@ public:
     std::atomic<std::size_t> submitted_count{0};
     mutable std::mutex submits_mutex; // 后台发送线程可能并发 push，取数据要锁
     std::vector<UnlinkCompletion> unlinks;
-    std::vector<TransferCompletion> enqueued_submits;
-    std::vector<UnlinkCompletion> enqueued_unlinks;
-    int wakeup_count = 0;
     bool stopped = false;
 };
 

@@ -43,10 +43,6 @@ void usbipdcpp::Session::submit_completion(TransferCompletion &&completion) {
     submit_ret_submit(to_ret_submit(std::move(completion)));
 }
 
-void usbipdcpp::Session::enqueue_completion(TransferCompletion &&completion) {
-    enqueue_ret_submit(to_ret_submit(std::move(completion)));
-}
-
 usbipdcpp::Session::Session(Server &server, std::uint64_t id) :
     server(server), id(id) {
 }

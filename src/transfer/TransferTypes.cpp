@@ -25,36 +25,13 @@ TransferCompletion TransferCompletion::stalled(std::uint32_t id, std::uint32_t a
 
 TransferCompletion TransferCompletion::ok_with_transfer(std::uint32_t id, std::uint32_t actual_length,
                                                         TransferHandle transfer) {
-    TransferCompletion completion;
-    completion.id = id;
-    completion.status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
-    completion.actual_length = actual_length;
-    completion.transfer = std::move(transfer);
-    return completion;
-}
-
-TransferCompletion TransferCompletion::stalled_with_transfer(std::uint32_t id, std::uint32_t actual_length,
-                                                             TransferHandle transfer) {
-    return with_transfer(id, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), actual_length, 0,
-                         std::move(transfer));
-}
-
-TransferCompletion TransferCompletion::with_status_and_no_iso(std::uint32_t id, std::uint32_t status,
-                                                              std::uint32_t actual_length,
-                                                              TransferHandle transfer) {
-    return with_transfer(id, status, actual_length, 0, std::move(transfer));
-}
-
-TransferCompletion TransferCompletion::ok_with_no_iso(std::uint32_t id, std::uint32_t actual_length,
-                                                      TransferHandle transfer) {
     return with_transfer(id, static_cast<std::uint32_t>(UrbStatusType::StatusOK), actual_length, 0,
                          std::move(transfer));
 }
 
-TransferCompletion TransferCompletion::epipe_no_iso(std::uint32_t id, std::uint32_t actual_length,
-                                                    TransferHandle transfer) {
-    return with_transfer(id, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), actual_length, 0,
-                         std::move(transfer));
+TransferCompletion TransferCompletion::with_transfer(std::uint32_t id, std::uint32_t status,
+                                                     std::uint32_t actual_length, TransferHandle transfer) {
+    return with_transfer(id, status, actual_length, 0, std::move(transfer));
 }
 
 TransferCompletion TransferCompletion::with_transfer(std::uint32_t id, std::uint32_t status,

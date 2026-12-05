@@ -136,41 +136,14 @@ struct USBIPDCPP_API TransferCompletion {
                                                TransferHandle transfer);
 
     /**
-     * @brief 端点 STALL 完成并携带数据载体
-     * @param id 传输标识
-     * @param actual_length 实际传输字节数
-     * @param transfer 数据载体（转移所有权）
-     */
-    static TransferCompletion stalled_with_transfer(std::uint32_t id, std::uint32_t actual_length,
-                                                    TransferHandle transfer);
-
-    /**
      * @brief 带状态完成并携带数据载体（非等时）
      * @param id 传输标识
      * @param status UrbStatusType
      * @param actual_length 实际传输字节数
      * @param transfer 数据载体（转移所有权）
      */
-    static TransferCompletion with_status_and_no_iso(std::uint32_t id, std::uint32_t status,
-                                                     std::uint32_t actual_length, TransferHandle transfer);
-
-    /**
-     * @brief 成功完成并携带数据载体（非等时）
-     * @param id 传输标识
-     * @param actual_length 实际传输字节数
-     * @param transfer 数据载体（转移所有权）
-     */
-    static TransferCompletion ok_with_no_iso(std::uint32_t id, std::uint32_t actual_length,
-                                             TransferHandle transfer);
-
-    /**
-     * @brief 端点 STALL 完成并携带数据载体（非等时）
-     * @param id 传输标识
-     * @param actual_length 实际传输字节数
-     * @param transfer 数据载体（转移所有权）
-     */
-    static TransferCompletion epipe_no_iso(std::uint32_t id, std::uint32_t actual_length,
-                                           TransferHandle transfer);
+    static TransferCompletion with_transfer(std::uint32_t id, std::uint32_t status,
+                                            std::uint32_t actual_length, TransferHandle transfer);
 
     /**
      * @brief 完整字段的完成（等时传输用）

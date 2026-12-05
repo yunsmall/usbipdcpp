@@ -583,7 +583,7 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                     trx->data_offset = 0; // 虚拟设备没有 setup 包偏移
 
                     responder->submit(
-                            TransferCompletion::with_status_and_no_iso(
+                            TransferCompletion::with_transfer(
                                     seqnum, status, static_cast<std::uint32_t>(trx->actual_length),
                                     std::move(transfer)));
                 }
@@ -701,7 +701,7 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                         trx->data_offset = 0;
 
                         responder->submit(
-                                TransferCompletion::with_status_and_no_iso(
+                                TransferCompletion::with_transfer(
                                         seqnum, status, static_cast<std::uint32_t>(trx->actual_length),
                                         std::move(transfer)));
                     }
@@ -799,7 +799,7 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                                 trx->data_offset = 0;
 
                                 responder->submit(
-                                        TransferCompletion::with_status_and_no_iso(
+                                        TransferCompletion::with_transfer(
                                                 seqnum, status, static_cast<std::uint32_t>(trx->actual_length),
                                                 std::move(transfer)));
                             }

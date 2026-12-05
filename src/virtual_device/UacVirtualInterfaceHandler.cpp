@@ -143,7 +143,7 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -160,7 +160,7 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
     // Input/Output Terminal 无控制属性，ACK 空数据防止主机 STALL（同 UVC 对 IT/OT 的做法）
     if (entity == UAC_ENTITY_INPUT_TERMINAL || entity == UAC_ENTITY_OUTPUT_TERMINAL) {
         trx->actual_length = 0;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0, std::move(transfer)));
         return;
     }
@@ -276,7 +276,7 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
     SPDLOG_TRACE("[UAC-AC] 提交响应 seq={} actual={} d0=0x{:02x} d1=0x{:02x}", seqnum, trx->actual_length,
                 trx->data.empty() ? 0 : trx->data[0], trx->data.size() < 2 ? 0 : trx->data[1]);
 
-    responder->submit(TransferCompletion::with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
 }
@@ -459,7 +459,7 @@ void UacAudioStreamingSourceHandler::handle_non_standard_request_type_control_ur
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -568,7 +568,7 @@ bool UacAudioStreamingSourceHandler::handle_sampling_freq_control(std::uint32_t 
             return false;
     }
 
-    responder->submit(TransferCompletion::with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
     return true;
@@ -856,7 +856,7 @@ void UacAudioStreamingSinkHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -971,7 +971,7 @@ bool UacAudioStreamingSinkHandler::handle_sampling_freq_control(std::uint32_t se
             return false;
     }
 
-    responder->submit(TransferCompletion::with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
     return true;

@@ -64,7 +64,7 @@ void usbipdcpp::MSOSSimpleVirtualDeviceHandler::handle_non_standard_request_type
         }
         auto *trx = GenericTransfer::from_handle(transfer.get());
         trx->data = std::move(data);
-        responder->submit(TransferCompletion::ok_with_no_iso(
+        responder->submit(TransferCompletion::ok_with_transfer(
                 seqnum, static_cast<std::uint32_t>(trx->data.size()), std::move(transfer)));
         return;
     }

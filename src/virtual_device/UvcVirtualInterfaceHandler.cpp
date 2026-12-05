@@ -231,7 +231,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -265,7 +265,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
                             TransferCompletion::stalled(seqnum, 0));
                     return;
             }
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -285,7 +285,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
                             TransferCompletion::stalled(seqnum, 0));
                     return;
             }
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -298,7 +298,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
     // IT=0x01, OT=0x03 无实际控制逻辑，但需要 ACK 防止 Windows STALL
     if (entity == ENTITY_INPUT_TERMINAL || entity == ENTITY_OUTPUT_TERMINAL) {
         trx->actual_length = 0;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0, std::move(transfer)));
         return;
     }
@@ -364,7 +364,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
             return;
     }
 
-    responder->submit(TransferCompletion::with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
 }
@@ -668,7 +668,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -699,7 +699,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
                         TransferCompletion::stalled(seqnum, 0));
                 return;
         }
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
         return;
@@ -756,7 +756,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
         auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
         trx->data.assign(resp.begin(), resp.begin() + act_len);
         trx->actual_length = act_len;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }
@@ -764,14 +764,14 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
         std::uint16_t len = UvcStreamingControl::SIZE;
         trx->data = {static_cast<std::uint8_t>(len & 0xFF), static_cast<std::uint8_t>((len >> 8) & 0xFF)};
         trx->actual_length = 2;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }
     else if (request == GET_INFO) {
         trx->data = {0x03}; // GET | SET
         trx->actual_length = 1;
-        responder->submit(TransferCompletion::with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }

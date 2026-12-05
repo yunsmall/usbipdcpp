@@ -738,7 +738,7 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
                     }
                     trx->actual_length = len;
                     staging_offset_ += len;
-                    responder->submit(TransferCompletion::with_status_and_no_iso(
+                    responder->submit(TransferCompletion::with_transfer(
                             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                             static_cast<std::uint32_t>(len), std::move(transfer)));
                 }
@@ -781,7 +781,7 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
                 std::memcpy(trx->fallback_data.data(), &csw, sizeof(CSW));
                 trx->external_buf = trx->fallback_data.data();
                 trx->actual_length = sizeof(CSW);
-                responder->submit(TransferCompletion::with_status_and_no_iso(
+                responder->submit(TransferCompletion::with_transfer(
                         seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), sizeof(CSW), std::move(transfer)));
                 // CSW 入队后切回 Idle，旧 staging 延迟到下一个 CBW 的 Idle 分支清空，
                 // 保证 sender 线程有足够时间消费完外部指针（avoid use-after-free）

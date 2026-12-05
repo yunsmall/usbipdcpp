@@ -802,7 +802,7 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
 
         if (unlinking) [[unlikely]] {
             // URB 被 unlink 取消，入队取消应答（带实际传输状态码）
-            callback_arg.handler->responder->enqueue_unlink(unlink_cmd_seqnum, trxstat2error(trx->status));
+            callback_arg.handler->responder->submit_unlink(unlink_cmd_seqnum, trxstat2error(trx->status));
             // unlink 情况：释放 transfer
             callback_arg.transfer.reset();
         }
@@ -823,17 +823,14 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
             else {
                 callback_arg.transfer.reset();
             }
-            callback_arg.handler->responder->enqueue(std::move(completion));
+            callback_arg.handler->responder->submit(std::move(completion));
         }
     }
 
     SPDLOG_DEBUG("libusb传输actual_length为{}个字节", actual_length);
 
     LATENCY_TRACK(*callback_arg.handler->responder->latency_tracker(), callback_arg.seqnum,
-                  "LibusbDeviceHandler::transfer_callback submit_ret_submit");
-
-    // 入队完成，唤醒 sender 线程统一发送
-    callback_arg.handler->responder->flush();
+                  "LibusbDeviceHandler::transfer_callback submit");
 
     // 释放 libusb_transfer 后归还 callback_arg（值字段由 Reset 在 alloc 时清零）
     auto *handler = callback_arg.handler;

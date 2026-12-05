@@ -186,7 +186,7 @@ void RndisCommunicationInterfaceHandler::handle_non_standard_request_type_contro
             if (trx->data.size() > transfer_buffer_length) {
                 trx->data.resize(transfer_buffer_length);
             }
-            responder->submit(TransferCompletion::ok_with_no_iso(
+            responder->submit(TransferCompletion::ok_with_transfer(
                     seqnum, static_cast<std::uint32_t>(trx->data.size()), std::move(transfer)));
         }
     }

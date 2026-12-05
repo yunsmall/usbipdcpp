@@ -134,7 +134,7 @@ public:
             trx->data = std::move(result);
             trx->actual_length = trx->data.size();
             trx->data_offset = 0;
-            responder->submit(TransferCompletion::with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_transfer(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
