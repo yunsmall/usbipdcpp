@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(usbipdcpp VERSION 1.1.1)
+project(usbipdcpp VERSION 1.2.0)
 
 set(CMAKE_CXX_STANDARD 23)
 
