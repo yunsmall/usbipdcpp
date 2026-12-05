@@ -6,8 +6,10 @@
 #include "crash_handler.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <thread>
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
@@ -220,7 +222,11 @@ inline std::uint32_t import_device(asio::ip::tcp::socket &client, const std::str
 class CaptureResponder : public TransferResponder {
 public:
     void submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) override {
+        // 设备 handler 的后台线程和测试线程会同时碰 submits：push 和取数据
+        // 都持锁，计数器用释放语义发布，等待方用获取语义读取
+        std::lock_guard lock(submits_mutex);
         submits.push_back(std::move(submit));
+        submitted_count.store(submits.size(), std::memory_order_release);
     }
     void submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) override {
         unlinks.push_back(std::move(unlink));
@@ -239,6 +245,8 @@ public:
     }
 
     std::vector<UsbIpResponse::UsbIpRetSubmit> submits;
+    std::atomic<std::size_t> submitted_count{0};
+    mutable std::mutex submits_mutex; // 后台发送线程可能并发 push，取数据要锁
     std::vector<UsbIpResponse::UsbIpRetUnlink> unlinks;
     std::vector<UsbIpResponse::UsbIpRetSubmit> enqueued_submits;
     std::vector<UsbIpResponse::UsbIpRetUnlink> enqueued_unlinks;
@@ -251,12 +259,12 @@ inline bool wait_for_submits(const CaptureResponder &stub, std::size_t count = 1
                              std::chrono::milliseconds timeout = std::chrono::milliseconds(500)) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (stub.submits.size() >= count) {
+        if (stub.submitted_count.load(std::memory_order_acquire) >= count) {
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return stub.submits.size() >= count;
+    return stub.submitted_count.load(std::memory_order_acquire) >= count;
 }
 
 // 从 RET_SUBMIT 取数据阶段（未接管 transfer 时为空，如 OUT 应答）
@@ -265,6 +273,13 @@ inline data_type ret_submit_data(const UsbIpResponse::UsbIpRetSubmit &ret) {
         return trx->data;
     }
     return {};
+}
+
+/// 在锁内取应答数据副本：后台发送线程可能继续 push（vector 可能重分配），
+/// 等待型测试必须走这里而不是直接下标访问 submits
+inline data_type submit_data_locked(const CaptureResponder &stub, std::size_t index) {
+    std::lock_guard lock(stub.submits_mutex);
+    return ret_submit_data(stub.submits[index]);
 }
 
 // 从字节流偏移处读小端整数（测试断言线格式数据字段用）

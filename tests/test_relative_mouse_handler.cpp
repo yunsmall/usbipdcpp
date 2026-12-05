@@ -29,6 +29,9 @@ TEST(TestRelativeMouseHandler, InterfaceAndReportDescriptor) {
 TEST(TestRelativeMouseHandler, MoveButtonsAndWheelReport) {
     auto intf = RelativeMouseHandler::make_interface(IN_EP);
     RelativeMouseHandler handler{intf};
+    // op 必须比 stub 先声明：submits 里的 RetSubmit 析构要用 op 释放，
+    // 逆序析构时 stub 先死、op 后死才不会有 use-after-scope
+    GenericTransferOperator op;
     CaptureResponder stub;
     error_code ec;
     handler.on_new_connection(stub, ec);
@@ -38,12 +41,11 @@ TEST(TestRelativeMouseHandler, MoveButtonsAndWheelReport) {
     handler.set_left_button(true);
     handler.set_wheel(1);
 
-    GenericTransferOperator op;
     handler.handle_interrupt_transfer(1, intf.endpoints[0][0], 0, 6,
                                       make_transfer(op, UsbIpDirection::In, 6), ec);
     ASSERT_FALSE(ec);
     ASSERT_TRUE(wait_for_submits(stub));
-    auto report = ret_submit_data(stub.submits[0]);
+    auto report = submit_data_locked(stub, 0);
     ASSERT_EQ(report.size(), 6u);
     EXPECT_EQ(report[0] & 0x01, 0x01); // 左键
     EXPECT_EQ(static_cast<std::int16_t>(report[1] | (report[2] << 8)), 10);

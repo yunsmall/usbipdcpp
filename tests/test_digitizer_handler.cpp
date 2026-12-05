@@ -32,6 +32,9 @@ TEST(TestDigitizerHandler, InterfaceAndReportDescriptor) {
 TEST(TestDigitizerHandler, TouchAndReleaseReports) {
     auto intf = DigitizerHandler::make_interface(IN_EP);
     DigitizerHandler handler{intf, 1000, 2000};
+    // op 必须比 stub 先声明：submits 里的 RetSubmit 析构要用 op 释放，
+    // 逆序析构时 stub 先死、op 后死才不会有 use-after-scope
+    GenericTransferOperator op;
     CaptureResponder stub;
     error_code ec;
     handler.on_new_connection(stub, ec);
@@ -41,12 +44,11 @@ TEST(TestDigitizerHandler, TouchAndReleaseReports) {
     EXPECT_TRUE(handler.is_touching());
     EXPECT_EQ(handler.get_position(), (std::pair<std::uint16_t, std::uint16_t>{123, 456}));
 
-    GenericTransferOperator op;
     handler.handle_interrupt_transfer(1, intf.endpoints[0][0], 0, 6,
                                       make_transfer(op, UsbIpDirection::In, 6), ec);
     ASSERT_FALSE(ec);
     ASSERT_TRUE(wait_for_submits(stub, 1));
-    auto touch_report = ret_submit_data(stub.submits[0]);
+    auto touch_report = submit_data_locked(stub, 0);
     ASSERT_EQ(touch_report.size(), 6u);
     EXPECT_EQ(touch_report[0], 0x03); // Tip Switch + In Range
     EXPECT_EQ(touch_report[1] | (touch_report[2] << 8), 123);
@@ -59,7 +61,7 @@ TEST(TestDigitizerHandler, TouchAndReleaseReports) {
                                       make_transfer(op, UsbIpDirection::In, 6), ec);
     ASSERT_FALSE(ec);
     ASSERT_TRUE(wait_for_submits(stub, 2));
-    auto release_report = ret_submit_data(stub.submits[1]);
+    auto release_report = submit_data_locked(stub, 1);
     ASSERT_EQ(release_report.size(), 6u);
     for (auto byte: release_report) {
         EXPECT_EQ(byte, 0u);
