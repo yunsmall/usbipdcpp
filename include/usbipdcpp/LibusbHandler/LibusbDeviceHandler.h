@@ -111,6 +111,7 @@ public:
     static int trxstat2error(enum libusb_transfer_status trxstat);
     static enum libusb_transfer_status error2trxstat(int e);
 
+private:
     struct libusb_callback_args {
         LibusbDeviceHandler *handler = nullptr;
         std::uint32_t seqnum; // CMD_SUBMIT 的 seqnum

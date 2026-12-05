@@ -5,13 +5,11 @@
 #include "usbipdcpp/utils/StringPool.h"
 
 namespace usbipdcpp {
-struct UsbIpIsoPacketDescriptor;
 struct UsbEndpoint;
 struct SetupPacket;
 struct UsbInterface;
 
 class TransferResponder;
-class TransferHandle;
 
 
 /**

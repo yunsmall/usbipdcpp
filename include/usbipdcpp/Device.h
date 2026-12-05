@@ -19,16 +19,6 @@ class Session;
 
 class AbstDeviceHandler;
 
-struct UsbIpIsoPacketDescriptor;
-
-namespace UsbIpCommand {
-    struct OpReqDevlist;
-    struct OpReqImport;
-    struct UsbIpCmdSubmit;
-    struct UsbIpCmdUnlink;
-    using AllCmdVariant = std::variant<OpReqDevlist, OpReqImport, UsbIpCmdSubmit, UsbIpCmdUnlink>;
-}
-
 struct USBIPDCPP_API UsbDevice {
     std::filesystem::path path{};
     std::string busid{};
