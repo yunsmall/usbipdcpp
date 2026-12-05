@@ -148,6 +148,33 @@ void usbipdcpp::LibusbDeviceHandler::on_disconnection(error_code &ec) {
     AbstDeviceHandler::on_disconnection(ec);
 }
 
+void usbipdcpp::LibusbDeviceHandler::reject_unsubmitted_transfer(std::uint32_t seqnum,
+                                                                libusb_callback_args *callback_args) {
+    callback_args->transfer.reset();
+    if (!callback_args_pool_.free(callback_args)) {
+        delete callback_args;
+    }
+    responder->submit_ret_submit(
+            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+}
+
+bool usbipdcpp::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqnum,
+                                                              libusb_callback_args *callback_args) {
+    {
+        std::lock_guard lock(transfers_mutex_);
+        if (transfers_.contains(seqnum)) [[unlikely]] {
+            // 见声明处注释：重复 seqnum 不能进入 transfers_
+        }
+        else {
+            transfers_.emplace(seqnum, callback_args);
+            pending_count_.fetch_add(1, std::memory_order_release);
+            return true;
+        }
+    }
+    reject_unsubmitted_transfer(seqnum, callback_args);
+    return false;
+}
+
 void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source,
                                                  UsbEndpoint ep, std::optional<UsbInterface> interface,
                                                  usbipdcpp::error_code &ec) {
@@ -230,30 +257,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
             trx->flags = get_libusb_transfer_flags(transfer_flags);
             masking_bogus_flags(setup_packet.is_out(), trx);
 
-            bool duplicate_seqnum = false;
-            {
-                std::lock_guard lock(transfers_mutex_);
-                // 拒绝重复 seqnum：transfers_ 以 seqnum 为 key，两个在途
-                // 传输共用同一 key 时，回调/unlink/submit 失败路径的
-                // erase 会错删先提交传输的记录，响应与取消语义全乱
-                // （RET_SUBMIT 与 RET_UNLINK 可能乱序）。协议要求 seqnum
-                // 单调递增（内核 vhci 原子递增），重复属客户端违规。
-                // 本次传输不提交给设备，按 EPIPE 回复
-                if (transfers_.contains(seqnum)) [[unlikely]] {
-                    duplicate_seqnum = true;
-                }
-                else {
-                    transfers_.emplace(seqnum, callback_args);
-                    pending_count_.fetch_add(1, std::memory_order_release);
-                }
-            }
-            if (duplicate_seqnum) [[unlikely]] {
-                callback_args->transfer.reset();
-                if (!callback_args_pool_.free(callback_args)) {
-                    delete callback_args;
-                }
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            if (!track_transfer_or_reject(seqnum, callback_args)) {
                 return;
             }
 
@@ -368,38 +372,14 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
         }
         else [[unlikely]] {
             SPDLOG_DEBUG("端口{:02x}的未知传输类型：{}", ep.address, ep.attributes);
-            callback_args->transfer.reset();
-            if (!callback_args_pool_.free(callback_args)) {
-                delete callback_args;
-            }
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            reject_unsubmitted_transfer(seqnum, callback_args);
             return;
         }
 
         trx->flags = get_libusb_transfer_flags(transfer_flags);
         masking_bogus_flags(is_out, trx);
 
-        bool duplicate_seqnum = false;
-        {
-            std::lock_guard lock(transfers_mutex_);
-            // 拒绝重复 seqnum（同控制传输分支的注释：transfers_ 以
-            // seqnum 为 key，重复会让两个在途传输共用一个 entry，
-            // erase/取消语义错乱）。按 EPIPE 回复，不提交给设备
-            if (transfers_.contains(seqnum)) [[unlikely]] {
-                duplicate_seqnum = true;
-            }
-            else {
-                transfers_.emplace(seqnum, callback_args);
-                pending_count_.fetch_add(1, std::memory_order_release);
-            }
-        }
-        if (duplicate_seqnum) [[unlikely]] {
-            callback_args->transfer.reset();
-            if (!callback_args_pool_.free(callback_args)) {
-                delete callback_args;
-            }
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        if (!track_transfer_or_reject(seqnum, callback_args)) {
             return;
         }
 

@@ -136,6 +136,26 @@ public:
 
     static void LIBUSB_CALL transfer_callback(libusb_transfer *trx);
 
+    /**
+     * @brief 回收一笔尚未提交给设备的传输，并按 EPIPE 应答
+     * @param seqnum CMD_SUBMIT 的 seqnum
+     * @param callback_args 已持有 transfer 的回调参数（本函数负责释放）
+     */
+    void reject_unsubmitted_transfer(std::uint32_t seqnum, libusb_callback_args *callback_args);
+
+    /**
+     * @brief 把传输登记为在途；seqnum 重复时拒绝
+     *
+     * transfers_ 以 seqnum 为 key，两个在途传输共用 key 会让回调的 erase
+     * 错删先提交的记录，UNLINK 取消错对象、断连等待漏掉未登记的那笔，
+     * 同一 seqnum 还会收到两条应答。协议要求 seqnum 单调递增，重复属于
+     * 客户端违规：不提交给设备，按 EPIPE 应答。
+     * @param seqnum CMD_SUBMIT 的 seqnum
+     * @param callback_args 已持有 transfer 的回调参数（重复时由本函数释放）
+     * @return true 已登记；false 重复，已应答 EPIPE
+     */
+    bool track_transfer_or_reject(std::uint32_t seqnum, libusb_callback_args *callback_args);
+
     // 对象池：256个，alloc 时自动调用 reset() 清理脏数据
     using CallbackArgsPool =
             StaticObjectPool<libusb_callback_args, 256, true, detail::DefaultLM<libusb_callback_args>,
