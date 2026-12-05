@@ -88,6 +88,13 @@ bash tests/e2e/linux/run_all.sh
 6. **Never manually kill a mock server mid-test**: The scripts manage server
    lifecycle; manual kills break their cleanup logic (detach, waiting for port
    release)
+7. **Virtual-device e2e must go through the system host stack (`usbip attach`)**:
+   e2e verifies that vhci + kernel drivers can actually use the device on a real
+   system. Never bypass attach by speaking the USB/IP wire protocol directly
+   (CMD_SUBMIT/RET_SUBMIT) — that only exercises protocol parsing, not device
+   usability. Direct wire-format requests belong to unit tests of the handler
+   data path (`tests/test_*`, whose entry point takes `UsbIpCmdSubmit` anyway),
+   and cannot replace e2e
 
 ## Risks
 

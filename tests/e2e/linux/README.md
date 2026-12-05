@@ -69,6 +69,11 @@ bash tests/e2e/linux/run_all.sh
    被当成 mock_msc 盘）写入错误设备
 6. **禁止手动 kill 测试中的 mock 服务器**：脚本管理服务器生命周期，
    手动 kill 会导致脚本的清理逻辑（detach、等端口释放）错乱
+7. **虚拟设备 e2e 必须走系统主机栈（`usbip attach`）**：e2e 验证的是真实
+   系统里 vhci + 内核驱动能否正常使用设备。禁止按 USB/IP 线协议直接发
+   CMD_SUBMIT/RET_SUBMIT 绕过 attach——那样验证的只是协议解析，不是设备
+   可用性。线格式直发属于单元测试对 handler 数据面的验证（`tests/test_*`，
+   handler 入口本来接收 `UsbIpCmdSubmit`），不能替代 e2e
 
 ## 风险
 
