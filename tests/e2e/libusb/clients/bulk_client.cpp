@@ -96,17 +96,6 @@ bool set_reply_len(libusb_device_handle *handle, std::uint8_t endpoint, std::uin
                       endpoint) == 0;
 }
 
-/**
- * @brief 设置设备侧每次 OUT 读取前的延迟（毫秒），0 恢复
- *
- * 用于把设备消费速度压慢，保证 vhci 的 CMD_UNLINK 到达服务器时分块组
- * 仍在传输中。
- */
-bool set_out_delay(libusb_device_handle *handle, std::uint8_t endpoint, std::uint32_t delay_ms) {
-    return vendor_out(handle, proto::Request::set_out_delay,
-                      static_cast<std::uint16_t>(delay_ms), endpoint) == 0;
-}
-
 bool get_out_stats(libusb_device_handle *handle, std::uint8_t endpoint, proto::OutStats &stats) {
     std::vector<std::uint8_t> data(sizeof(proto::OutStats));
     const int result = vendor_in(handle, proto::Request::get_out_stats, 0, endpoint, data, 1000);
@@ -121,8 +110,7 @@ bool get_out_stats(libusb_device_handle *handle, std::uint8_t endpoint, proto::O
  * @brief 一笔 bulk OUT 应产生的短包数
  *
  * 长度不是 wMaxPacketSize 的整数倍时末尾有一个短包，零长度传输本身
- * 就是一个 ZLP。分块若按 maxpacket 对齐，分块边界不会增加短包；设备侧
- * 统计多于这个值就说明 URB 中间出现了短包。
+ * 就是一个 ZLP；设备侧统计多于这个值就说明 URB 中间出现了短包。
  */
 std::uint32_t expected_shorts_for_length(std::size_t length) {
     return (length == 0 || length % device_mps != 0) ? 1u : 0u;
@@ -155,44 +143,6 @@ bool wait_out_total(libusb_device_handle *handle, std::uint8_t endpoint,
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return false;
-}
-
-/**
- * @brief 等 OUT 统计稳定下来
- *
- * 取消/UNLINK 之后，已经提交的块可能已经把数据送进 UDC 队列，而设备
- * worker 还没读走；此时立即取到的 bytes 偏小，按它续写会让数据流错位。
- * 这里等 bytes/shorts/errors 连续 100ms 不变再返回。
- * @param handle 设备句柄
- * @param endpoint OUT 端点地址
- * @param stable 输出稳定后的统计
- * @return 稳定返回 true，读取失败或超时返回 false
- */
-bool wait_out_stats_stable(libusb_device_handle *handle, std::uint8_t endpoint,
-                           proto::OutStats &stable) {
-    proto::OutStats previous {};
-    if (!get_out_stats(handle, endpoint, previous)) {
-        return false;
-    }
-    auto last_change = std::chrono::steady_clock::now();
-    for (int attempt = 0; attempt < 200; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        proto::OutStats current {};
-        if (!get_out_stats(handle, endpoint, current)) {
-            return false;
-        }
-        if (current.bytes != previous.bytes || current.shorts != previous.shorts ||
-            current.errors != previous.errors) {
-            previous = current;
-            last_change = std::chrono::steady_clock::now();
-            continue;
-        }
-        if (std::chrono::steady_clock::now() - last_change >= std::chrono::milliseconds(100)) {
-            stable = current;
-            return true;
-        }
     }
     return false;
 }
@@ -527,8 +477,8 @@ void run_out_size_tests(libusb_device_handle *handle, TestRunner &tests) {
 /**
  * @brief ADD_ZERO_PACKET：整笔传输只在末尾产生一个零长包
  *
- * 分块模式下服务器只能给最后一块保留该标志；若错误地给每块都加，设备侧
- * 会多出短包，短包计数与期望不符。
+ * 标志只能作用在整笔传输的末尾；若设备侧多出短包，说明标志被错误地
+ * 应用到了多个传输上。
  */
 void run_out_zlp_test(libusb_context *context, libusb_device_handle *handle, TestRunner &tests) {
     constexpr std::size_t length = 1024;
@@ -563,115 +513,6 @@ void run_out_zlp_test(libusb_context *context, libusb_device_handle *handle, Tes
                         std::to_string(after.bytes) + "/" + std::to_string(expected_total) +
                         " shorts=" + std::to_string(after.shorts) + "/" +
                         std::to_string(expected_shorts));
-}
-
-/**
- * @brief 分块传到一半设备 STALL：整条 URB 回错误、不再发后续块、清除后恢复
- *
- * gadget 收到 1024 字节后 halt OUT 端点，服务器后续分块会得到 STALL。
- * 客户端只提交了一条 URB，应看到 LIBUSB_ERROR_PIPE（部分块可能已成功），
- * 且设备统计的字节数是实际接收的前缀。clear_halt 后数据流要能接着走。
- */
-void run_chunked_stall_test(libusb_device_handle *handle, TestRunner &tests) {
-    proto::OutStats before {};
-    const bool before_ok = get_out_stats(handle, main_pair.out, before);
-    const bool armed = before_ok &&
-                       vendor_out(handle, proto::Request::stall_out_after, 1024, main_pair.out) == 0;
-
-    std::vector<std::uint8_t> data(8192);
-    fill_increment(data, static_cast<std::uint8_t>(main_out_total & 0xff));
-    int transferred = 0;
-    const int result = bulk_out(handle, main_pair.out, data, transferred, 5000);
-
-    proto::OutStats after {};
-    const bool after_ok = get_out_stats(handle, main_pair.out, after);
-    if (after_ok) {
-        // 部分块已被设备接收：下一笔从实际末尾继续，不能从原基准继续
-        main_out_total = after.bytes;
-    }
-    const int clear_result = libusb_clear_halt(handle, main_pair.out);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    std::string detail;
-    const bool recovered = write_and_verify(handle, main_pair, 64, main_out_total, detail);
-
-    const bool ok = before_ok && armed && result == LIBUSB_ERROR_PIPE && after_ok &&
-                    clear_result == 0 && recovered;
-    if (!ok) {
-        detail = "rc=" + libusb_error_string(result) + " transferred=" +
-                 std::to_string(transferred) + " accepted=" +
-                 std::to_string(after.bytes - before.bytes) + " clear=" +
-                 libusb_error_string(clear_result) + " recovered=" +
-                 std::to_string(recovered) + " " + detail;
-    }
-    tests.check(ok, "bulk out 分块传到一半 STALL 后恢复", detail);
-}
-
-/**
- * @brief vhci 取消一条分块 OUT：真实 CMD_UNLINK 路径 + 端点恢复
- *
- * 和 raw 用例不同，这里经过内核 vhci：libusb_cancel_transfer 会触发
- * vhci 发 CMD_UNLINK。分块是流水线提交的，取消时可能有多块在途，已经
- * 传了一部分数据的块被取消后会在设备侧留下数据缺口（errors 自增一次），
- * 这是取消语义允许的；关键断言是取消后从设备实际接收位置继续传输不会
- * 再产生新的连续性错误。
- */
-void run_chunked_unlink_test(libusb_context *context, libusb_device_handle *handle,
-                             TestRunner &tests) {
-    proto::OutStats before {};
-    const bool before_ok = get_out_stats(handle, main_pair.out, before);
-    const bool armed = before_ok && set_out_delay(handle, main_pair.out, 1);
-
-    // 1ms/设备读 = 2ms/1KiB 块，64KiB 约 128ms；20ms 后取消，必然在途
-    constexpr std::size_t length = 64 * 1024;
-    AsyncResult result;
-    result.data.resize(length);
-    fill_increment(result.data, static_cast<std::uint8_t>(main_out_total & 0xff));
-    libusb_transfer *transfer = submit_async(handle, main_pair.out, length, 5000, false, &result);
-    const bool submitted = transfer != nullptr;
-    bool freed = false;
-    if (submitted) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        libusb_cancel_transfer(transfer);
-        wait_async(context, result, 3000);
-        if (result.done) {
-            libusb_free_transfer(transfer);
-            freed = true;
-        }
-        // 未完成时不能 free 已提交的 transfer（UB）；进程即将退出，宁可泄漏
-    }
-
-    const bool disarmed = set_out_delay(handle, main_pair.out, 0);
-    proto::OutStats after {};
-    // 取消时可能还有已提交块的数据留在 UDC 队列，等设备读完再取基准
-    const bool after_ok = wait_out_stats_stable(handle, main_pair.out, after);
-    // 取消造成的缺口让「字节计数」和「流相位」不再对应；让设备把下一块
-    // 的首字节对齐到 after.bytes，后面的恢复数据按同一相位生成
-    const bool reset_ok =
-            after_ok && vendor_out(handle, proto::Request::reset_out_stream,
-                                   static_cast<std::uint16_t>(after.bytes & 0xff),
-                                   main_pair.out) == 0;
-    const bool status_ok =
-            result.done && (result.status == LIBUSB_TRANSFER_CANCELLED ||
-                            result.status == LIBUSB_TRANSFER_COMPLETED);
-    const bool bytes_ok = after_ok && after.bytes >= before.bytes &&
-                          after.bytes <= before.bytes + length;
-    std::string detail;
-    bool recovered = false;
-    if (after_ok) {
-        // 取消可能已经让部分数据到达设备，从实际末尾继续同一条数据流
-        main_out_total = after.bytes;
-        recovered = write_and_verify(handle, main_pair, 4096, main_out_total, detail);
-    }
-    const bool ok = before_ok && armed && submitted && status_ok && freed && disarmed &&
-                    reset_ok && bytes_ok && recovered;
-    if (!ok) {
-        detail = "armed=" + std::to_string(armed) + " submitted=" + std::to_string(submitted) +
-                 " done=" + std::to_string(result.done) + " freed=" + std::to_string(freed) +
-                 " status=" + std::to_string(result.status) + " disarmed=" +
-                 std::to_string(disarmed) + " reset=" + std::to_string(reset_ok) + " accepted=" +
-                 std::to_string(after_ok ? after.bytes - before.bytes : 0) + " " + detail;
-    }
-    tests.check(ok, "bulk out 分块在途取消（vhci UNLINK）后恢复", detail);
 }
 
 void run_alt_pair_tests(libusb_context *context, libusb_device_handle *handle, TestRunner &tests,
@@ -1036,10 +877,6 @@ int main(int argc, char **argv) {
     run_zlp_test(handle, tests);
     run_out_size_tests(handle, tests);
     run_out_zlp_test(context, handle, tests);
-    if (args.chunked) {
-        run_chunked_stall_test(handle, tests);
-        run_chunked_unlink_test(context, handle, tests);
-    }
     run_concurrency(context, handle, tests);
     run_cancel(context, handle, tests);
     run_timeout(handle, tests);

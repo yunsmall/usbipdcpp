@@ -17,7 +17,6 @@ else ()
     set(IS_TOP_LEVEL OFF)
 endif ()
 option(USBIPDCPP_BUILD_EXAMPLES "Build example applications" ${IS_TOP_LEVEL})
-option(USBIPDCPP_BUILD_BENCHMARKS "Build benchmark tools" OFF)
 option(USBIPDCPP_BUILD_EXAMPLE_LIBUSB_SERVER "Build example libusb server applications" ${IS_TOP_LEVEL})
 
 if ((UNIX AND NOT APPLE) OR ANDROID)
@@ -218,10 +217,6 @@ endif ()
 
 if (USBIPDCPP_BUILD_EXAMPLES)
     add_subdirectory(examples)
-endif ()
-
-if (USBIPDCPP_BUILD_BENCHMARKS AND TARGET ${PROJECT_NAME}_libusb)
-    add_subdirectory(benchmarks)
 endif ()
 
 if (USBIPDCPP_BUILD_TESTS)

@@ -188,10 +188,6 @@ if (TARGET usbipdcpp_libusb)
     add_test_file(test_libusb_server_api)
     target_link_libraries(test_libusb_server_api PRIVATE usbipdcpp_libusb)
 
-    # bulk OUT 分块大小对 wMaxPacketSize 的取整规则
-    add_test_file(test_libusb_bulk_chunk)
-    target_link_libraries(test_libusb_bulk_chunk PRIVATE usbipdcpp_libusb)
-
     # iso e2e 的包填充/校验格式（设备与客户端共用，填充/校验必须互逆）
     add_test_file(test_iso_pattern)
 

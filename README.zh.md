@@ -603,6 +603,17 @@ USB 通信和网络通信都是 I/O 密集型任务，本项目的架构组合�
 
 如果未来需要支持大量并发连接（数百/数千），可以考虑重构为单 `io_context` + 协程模型，届时协程优势才能真正体现。
 
+### 为什么不做 bulk OUT 分块
+
+libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），现已全部删除：bulk OUT 一律整笔读入、一次 `libusb_submit_transfer`。原因：
+
+1. **没有吞吐收益**。实测整笔提交与分块持平或更快；1KB 小块会把一笔 URB 拆成上千条 libusb 传输，明显更慢。叠加网络 RTT、限速、慢设备等条件后也没有可复现的收益。
+2. **破坏错误原子性**。拆成多个 libusb 传输后，某一块失败时其他块可能已经被 libusb/HCD 取走并在发送途中，`libusb_cancel_transfer` 只能尽力而为，无法阻止已经发出的包；设备会收到带缺口的字节流。单笔 URB 由内核整体管理，出错后不会继续发送后续包，分块给不了这个语义；聚合后的 `actual_length` 也无法表达错误前有效的前缀。
+3. **不降低内存占用**。流水线的在途块总量随 URB 增长，不比整笔少；用 bounded 限制在途块数才能限制总量，但 bounded 会让 receiver 等整笔 OUT 完成，设备要求先处理后续 IN 才让 OUT 完成时（如 J-Link）会死锁。
+4. **大 URB 场景本身不现实**。usbfs 受 `usbfs_memory_mb` 配额限制（默认 16MB，按用户累计），几 MB 的 bulk OUT URB 在真实驱动里也很少见。
+
+嵌入式后端如果需要小缓冲，应在自己的 `TransferOperator` 里按块拉取 `TransferSource`（虚拟设备路径已经这样工作），而不是在 USB/IP 层拆 URB。
+
 ### 依赖项
 
 | 依赖 | 是否必需 | 说明 |

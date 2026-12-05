@@ -62,69 +62,12 @@ e2e_ffs_<profile>（设备守护进程）
 |---|---|---|---|
 | control | 1d6b:0104 | 接口 0 有 alt 0/alt 1（无端点），厂商请求实现 IN/OUT/STALL/短包/零长/延迟 | 35 项：各长度控制 IN/OUT、STALL、短包、零长包、异步取消、标准描述符读取、GET/SET_CONFIGURATION、GET/SET_INTERFACE 切 alt |
 | bulk | 1d6b:0105 | 接口 0 alt 0（0x81/0x02）、alt 1（0x83/0x04）；接口 1 alt 0（无端点）/alt 1（0x85/0x06） | 46 项：IN 各长度（512 整数倍到 1MiB）、零长包、OUT 各长度、`ADD_ZERO_PACKET`、16 条并发异步 IN、取消、超时、IN/OUT halt 与 clear_halt 恢复、接口/alt 切换 10 轮（每轮都用当前 alt 的端点收发） |
-| chunk | 1d6b:0105 | 与 bulk 共用 FunctionFS 设备；`libusb_server --bulk-out-chunk 1024` | bulk 的 46 项 + 2 项分块专项：传到一半设备 STALL 后整条 URB 回 EPIPE 且 clear_halt 后恢复；经 vhci 取消在途分块后端点恢复 |
-| chunk-align | 1d6b:0105 | 同上；配置块 1000（不是 512 的整数倍），服务器向下取整到 512 | 同上 48 项；若未取整，分块边界会多出短包，短包计数断言会失败 |
-| chunk-fs | 1d6b:0105 | 同上，但 gadget `max_speed=full-speed`，bulk maxpacket=64；块 128 | 同上 48 项（客户端 `--mps 64`），覆盖全速下的对齐与短包 |
-| chunk-raw | 1d6b:0105 | 与 chunk 共用设备与服务器参数，不经过 vhci，直接按线协议连服务器 | 47 项：半包 RST、在途重复 seqnum、在途断开、在途/晚到 UNLINK（含零长 URB）、STALL+UNLINK、反复 UNLINK+恢复、完成后 UNLINK |
-| chunk-pipeline | 1d6b:0105 | 与 bulk 共用 FunctionFS 设备；`libusb_server --bulk-out-chunk 1024` | 17 项：设备 OUT 收到阈值后停住等主机读 IN，验证 receiver 能继续处理 IN、OUT 被 IN 真正释放（`wait_in_releases` 增加、`wait_in_timeouts` 不变，不是超时假放行）；在途 UNLINK（取消/晚到两种合法结果）；在途 RST 后重新导入并恢复 OUT |
 | interrupt | 1d6b:0106 | 一个接口，interrupt IN 0x81/OUT 0x02，IN 持续输出 8 字节计数块 | 18 项：各长度、跨请求计数器连续性、并发、取消、超时、IN/OUT halt 与 clear_halt 恢复 |
 | iso | 1d6b:0107 | 项目虚拟等时设备（不用 gadget）：alt 0 无端点，alt 1 是 1024B iso IN/OUT，alt 2 是 512B iso IN；厂商请求提供统计、IN 延迟和失败包掩码 | 38 项：描述符布局、alt 0/1/2 切换、IN 8/32/64 包与变长/零长包、4 条并发、OUT 三种长度与设备侧字节校验、vendor 请求、不存在的 alt 被拒绝、alt 1↔0 切换 5 轮、alt 0 提交被拒、挂起中 UNLINK 取消、部分包失败（逐包状态 + 设备统计） |
 | raw | 1d6b:0107 | 与 iso 共用虚拟设备；不经过第二个 vhci，直接按 USB/IP 线协议连 libusb_server | 19 项：当前 alt 不存在的端点被静默丢弃、wLength 大于 transfer_buffer_length、CLEAR_FEATURE 降级提交、重复 seqnum、ISO number_of_packets=0、非法 ISO 描述符断连；每条错误后验证会话/设备可恢复，以及挂起传输随客户端异常断开被清理 |
 
 客户端不假设端点地址，而是从实际枚举出的配置描述符里按接口/alt 取端点——UDC 自动分配
 端点时会改写地址（例如请求 0x83 实际拿到 0x86）。
-
-### 分块用例（bulk OUT chunking）
-
-> 分块的两个动机（内存受限、流水线重叠）及行为/约束的完整说明见
-> `include/usbipdcpp/LibusbHandler/LibusbDeviceHandlerConfig.h` 中
-> `bulk_out_chunk_size` 的文档注释，本节只讲 e2e 怎么验证。
-
-**为什么要有分块**：客户端一次提交的大 URB 如果整块读进内存，服务器要为
-`transfer_buffer_length`（协议上限 16MB）准备连续缓冲，对单片机、嵌入式网关这类
-内存受限的设备很不友好；设备侧也可能只接受有限长度的请求。分块把单个 URB 按固定
-块大小拆成多个 libusb 传输，设备侧看到多个较短 URB，客户端仍然只收到一条
-RET_SUBMIT。
-
-分块是流水线模式：receiver 读一块提交一块，读完整笔 payload 后立即返回解析下一条
-命令；最后一个块在 libusb 回调里完成时统一入队 RET_SUBMIT。receiver 不会被设备完成
-卡住，适合 J-Link 这类“bulk OUT 未完成时要求主机先处理后续 bulk IN”的设备。每个块
-独立占用槽位缓冲，未完成块的总量可随 URB 增长，但不需要整笔连续大缓冲。
-
-`--bulk-out-chunk <字节>` 启用分块（默认 0 = 不分块）。控制、bulk IN、中断和等时
-传输不受影响。稳态下每块的连续缓冲和 `libusb_transfer` 都从对象池复用（缓冲按槽位
-复用，transfer 用 `LibusbTransferOperator` 已有的传输池），不会每块做一次堆分配。
-bulk IN 不做分块：IN 的 RET_SUBMIT 必须先给出最终 `actual_length` 再发数据，拆块
-既不能降低服务器为一条应答准备数据的成本，也不能改变“长度由设备决定”的语义，反而
-会让客户端看到多条短 URB；IN 的低内存需要“总长已知 + 流式发送”，是另一个独立能力。
-
-块大小会向下取整到端点 `wMaxPacketSize` 的整数倍（不足一个包时按一个包）。这是因为
-USB 设备侧只看到包：分块边界如果不是包边界，每块末尾都会是短包，固件会把分块边界
-误当成一次传输的结束。对齐后分块边界与包边界重合，设备侧看到的包序列和“不分块”
-完全一致——这正是分块应当达到的透明性，因此**设备固件无法从包序列里区分是否分块**。
-可观测的验证是：
-
-- 设备侧统计的字节数、`read` 次数、短包次数：客户端逐笔断言“长度不是 maxpacket
-  整数倍时末尾恰好一个短包、整数倍时 0 个”，分块若未对齐会多出短包；
-- 数据连续性：固件跨 `read` 校验相邻字节 +1，分块漏发/重发/乱序都会报错；
-- `ADD_ZERO_PACKET`：客户端断言整笔传输只在最末尾看到一个零长包；
-- 中途 STALL：固件在接收一定字节后 halt 端点，验证服务器聚合出 EPIPE、停止后续块、
-  已接收字节数正确，clear_halt 后继续收发；
-- **OUT 等待 IN**：`chunk-pipeline` 用例让设备在收到 4096 字节 OUT
-  后停住，直到主机读满设备 IN worker 的 4096 字节回复才继续。测试断言 IN 在 2 秒内
-  先于 OUT 完成，且设备统计的 `wait_in_releases` 增加、`wait_in_timeouts` 不变——
-  防止“设备等待超时后自己放行”的假通过；
-- raw 负路径：半包 RST、在途重复 seqnum、在途断开、在途/晚到 UNLINK
-  （含零长 URB）、STALL+UNLINK、反复 UNLINK+恢复（见 `chunk_raw_client.py`）。
-
-**UNLINK 语义**：receiver 提交完 OUT 块后立即返回，UNLINK 可能在 URB 仍在途时到达：
-取消所有在途块，只回 `RET_UNLINK`（状态为取消或实际完成状态）；如果 URB 已完成并已
-回 `RET_SUBMIT`，晚到的 UNLINK 回 `RET_UNLINK(0)`。要中止客户端还没发完的 payload，
-只能断开连接（RST）：receiver 读到 socket 错误后停止读，取消/等待在途块回调，然后
-结束会话。
-
-设备被物理拔插、submit 阶段内存不足、设备返回非 STALL 的“短完成”这几类边界无法用
-dummy_hcd 稳定复现，不在自动化覆盖内。
 
 `run_one.sh` 自动完成 configfs 建 gadget、挂 functionfs、等设备守护进程、启动
 `libusb_server`（交互模式，避免 `-d` 的自动绑定把 vhci 导入出来的设备再导出一次）、
@@ -318,13 +261,6 @@ rm -f /tmp/gadget_msc.img
   userspace 收不到这两个请求（真实 UDC 会转发，设备代码里保留了处理路径）
 - **切 alt setting 会让整个 function 的端点先禁用再启用**，只发一个 FUNCTIONFS_ENABLE
   事件；被禁用的端点会把阻塞中的请求以 `ESHUTDOWN` 取消，设备 worker 必须重试等待重启用
-
-## 吞吐基准
-
-bulk OUT 的“整笔 URB 一次提交”与流水线分块吞吐对比不在本目录：基准工具和
-场景脚本在 `benchmarks/libusb_bulk_out/`，复用这里的 dummy_hcd + FunctionFS
-环境（`run_one.sh bench`）。用法和实测结果见
-`benchmarks/libusb_bulk_out/README.md`。
 
 ## 范围
 

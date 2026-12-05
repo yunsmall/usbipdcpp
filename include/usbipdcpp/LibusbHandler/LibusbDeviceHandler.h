@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <shared_mutex>
 #include <unordered_map>
-#include <vector>
 
 #include <asio.hpp>
 #include <libusb-1.0/libusb.h>
@@ -20,8 +19,12 @@
 
 namespace usbipdcpp {
 
-struct PipelinedChunkState;
-
+/**
+ * @brief libusb 后端设备处理器
+ *
+ * 不提供 bulk OUT 分块；设计取舍（为什么不做、分块的问题）见 README 的
+ * “为什么不做 bulk OUT 分块”一节。
+ */
 class USBIPDCPP_API LibusbDeviceHandler : public AbstDeviceHandler {
     friend class LibusbServer;
 
@@ -69,46 +72,6 @@ public:
     void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source, UsbEndpoint ep,
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
 
-    /**
-     * @brief 分块 bulk OUT：读一块、提交一块，不在 receiver 线程等待设备完成
-     *
-     * 读一块立即提交一块，读/提交完整个 URB 的 payload 后立即返回；每个块
-     * 独立占用槽位缓冲，未完成块的总量可随 URB 增长，但不要求整笔连续大
-     * 缓冲。最后一个块的回调负责聚合结果并入队 RET_SUBMIT，因此 receiver
-     * 能继续解析后续命令（包括依赖 OUT 流控的 bulk IN）。
-     * @param cmd 命令（seqnum/长度/标志）
-     * @param source 线上字节源
-     * @param ep bulk OUT 端点
-     * @param ec 错误码（socket 读失败或按策略断开时置位）
-     */
-    void receive_pipelined_bulk_out(const UsbIpCommand::UsbIpCmdSubmit &cmd, TransferSource &source,
-                                    const UsbEndpoint &ep, usbipdcpp::error_code &ec);
-
-    /**
-     * @brief 流水线分块完成回调
-     *
-     * 更新聚合计数；所有已提交块完成且接收阶段结束后，由这里（或 receiver
-     * 在无在途块时）统一入队响应。
-     * @param trx 完成的 libusb 传输（user_data 为 ChunkSlot）
-     */
-    static void LIBUSB_CALL pipelined_chunk_complete(struct libusb_transfer *trx);
-
-    /**
-     * @brief 若流水线分块 URB 的所有提交块已完成，收尾并入队响应
-     *
-     * @param state 分块 URB 的共享状态
-     */
-    static void finish_pipelined_state(const std::shared_ptr<PipelinedChunkState> &state);
-
-    /**
-     * @brief 取消流水线分块 URB 的所有在途块
-     *
-     * 调用方必须持有 transfers_mutex_（共享或排他），保证 state 在取消期间
-     * 不会被 finish_pipelined_state 从 map 移除。
-     * @param state 分块 URB 的共享状态
-     */
-    static void cancel_pipelined_state(PipelinedChunkState &state);
-
     int tweak_clear_halt_cmd(const SetupPacket &setup_packet);
     int tweak_set_interface_cmd(const SetupPacket &setup_packet);
     int tweak_set_configuration_cmd(const SetupPacket &setup_packet);
@@ -127,18 +90,6 @@ public:
     int tweak_special_requests(const SetupPacket &setup_packet);
 
     static uint8_t get_libusb_transfer_flags(uint32_t in);
-
-    /**
-     * @brief 把配置的 bulk OUT 分块大小对齐到 wMaxPacketSize 的整数倍
-     *
-     * 不对齐会在每个分块末尾产生短包，设备固件会把分块边界误当成一次
-     * 传输的结束。这里向下取整；小于一个包时按一个包分块。
-     * @param chunk_size 配置的块大小
-     * @param max_packet_size 端点 wMaxPacketSize（0 表示描述符拿不到，
-     *        此时无法对齐，原样返回）
-     * @return 对齐后的块大小（chunk_size 为 0 时返回 0，表示未启用分块）
-     */
-    static std::size_t align_bulk_out_chunk(std::size_t chunk_size, std::size_t max_packet_size);
 
     /**
      * @brief 判断一次 libusb_submit_transfer 失败是否应断开会话
@@ -191,32 +142,6 @@ public:
                              CallbackArgsReset>;
     CallbackArgsPool callback_args_pool_;
 
-    /**
-     * @brief 流式分块 bulk OUT 的一个槽位（复用的连续块缓冲）
-     *
-     * buffer 是真正的池化对象：容量只增不减，跨 URB 复用，每块 socket 数据
-     * 直接读进来，不再每块 malloc。libusb_transfer 不放在这里，它从
-     * LibusbTransferOperator 已有的 transfer_pool_ 借用，填充时让
-     * trx->buffer 指向本槽位的 buffer，回调归还 transfer 时不会释放它。
-     */
-    struct ChunkSlot {
-        std::vector<unsigned char> buffer;
-        libusb_transfer *trx = nullptr; // 在途的 libusb 传输（未提交时为空）
-        std::shared_ptr<PipelinedChunkState> pipelined_state;
-    };
-
-    struct ChunkSlotReset {
-        static void reset(ChunkSlot &slot) {
-            // buffer 容量保留复用，只清本次传输的状态
-            slot.trx = nullptr;
-            slot.pipelined_state.reset();
-        }
-    };
-
-    // 常见流水线深度（<= 32）全部走池子；更大的配置回退到 new，URB 结束时释放
-    using ChunkSlotPool = StaticObjectPool<ChunkSlot, 32, true, detail::DefaultLM<ChunkSlot>, ChunkSlotReset>;
-    ChunkSlotPool chunk_slot_pool_;
-
     // 用于等待所有传输完成
     std::mutex transfer_complete_mutex_;
     std::condition_variable transfer_complete_cv_;
@@ -265,14 +190,6 @@ public:
     // 正在进行的传输：seqnum → callback_args*
     std::shared_mutex transfers_mutex_;
     std::unordered_map<std::uint32_t, libusb_callback_args *> transfers_;
-
-    /**
-     * @brief 流水线 bulk OUT 分块的聚合状态：seqnum → PipelinedChunkState
-     *
-     * 流水线模式的 URB 在 receiver 返回后仍在途，必须登记在这里让
-     * UNLINK/断连能取消全部块。与 transfers_ 共用 transfers_mutex_。
-     */
-    std::unordered_map<std::uint32_t, std::shared_ptr<PipelinedChunkState>> pipelined_transfers_;
     std::atomic<std::size_t> pending_count_{0};
 
     // 创建时拷贝的 handler 行为配置（运行期不变）

@@ -30,8 +30,6 @@ Args parse_args(int argc, char **argv, std::uint16_t default_vid, std::uint16_t 
              cxxopts::value<std::uint16_t>()->default_value(std::to_string(default_vid)))
             ("pid", "产品 ID（支持 0x 前缀）",
              cxxopts::value<std::uint16_t>()->default_value(std::to_string(default_pid)))
-            ("chunked", "服务器启用了 bulk OUT 分块（运行分块专项用例）",
-             cxxopts::value<bool>()->default_value("false"))
             ("mps", "端点 wMaxPacketSize（高速 512 / 全速 64 / 超速 1024）",
              cxxopts::value<std::size_t>()->default_value("512"))
             ("h,help", "打印帮助");
@@ -51,7 +49,6 @@ Args parse_args(int argc, char **argv, std::uint16_t default_vid, std::uint16_t 
         }
         args.vid = result["vid"].as<std::uint16_t>();
         args.pid = result["pid"].as<std::uint16_t>();
-        args.chunked = result["chunked"].as<bool>();
         args.mps = result["mps"].as<std::size_t>();
     }
     catch (const std::exception &error) {

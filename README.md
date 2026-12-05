@@ -624,6 +624,17 @@ The accept loop on the network thread (`Server::do_accept`) still uses a single 
 
 If future requirements demand supporting hundreds or thousands of concurrent connections, refactoring to a single `io_context` + coroutine model could be considered, where coroutine benefits would truly shine.
 
+### Why Bulk OUT Is Not Chunked
+
+The libusb backend used to support bulk OUT chunking (both pipeline and bounded modes); both have been removed. Bulk OUT is always read in full and submitted as a single `libusb_submit_transfer`. Reasons:
+
+1. **No throughput gain.** Measurements show whole-URB submission is on par with or faster than chunking; 1KB chunks split one URB into over a thousand libusb transfers and are clearly slower. Adding network RTT, bandwidth limits, or a slow device produced no reproducible gain either.
+2. **It breaks error atomicity.** With separate libusb transfers, when one chunk fails the others may already have been taken by libusb/HCD and be in flight; `libusb_cancel_transfer` is best-effort and cannot stop packets already sent, so the device can observe a byte stream with a hole. A single URB is managed by the kernel as a whole and stops sending after an error; chunking cannot provide that. The aggregated `actual_length` also cannot express the valid prefix before the error.
+3. **It does not reduce memory usage.** The pipeline's in-flight chunks grow with the URB and are no smaller than a whole URB. Only bounded mode limits total memory, but it makes the receiver wait for the whole OUT to finish, which deadlocks devices that require host processing of a later IN before the OUT can complete (e.g. J-Link).
+4. **Huge URBs are unrealistic anyway.** usbfs is subject to `usbfs_memory_mb` (16MB per user by default), and multi-megabyte bulk OUT URBs are rare in real drivers.
+
+Embedded backends that need small buffers should pull the `TransferSource` in chunks from their own `TransferOperator` (the virtual-device path already works this way) instead of splitting URBs in the USB/IP layer.
+
 ### Dependencies
 
 | Dependency | Required | Description |
