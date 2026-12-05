@@ -2,6 +2,7 @@
 
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 namespace usbipdcpp {
 
@@ -53,7 +54,8 @@ std::optional<DeviceClassInfo> UvcCameraFunction::device_class() const {
     return DeviceClassInfo{0xEF, 0x02, 0x01};
 }
 
-std::error_code UvcCameraFunction::bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) {
+std::error_code UvcCameraFunction::bind_interfaces(VirtualDeviceHandler &device_handler,
+                                                   std::span<UsbInterface *> interfaces, UsbSpeed speed) {
     (void) speed;
     if (!source) {
         return make_error_code(ErrorType::INVALID_ARG);
@@ -66,6 +68,8 @@ std::error_code UvcCameraFunction::bind_interfaces(std::span<UsbInterface *> int
     if (!streaming) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
+    device_handler.bind_interface(*interfaces[0], control);
+    device_handler.bind_interface(*interfaces[1], streaming);
     // VC 要拿 VS 的流状态，VS 的 PROBE/COMMIT 要回到 VC；两个方向都建立
     control->set_vs_handler(streaming.get());
     streaming->set_vc_handler(control.get());
@@ -73,12 +77,12 @@ std::error_code UvcCameraFunction::bind_interfaces(std::span<UsbInterface *> int
 }
 
 std::shared_ptr<UvcVideoControlHandler> UvcCameraFunction::create_control_handler(UsbInterface &interface) {
-    return interface.with_handler<UvcVideoControlHandler>();
+    return std::make_shared<UvcVideoControlHandler>(interface);
 }
 
 std::shared_ptr<UvcVideoStreamingHandler>
 UvcCameraFunction::create_streaming_handler(UsbInterface &interface) {
-    return interface.with_handler<UvcVideoStreamingHandler>(std::move(source));
+    return std::make_shared<UvcVideoStreamingHandler>(interface, std::move(source));
 }
 
 std::unique_ptr<VirtualFunction> make_uvc_camera_function(std::unique_ptr<VideoSource> source,

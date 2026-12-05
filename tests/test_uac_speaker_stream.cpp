@@ -115,8 +115,7 @@ void set_as_interface(SpeakerFixture &fx, std::uint16_t alt, CaptureResponder &s
             .index = 1, // AS 接口号
             .length = 0,
     };
-    deliver_urb(fx.dh, make_cmd_submit(100, 0x00, UsbIpDirection::Out, 0, setup), fx.device->ep0_in,
-                       std::nullopt, ec);
+    deliver_urb(fx.dh, make_cmd_submit(100, 0x00, UsbIpDirection::Out, 0, setup), fx.device->ep0_in, ec);
     ASSERT_FALSE(ec);
 }
 
@@ -139,8 +138,7 @@ TEST(TestUacSpeakerStream, IsoOutBeforeStreamingStalls) {
     fx.dh->on_new_connection(stub, ec);
     ASSERT_FALSE(ec);
 
-    deliver_urb(fx.dh, make_cmd_submit(1, 0x01, UsbIpDirection::Out, 384, {}, {}, 2), fx.ep_iso_out,
-                       fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, make_cmd_submit(1, 0x01, UsbIpDirection::Out, 384, {}, {}, 2), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
@@ -174,7 +172,7 @@ TEST(TestUacSpeakerStream, IsoOutWritesSinkThenResponds) {
             {.offset = 0, .length = 192, .actual_length = 0, .status = 0},
             {.offset = 192, .length = 192, .actual_length = 0, .status = 0},
     };
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     // 调度线程在数据时长（384B / 96000B/s = 4ms）后写 sink 并应答
@@ -217,8 +215,7 @@ TEST(TestUacSpeakerStream, SwitchingBackToAlt0StopsStreaming) {
     set_as_interface(fx, 1, stub, ec);
     set_as_interface(fx, 0, stub, ec); // 关流
 
-    deliver_urb(fx.dh, make_cmd_submit(2, 0x01, UsbIpDirection::Out, 192, {}, {}, 1), fx.ep_iso_out,
-                       fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, make_cmd_submit(2, 0x01, UsbIpDirection::Out, 192, {}, {}, 1), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     // 最后一条应答是 iso 传输（seqnum=2），EPIPE
@@ -251,13 +248,13 @@ TEST(TestUacSpeakerStream, MuteZeroesReceivedPcm) {
             .length = 1,
     };
     deliver_urb(fx.dh, make_cmd_submit(101, 0x00, UsbIpDirection::Out, 1, mute_setup, {1}),
-                       fx.device->ep0_in, std::nullopt, ec);
+                       fx.device->ep0_in, ec);
     ASSERT_FALSE(ec);
 
     // 非零 PCM 收流
     auto submit = make_cmd_submit(2, 0x01, UsbIpDirection::Out, 192, {}, data_type(192, 0xAB), 1);
     submit.iso_descriptors = {{.offset = 0, .length = 192, .actual_length = 0, .status = 0}};
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     wait_for_sink_data(fx, 192);
@@ -280,7 +277,7 @@ TEST(TestUacSpeakerStream, DeclaredIsoLengthExceedsActualData) {
     data_type payload(100, 0x11);
     auto submit = make_cmd_submit(2, 0x01, UsbIpDirection::Out, 100, {}, payload, 1);
     submit.iso_descriptors = {{.offset = 0, .length = 192, .actual_length = 0, .status = 0}}; // 声明 192 > 实际 100
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     wait_for_sink_data(fx, 100);
@@ -312,7 +309,7 @@ TEST(TestUacSpeakerStream, ShortFirstPacketKeepsLaterPacketsEmpty) {
             {.offset = 0, .length = 192, .actual_length = 0, .status = 0},
             {.offset = 192, .length = 192, .actual_length = 0, .status = 0},
     };
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_out, ec);
     ASSERT_FALSE(ec);
 
     wait_for_sink_data(fx, 100);

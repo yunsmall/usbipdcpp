@@ -160,9 +160,12 @@ public:
         return IadDesc::make(2, 0xFF, 0x00);
     }
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed) override {
-        auto control = interfaces[0]->with_handler<VendorControlHandler>();
-        auto data = interfaces[1]->with_handler<VendorEchoHandler>();
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler,
+                                    std::span<UsbInterface *> interfaces, UsbSpeed) override {
+        auto control = std::make_shared<VendorControlHandler>(*interfaces[0]);
+        auto data = std::make_shared<VendorEchoHandler>(*interfaces[1]);
+        device_handler.bind_interface(*interfaces[0], control);
+        device_handler.bind_interface(*interfaces[1], data);
         // 功能内部互相引用：控制接口拿数据 handler（这里示例性保留），
         // 数据接口在无回显数据时读控制接口的版本号
         control->set_data_handler(data.get());

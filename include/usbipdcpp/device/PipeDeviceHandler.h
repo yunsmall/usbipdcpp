@@ -63,7 +63,7 @@ struct PipeStandardRequestHandler {
  * 复杂控制协议的设备，建议改用继承 VirtualInterfaceHandler 的方式实现
  * （见 docs/custom-device.md 方法二）。
  *
- * 用法：照 mock_keyboard 方式组 UsbDevice 描述符，with_handler 绑定本类，
+ * 用法：照 mock_keyboard 方式组 UsbDevice 描述符，device->with_handler 绑定本类，
  * setup_interface_handlers 后业务线程直接 read/write。
  */
 class USBIPDCPP_API PipeDeviceHandler final : public SimpleVirtualDeviceHandler {

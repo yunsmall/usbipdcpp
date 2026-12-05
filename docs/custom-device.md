@@ -170,12 +170,13 @@ auto device = std::make_shared<UsbDevice>(UsbDevice{
 
 ## 公共步骤：绑定 handler 并启动服务器
 
-两种方法共用的骨架（方法一/二各自替换 `with_handler` 那一行）：
+两种方法共用的骨架（方法一/二各自替换 `bind_interface` 那一行）：
 
 ```cpp
-// 1. 绑定设备级 handler（关键一步）
+// 1. 创建/绑定设备级 handler，并把各接口的 handler 绑到它上面（关键一步）
 auto handler = device->with_handler<XXXDeviceHandler>();
-handler->setup_interface_handlers();   // 把接口 handler 的端点注册进设备级路由表
+handler->bind_interface<XXXInterfaceHandler>(0 /* 接口下标 */);
+handler->setup_interface_handlers();   // 把所有接口 handler 的端点注册进设备级路由表
 
 // 2. 注册到服务器并启动
 Server server;
@@ -416,7 +417,7 @@ public:
      * 形参 = 该接口每类端点一个地址（参数名即用途，调用方可显式指定任意地址），
      * 端点属性/方向由工厂给定合理默认，只暴露地址可变。
      * handler 不在工厂里绑定：handler 构造持接口引用，须等接口入设备（地址稳定）
-     * 后由调用方 device->interfaces[i].with_handler<EchoInterfaceHandler>() 绑定。
+     * 后由调用方在设备级 handler 创建后 bind_interface<EchoInterfaceHandler>(i) 绑定。
      * @param in_ep Bulk IN 端点地址（设备→主机）
      * @param out_ep Bulk OUT 端点地址（主机→设备）
      */
@@ -520,10 +521,11 @@ private:
 
 两个绑定入口的区别：
 
-- `device->with_handler<T>(...)`——绑定**设备级** handler（每个虚拟设备一个）
-- `interfaces[i].with_handler<T>(...)`——给**单个接口**绑定接口级 handler。必须在
-  设备创建完成后调用（handler 构造持接口引用，接口入 `device->interfaces` 后地址
-  才稳定；`make_interface` 只返回描述符模板，不绑 handler）。
+- `device->with_handler<T>(...)`——创建/绑定**设备级** handler（每个虚拟设备一个）
+- `device_handler->bind_interface<T>(i, ...)`——给**单个接口**绑定接口级 handler。
+  接口处理器只属于虚拟设备；必须在设备级 handler 创建之后调用（handler 构造持
+  接口引用，接口入 `device->interfaces` 后地址才稳定；`make_interface` 只返回
+  描述符模板，不绑 handler）。
   `setup_interface_handlers()` 只注册绑定了 handler 的接口的端点，**没绑 handler 的接口
   主机访问不到**（设备级 handler 不会自动创建接口 handler；方法一的 PipeDeviceHandler
   会在 setup_interface_handlers 时给所有接口自动绑管道接口 handler，所以方法一不需要手动绑）
@@ -544,16 +546,16 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 约定：
 
 - **工厂只描述接口，不绑定 handler**：handler 构造持接口引用，接口对象入设备
-  （`UsbDevice::make` 完成）后地址才稳定，此时调用
-  `device->interfaces[i].with_handler<T>(...)` 绑定
+  （`UsbDevice::make` 完成）后地址才稳定，此时在设备级 handler 上调用
+  `bind_interface<T>(i, ...)` 绑定
 - **端点地址必须显式传**（不能省）——外界要能控制端点号，参数名即该端点的用途
 - **handler 构造带业务参数**（如 AbsoluteMouseHandler 的屏幕尺寸、DigitizerHandler 的
-  坐标上限）：绑定 handler 时传给 with_handler，工厂不接收
+  坐标上限）：绑定时传给 bind_interface，工厂不接收
 - **同方向多端点需要区分"作用"**（如同一接口两个 IN 端点用途不同）：工厂的地址参数
   不足以表达语义，由该 handler 的**构造函数**额外收一份「用途端点地址」，调用方
-  绑定（with_handler）时透传，handler 内部按用途记住地址、按 ep 分流。框架层不做映射猜测
+  绑定（bind_interface）时透传，handler 内部按用途记住地址、按 ep 分流。框架层不做映射猜测
 - 自定义 handler 可选提供同名工厂（上面 EchoInterfaceHandler 就是范例），不提供也不
-  影响——`UsbInterface` 仍可手写聚合 + `device->interfaces[i].with_handler<T>(...)` 绑定
+  影响——`UsbInterface` 仍可手写聚合 + `device_handler->bind_interface<T>(i, ...)` 绑定
 - **UsbDevice 可以手动构造**：需要比 make 参数更灵活的配置时（如接口数量动态变化），
   直接 `UsbDevice{...}` 聚合初始化即可（所有成员都可改）；**UsbInterface 则建议一律
   走工厂**——接口 handler 内部可能硬编码了接口的端点结构（构造时记录端点地址、
@@ -581,12 +583,12 @@ using namespace usbipdcpp::usbip;
 
 int main() {
     // EchoInterfaceHandler::make_interface 返回描述符模板（vendor 类，bulk IN
-    // 0x81 + bulk OUT 0x02）；接口 handler 须在设备创建后绑定（handler 持接口
-    // 引用，接口入设备后地址才稳定）
+    // 0x81 + bulk OUT 0x02）；接口 handler 须在设备级 handler 创建后绑定
+    // （handler 持接口引用，接口入设备后地址才稳定）
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678,
                                   {EchoInterfaceHandler::make_interface(0x81, 0x02)});
-    device->interfaces[0].with_handler<EchoInterfaceHandler>();
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->bind_interface<EchoInterfaceHandler>(0);
     device_handler->setup_interface_handlers();   // 必须：注册端点路由 + 接口 handler
 
     Server server;

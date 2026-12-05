@@ -176,8 +176,7 @@ bool usbipdcpp::libusb::LibusbDeviceHandler::track_transfer_or_reject(std::uint3
 }
 
 void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source,
-                                                 UsbEndpoint ep, std::optional<UsbInterface> interface,
-                                                 usbipdcpp::error_code &ec) {
+                                                         UsbEndpoint ep, usbipdcpp::error_code &ec) {
 
     if (device_removed) [[unlikely]] {
         // 设备已被物理移除，之后的提交没有意义：返回 NO_DEVICE 让会话停止。
@@ -318,7 +317,7 @@ void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &
             responder->submit(TransferCompletion::ok(seqnum));
         }
     }
-    else if (interface.has_value()) [[likely]] {
+    else {
         bool is_out = !ep.is_in();
 
         auto *trx = static_cast<libusb_transfer *>(transfer.get());
@@ -403,10 +402,6 @@ void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &
                 responder->submit(TransferCompletion::stalled(seqnum));
             }
         }
-    }
-    else [[unlikely]] {
-        SPDLOG_ERROR("非控制传输却不存在目标接口");
-        responder->submit(TransferCompletion::stalled(seqnum));
     }
 }
 

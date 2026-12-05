@@ -34,12 +34,13 @@ int main(int argc, char **argv) {
                                   UsbSpeed::Low, 0xabcd);
     // 接口从 0 连续编号：按下标依次填 interface_number（多接口设备的 bInterfaceNumber 依赖它）
     device->assign_interface_numbers();
-    device->interfaces[0].with_handler<RelativeMouseHandler>();
-    device->interfaces[1].with_handler<KeyboardHandler>();
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    auto mouse_handler = device_handler->bind_interface<RelativeMouseHandler>(0);
+    auto keyboard_handler = device_handler->bind_interface<KeyboardHandler>(1);
+    device_handler->setup_interface_handlers();
 
-    auto &mouse = *std::static_pointer_cast<RelativeMouseHandler>(device->interfaces[0].handler);
-    auto &keyboard = *std::static_pointer_cast<KeyboardHandler>(device->interfaces[1].handler);
+    auto &mouse = *mouse_handler;
+    auto &keyboard = *keyboard_handler;
 
     Server server;
     server.add_device(std::move(device));

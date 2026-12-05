@@ -88,9 +88,12 @@ public:
     std::error_code configure_device_handler(VirtualDeviceHandler &) override { return {}; }
 
     // 必须：创建并互连本功能的 handler
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override {
-        auto control = interfaces[0]->with_handler<MyControlHandler>();
-        auto data = interfaces[1]->with_handler<MyDataHandler>(control.get());
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler,
+                                    std::span<UsbInterface *> interfaces, UsbSpeed speed) override {
+        auto control = std::make_shared<MyControlHandler>(*interfaces[0]);
+        auto data = std::make_shared<MyDataHandler>(*interfaces[1], control.get());
+        device_handler.bind_interface(*interfaces[0], control);
+        device_handler.bind_interface(*interfaces[1], data);
         control->set_data_handler(data.get());
         return {};
     }
@@ -100,8 +103,8 @@ public:
 ```
 
 `bind_interfaces` 拿到的接口已按 `interface_number` 定位、地址稳定，数量
-等于 `interface_count()`；功能内部直接 `with_handler` 并建立 handler 之间
-的引用，调用方不需要知道 `set_xxx_handler` 的名字。
+等于 `interface_count()`；功能内部通过 `device_handler.bind_interface` 绑定
+并建立 handler 之间的引用，调用方不需要知道 `set_xxx_handler` 的名字。
 
 完整可运行示例见 `examples/custom_function/custom_function_main.cpp`
 （`mock_custom_function`）：一个厂商私有双接口功能，控制接口响应

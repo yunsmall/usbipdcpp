@@ -127,13 +127,15 @@ public:
      * @brief 创建并绑定本功能的接口 handler，建立功能内互连
      *
      * 接口已由调用方按 interface_number 定位、地址稳定，且数量等于
-     * interface_count()。实现方只需在对应的 UsbInterface 上 with_handler
+     * interface_count()。实现方通过 device_handler.bind_interface 绑定，
      * 并调用 handler 之间的 set_xxx_handler。
+     * @param device_handler 本功能接入的设备级 handler（接口处理器绑定到它）
      * @param interfaces 按接口顺序排列的指针
      * @param speed 设备总线速度（handler 构造可能需要，如 RNDIS 链路速率）
      * @return 绑定失败的错误码；成功返回默认构造
      */
-    virtual std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) = 0;
+    virtual std::error_code bind_interfaces(VirtualDeviceHandler &device_handler,
+                                            std::span<UsbInterface *> interfaces, UsbSpeed speed) = 0;
 
     /// 功能名（错误日志和诊断用）
     [[nodiscard]] virtual const char *name() const = 0;

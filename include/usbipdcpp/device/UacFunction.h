@@ -56,7 +56,8 @@ public:
 
     std::error_code configure_device_handler(VirtualDeviceHandler &handler) override;
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override;
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler, std::span<UsbInterface *> interfaces,
+                                    UsbSpeed speed) override;
 
 protected:
     [[nodiscard]] virtual std::shared_ptr<UacAudioControlHandler>
@@ -100,7 +101,8 @@ public:
 
     std::error_code configure_device_handler(VirtualDeviceHandler &handler) override;
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override;
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler, std::span<UsbInterface *> interfaces,
+                                    UsbSpeed speed) override;
 
 protected:
     [[nodiscard]] virtual std::shared_ptr<UacAudioControlHandler>

@@ -22,12 +22,12 @@ class StringPool;
 /**
  * @brief 虚拟设备接口处理器基类：响应接口级标准/类请求与数据面传输
  *
- * @note 实现静态工厂 make_interface 时禁止在函数内调用 UsbInterface::with_handler：
+ * @note 实现静态工厂 make_interface 时禁止在函数内绑定 handler：
  *       handler 构造持接口引用，而 make_interface 里的接口对象是局部/临时对象，
  *       返回（拷贝/移动）后引用立即悬垂（ECM 曾因在 make_interface 里绑定而崩溃）。
- *       make_interface 只返回描述符正确的 UsbInterface，handler 由调用方在
- *       设备创建完成（接口对象入 device->interfaces、地址稳定）后通过
- *       device->interfaces[i].with_handler<T>(...) 绑定。
+ *       make_interface 只返回描述符正确的 UsbInterface；handler 由调用方在
+ *       设备级处理器创建后（接口入 device->interfaces、地址稳定）通过
+ *       device_handler->bind_interface<T>(index, ...) 绑定。
  *
  * @par 连接生命周期与设备状态（子类实现 on_new_connection / on_disconnection 时）
  *      客户端连接、断开只表示会话更替，不是 USB 总线复位：usbip 服务端导出的

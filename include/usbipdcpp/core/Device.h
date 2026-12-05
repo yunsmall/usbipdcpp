@@ -95,7 +95,8 @@ struct USBIPDCPP_CORE_API UsbDevice {
 
     /**
      * @brief 创建一台基本的虚拟设备：接口列表（通常由各接口 handler 的
-     * make_interface 创建，已绑好 handler）与易变字段当参数，其余字段给默认值；
+     * make_interface 创建的描述符模板；接口 handler 在设备级 handler 创建后
+     * 用 bind_interface 绑定）与易变字段当参数，其余字段给默认值；
      * EP0 最大包大小按 speed 自动生成。
      *
      * 参数按改动频率从高到低排列（前面的参数改动时无需填后面的）。
@@ -143,7 +144,7 @@ struct USBIPDCPP_CORE_API UsbDevice {
         return device;
     }
 
-    std::optional<std::pair<UsbEndpoint, std::optional<UsbInterface>>> find_ep(std::uint8_t ep);
+    std::optional<std::pair<UsbEndpoint, UsbInterface *>> find_ep(std::uint8_t ep);
 
     bool operator==(const UsbDevice &other) const {
         return path == other.path &&

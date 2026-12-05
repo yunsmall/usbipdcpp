@@ -53,11 +53,12 @@ int main() {
     //    created, when the interface object has a stable address (see below).
     // 2. Build the device from the interface list — UsbDevice::make provides sensible
     //    defaults for the remaining fields (speed=Full, EP0 derived from it, ...).
-    //    Bind the interface handler first, then the device-level handler.
+    //    Create the device-level handler first, then bind the interface handler to it.
     auto device = UsbDevice::make("1-1", 0x1234, 0x5679,
                                   {KeyboardHandler::make_interface(0x81)});
-    device->interfaces[0].with_handler<KeyboardHandler>();
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->bind_interface<KeyboardHandler>(0);
+    device_handler->setup_interface_handlers();
 
     // 3. Start the USB/IP server (TCP, listen on port 53240)
     Server server;
@@ -357,8 +358,8 @@ To implement custom USB devices:
 For interface definitions, prefer each handler's `make_interface` factory — it creates the interface with the exact
 endpoints the handler expects (a hand-written `UsbInterface` can mismatch internal assumptions of the interface handler).
 The factory returns a descriptor template only and does NOT bind the handler: interface handlers hold a reference to
-their interface, so binding must happen after the device is created (interface in `device->interfaces`, address stable)
-via `device->interfaces[i].with_handler<T>(...)`.
+their interface, so binding happens after the device-level handler is created (interface in `device->interfaces`,
+address stable) via `device_handler->bind_interface<T>(index, ...)`.
 `UsbDevice` itself can always be constructed manually for full control.
 
 For simple devices, use `SimpleVirtualDeviceHandler` - it provides no-op implementations for standard requests.

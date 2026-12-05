@@ -78,7 +78,8 @@ TEST(WebcamDevice, FunctionGroupIadsDeclared) {
     EXPECT_EQ(uac_iad->bInterfaceCount, 2);
     EXPECT_EQ(uac_iad->bFunctionClass, 0x01); // CC_AUDIO
     EXPECT_EQ(uac_iad->bFunctionSubClass, 0); // 音频无 collection 子类概念
-    EXPECT_EQ(uac_iad->iFunction, env.device->interfaces[2].handler->get_string_interface_value());
+    EXPECT_EQ(uac_iad->iFunction,
+              dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(2))->get_string_interface_value());
     // 组内非首接口不声明 IAD
     EXPECT_FALSE(handler->get_interface_association(1).has_value());
     EXPECT_FALSE(handler->get_interface_association(3).has_value());
@@ -101,10 +102,12 @@ TEST(WebcamDevice, EndpointAddressesUnique) {
 
 TEST(WebcamDevice, HandlerTypesCorrect) {
     WebcamTestEnv env;
-    EXPECT_NE(std::dynamic_pointer_cast<UvcVideoControlHandler>(env.device->interfaces[0].handler), nullptr);
-    EXPECT_NE(std::dynamic_pointer_cast<UvcVideoStreamingHandler>(env.device->interfaces[1].handler), nullptr);
-    EXPECT_NE(std::dynamic_pointer_cast<UacAudioControlHandler>(env.device->interfaces[2].handler), nullptr);
-    EXPECT_NE(std::dynamic_pointer_cast<UacAudioStreamingSourceHandler>(env.device->interfaces[3].handler), nullptr);
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(env.device->handler);
+    ASSERT_TRUE(handler);
+    EXPECT_NE(dynamic_cast<UvcVideoControlHandler *>(handler->interface_handler(0)), nullptr);
+    EXPECT_NE(dynamic_cast<UvcVideoStreamingHandler *>(handler->interface_handler(1)), nullptr);
+    EXPECT_NE(dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(2)), nullptr);
+    EXPECT_NE(dynamic_cast<UacAudioStreamingSourceHandler *>(handler->interface_handler(3)), nullptr);
 }
 
 TEST(WebcamDevice, DeviceClassIsIadProtocol) {

@@ -48,7 +48,8 @@ std::error_code RndisFunction::configure_device_handler(VirtualDeviceHandler &ha
     return {};
 }
 
-std::error_code RndisFunction::bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) {
+std::error_code RndisFunction::bind_interfaces(VirtualDeviceHandler &device_handler,
+                                               std::span<UsbInterface *> interfaces, UsbSpeed speed) {
     auto communication = create_communication_handler(*interfaces[0], speed);
     if (!communication) {
         return make_error_code(ErrorType::INVALID_ARG);
@@ -57,6 +58,8 @@ std::error_code RndisFunction::bind_interfaces(std::span<UsbInterface *> interfa
     if (!data) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
+    device_handler.bind_interface(*interfaces[0], communication);
+    device_handler.bind_interface(*interfaces[1], data);
     // 通信接口的 CallManagement/Union 描述符引用数据接口号
     communication->set_data_handler(data.get());
     return {};
@@ -64,13 +67,13 @@ std::error_code RndisFunction::bind_interfaces(std::span<UsbInterface *> interfa
 
 std::shared_ptr<RndisCommunicationInterfaceHandler>
 RndisFunction::create_communication_handler(UsbInterface &interface, UsbSpeed speed) {
-    return interface.with_handler<RndisCommunicationInterfaceHandler>(mac_address, speed);
+    return std::make_shared<RndisCommunicationInterfaceHandler>(interface, mac_address, speed);
 }
 
 std::shared_ptr<RndisDataInterfaceHandler>
 RndisFunction::create_data_handler(UsbInterface &interface,
                                    RndisCommunicationInterfaceHandler *communication) {
-    return interface.with_handler<RndisDataInterfaceHandler>(backend, communication);
+    return std::make_shared<RndisDataInterfaceHandler>(interface, backend, communication);
 }
 
 std::unique_ptr<VirtualFunction> make_rndis_function(NetworkBackend *backend,

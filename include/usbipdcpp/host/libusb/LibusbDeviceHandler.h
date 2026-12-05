@@ -77,7 +77,7 @@ public:
 
 public:
     void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
-                     std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
+                     usbipdcpp::error_code &ec) override;
 
     int tweak_clear_halt_cmd(const SetupPacket &setup_packet);
     int tweak_set_interface_cmd(const SetupPacket &setup_packet);

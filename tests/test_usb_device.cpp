@@ -195,14 +195,14 @@ TEST(TestUsbDevice, MultipleInterfacesFindEndpoint) {
     auto result1 = device->find_ep(0x81);
     ASSERT_TRUE(result1.has_value());
     EXPECT_EQ(result1->first.address, 0x81);
-    ASSERT_TRUE(result1->second.has_value());
+    ASSERT_TRUE(result1->second);
     EXPECT_EQ(result1->second->interface_class, static_cast<std::uint8_t>(ClassCode::HID));
 
     // 在第二个接口找到
     auto result2 = device->find_ep(0x82);
     ASSERT_TRUE(result2.has_value());
     EXPECT_EQ(result2->first.address, 0x82);
-    ASSERT_TRUE(result2->second.has_value());
+    ASSERT_TRUE(result2->second);
     EXPECT_EQ(result2->second->interface_class, static_cast<std::uint8_t>(ClassCode::CDCData));
 }
 

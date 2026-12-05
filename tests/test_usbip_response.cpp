@@ -21,7 +21,7 @@ public:
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 
     void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
-                     std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override {
+                     usbipdcpp::error_code &ec) override {
     }
 };
 
@@ -267,16 +267,14 @@ TEST(TestOpRepImport, DeviceWithMultipleInterfaces) {
                          .interface_subclass = 0x02,
                          .interface_protocol = 0x01,
                          .endpoints = {{UsbEndpoint{
-                                 .address = 0x83, .attributes = 0x03, .max_packet_size = 16, .interval = 255}}},
-                         .handler = nullptr},
+                                 .address = 0x83, .attributes = 0x03, .max_packet_size = 16, .interval = 255}}}},
             UsbInterface{
                     .interface_class = static_cast<std::uint8_t>(ClassCode::CDCData),
                     .interface_subclass = 0x00,
                     .interface_protocol = 0x00,
                     .endpoints =
                             {{UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
-                              UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = 64, .interval = 0}}},
-                    .handler = nullptr}};
+                              UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = 64, .interval = 0}}}}};
 
     auto device = std::make_shared<UsbDevice>(UsbDevice{.path = "/test/cdc_device",
                                                         .busid = "1-2",

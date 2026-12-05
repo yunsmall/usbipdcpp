@@ -45,17 +45,17 @@ TEST(CdcAcmFunction, BuilderBindsHandlersAndRegistersIad) {
     ASSERT_EQ(device.interfaces.size(), 2);
     EXPECT_EQ(device.interfaces[0].interface_number, 0);
     EXPECT_EQ(device.interfaces[1].interface_number, 1);
-    ASSERT_TRUE(device.interfaces[0].handler);
-    ASSERT_TRUE(device.interfaces[1].handler);
-    EXPECT_EQ(device.device_class, 0x02);
-
     auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device.handler);
     ASSERT_TRUE(handler);
+    ASSERT_TRUE(handler->interface_handler(0));
+    ASSERT_TRUE(handler->interface_handler(1));
+    EXPECT_EQ(device.device_class, 0x02);
+
     auto iad = handler->get_interface_association(0);
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFirstInterface, 0);
     EXPECT_EQ(iad->bInterfaceCount, 2);
-    EXPECT_EQ(iad->iFunction, device.interfaces[0].handler->get_string_interface_value());
+    EXPECT_EQ(iad->iFunction, handler->interface_handler(0)->get_string_interface_value());
 }
 
 TEST(CdcAcmFunction, IadIsEmittedBeforeFirstInterface) {

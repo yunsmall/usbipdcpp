@@ -129,7 +129,8 @@ std::error_code UacMicrophoneFunction::configure_device_handler(VirtualDeviceHan
     return {};
 }
 
-std::error_code UacMicrophoneFunction::bind_interfaces(std::span<UsbInterface *> interfaces,
+std::error_code UacMicrophoneFunction::bind_interfaces(VirtualDeviceHandler &device_handler,
+                                                       std::span<UsbInterface *> interfaces,
                                                        UsbSpeed speed) {
     (void) speed;
     if (!source) {
@@ -143,6 +144,8 @@ std::error_code UacMicrophoneFunction::bind_interfaces(std::span<UsbInterface *>
     if (!streaming) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
+    device_handler.bind_interface(*interfaces[0], control);
+    device_handler.bind_interface(*interfaces[1], streaming);
     auto resolved = config;
     if (resolved.channels == 0) {
         resolved.channels = streaming->get_source()->current_format().channels;
@@ -155,12 +158,12 @@ std::error_code UacMicrophoneFunction::bind_interfaces(std::span<UsbInterface *>
 
 std::shared_ptr<UacAudioControlHandler>
 UacMicrophoneFunction::create_control_handler(UsbInterface &interface) {
-    return interface.with_handler<UacAudioControlHandler>();
+    return std::make_shared<UacAudioControlHandler>(interface);
 }
 
 std::shared_ptr<UacAudioStreamingSourceHandler>
 UacMicrophoneFunction::create_streaming_handler(UsbInterface &interface) {
-    return interface.with_handler<UacAudioStreamingSourceHandler>(std::move(source));
+    return std::make_shared<UacAudioStreamingSourceHandler>(interface, std::move(source));
 }
 
 UacSpeakerFunction::UacSpeakerFunction(std::unique_ptr<AudioSink> sink, UacDeviceConfig config,
@@ -200,7 +203,8 @@ std::error_code UacSpeakerFunction::configure_device_handler(VirtualDeviceHandle
     return {};
 }
 
-std::error_code UacSpeakerFunction::bind_interfaces(std::span<UsbInterface *> interfaces,
+std::error_code UacSpeakerFunction::bind_interfaces(VirtualDeviceHandler &device_handler,
+                                                    std::span<UsbInterface *> interfaces,
                                                     UsbSpeed speed) {
     (void) speed;
     if (!sink) {
@@ -214,6 +218,8 @@ std::error_code UacSpeakerFunction::bind_interfaces(std::span<UsbInterface *> in
     if (!streaming) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
+    device_handler.bind_interface(*interfaces[0], control);
+    device_handler.bind_interface(*interfaces[1], streaming);
     auto resolved = config;
     // 扬声器工厂强制 USB streaming 输入终端：AC 拓扑方向由 input_terminal_type
     // 决定，调用方漏传会生成麦克风拓扑（IT=mic/OT=USB streaming）配 OUT 数据
@@ -230,12 +236,12 @@ std::error_code UacSpeakerFunction::bind_interfaces(std::span<UsbInterface *> in
 
 std::shared_ptr<UacAudioControlHandler>
 UacSpeakerFunction::create_control_handler(UsbInterface &interface) {
-    return interface.with_handler<UacAudioControlHandler>();
+    return std::make_shared<UacAudioControlHandler>(interface);
 }
 
 std::shared_ptr<UacAudioStreamingSinkHandler>
 UacSpeakerFunction::create_streaming_handler(UsbInterface &interface) {
-    return interface.with_handler<UacAudioStreamingSinkHandler>(std::move(sink));
+    return std::make_shared<UacAudioStreamingSinkHandler>(interface, std::move(sink));
 }
 
 std::unique_ptr<VirtualFunction> make_uac_microphone_function(std::unique_ptr<AudioSource> source,

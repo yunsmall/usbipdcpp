@@ -11,7 +11,6 @@
 
 namespace usbipdcpp {
 struct UsbEndpoint;
-struct UsbInterface;
 struct SetupPacket;
 
 class TransferResponder;
@@ -40,12 +39,11 @@ public:
      * @param request 传输无关的请求描述（id/端点/长度/setup/等时包数）
      * @param source 本次 URB 的字节源（payload + 等时描述符），按需读取
      * @param ep 端点信息
-     * @param interface 可选的接口信息（非控制传输必须有）
      * @param ec 错误码
      * @note 返回前必须把需要的字节从 source 读走；未读完的由传输适配器收尾丢弃
      */
     virtual void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
-                             std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) = 0;
+                             usbipdcpp::error_code &ec) = 0;
 
     /**
      * @brief 新的客户端连接时会调这个函数，可以阻塞。子类实现时请在函数开头调用这个函数

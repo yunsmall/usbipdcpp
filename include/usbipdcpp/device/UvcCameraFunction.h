@@ -59,7 +59,8 @@ public:
         return "UVC Camera";
     }
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override;
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler, std::span<UsbInterface *> interfaces,
+                                    UsbSpeed speed) override;
 
 protected:
     [[nodiscard]] virtual std::shared_ptr<UvcVideoControlHandler>

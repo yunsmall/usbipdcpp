@@ -130,7 +130,7 @@ TEST(TestUacMicrophoneStream, FullSpeedPacketSizeFollowsBInterval) {
     fx.dh->on_new_connection(stub, ec);
     ASSERT_FALSE(ec);
 
-    auto *as = dynamic_cast<UacAudioStreamingSourceHandler *>(fx.device->interfaces[1].handler.get());
+    auto *as = dynamic_cast<UacAudioStreamingSourceHandler *>(fx.dh->interface_handler(1));
     ASSERT_NE(as, nullptr);
     std::uint32_t status = 0;
     as->request_set_interface(1, &status); // 开流
@@ -142,7 +142,7 @@ TEST(TestUacMicrophoneStream, FullSpeedPacketSizeFollowsBInterval) {
             {.offset = 0, .length = 512, .actual_length = 0, .status = 0},
             {.offset = 512, .length = 512, .actual_length = 0, .status = 0},
     };
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_in, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_in, ec);
     ASSERT_FALSE(ec);
 
     // 调度器按数据时长（1024B / 96000B/s ≈ 10.7ms）延迟应答。等待期间不能
@@ -167,7 +167,7 @@ TEST(TestUacMicrophoneStream, VolumeControlScalesPcm) {
     fx.dh->on_new_connection(stub, ec);
     ASSERT_FALSE(ec);
 
-    auto *as = dynamic_cast<UacAudioStreamingSourceHandler *>(fx.device->interfaces[1].handler.get());
+    auto *as = dynamic_cast<UacAudioStreamingSourceHandler *>(fx.dh->interface_handler(1));
     ASSERT_NE(as, nullptr);
     std::uint32_t status = 0;
     as->request_set_interface(1, &status);
@@ -185,7 +185,7 @@ TEST(TestUacMicrophoneStream, VolumeControlScalesPcm) {
     const data_type vol_data = {static_cast<std::uint8_t>(target_db & 0xFF),
                                 static_cast<std::uint8_t>((target_db >> 8) & 0xFF)};
     deliver_urb(fx.dh, make_cmd_submit(101, 0x00, UsbIpDirection::Out, 2, vol_setup, vol_data),
-                       fx.device->ep0_in, std::nullopt, ec);
+                       fx.device->ep0_in, ec);
     ASSERT_FALSE(ec);
 
     auto submit = make_cmd_submit(2, 0x01, UsbIpDirection::In, 1024, {}, {}, 2);
@@ -193,7 +193,7 @@ TEST(TestUacMicrophoneStream, VolumeControlScalesPcm) {
             {.offset = 0, .length = 512, .actual_length = 0, .status = 0},
             {.offset = 512, .length = 512, .actual_length = 0, .status = 0},
     };
-    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_in, fx.device->interfaces[1], ec);
+    deliver_urb(fx.dh, std::move(submit), fx.ep_iso_in, ec);
     ASSERT_FALSE(ec);
 
     // 等调度线程填充完再断连（join 调度线程后才能安全读 stub）
@@ -230,7 +230,7 @@ namespace {
 class ForeignDeviceHandler : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
-    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
+    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint,
                      usbipdcpp::error_code &) override {
     }
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
@@ -249,9 +249,8 @@ TEST(TestUacMicrophoneStream, SetupRejectsForeignDeviceHandler) {
         return attach_function(*device, function, 0);
     }();
     EXPECT_EQ(err, make_error_code(ErrorType::INVALID_ARG));
-    // 失败发生在装配任何接口之前：不能留下半装配状态
-    EXPECT_EQ(device->interfaces[0].handler, nullptr);
-    EXPECT_EQ(device->interfaces[1].handler, nullptr);
+    // 失败发生在装配任何接口之前：设备上仍是原来的 foreign handler
+    EXPECT_EQ(dynamic_cast<VirtualDeviceHandler *>(device->handler.get()), nullptr);
 
     auto err_speaker = [&] {
         UacSpeakerFunction function(nullptr);

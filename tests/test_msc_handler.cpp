@@ -50,9 +50,10 @@ MscFixture make_msc_device(std::unique_ptr<StorageBackend> backend,
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::High),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::High),
     });
-    auto msc = device->interfaces[0].with_handler<MscBulkOnlyHandler>(std::move(backend),
-                                                                      std::move(config), read_only);
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    auto msc = device_handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend),
+                                                                  std::move(config), read_only);
+    device_handler->setup_interface_handlers();
     auto &intf = device->interfaces[0];
     return {device, msc.get(), intf.endpoints[0][0], intf.endpoints[0][1]};
 }

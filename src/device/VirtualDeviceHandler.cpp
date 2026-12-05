@@ -124,7 +124,7 @@ SsEndpointCompanionDesc make_ss_endpoint_companion(const UsbEndpoint &endpoint, 
 } // namespace
 
 void VirtualDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
-                                       std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) {
+                                       usbipdcpp::error_code &ec) {
     auto seqnum = request.id;
     auto transfer_flags = request.transfer_flags;
     auto transfer_buffer_length = request.transfer_buffer_length;
@@ -144,15 +144,14 @@ void VirtualDeviceHandler::receive_urb(const TransferRequest &request, TransferS
         return;
     }
 
-    dispatch_urb(request, seqnum, ep, interface, transfer_flags, transfer_buffer_length, setup_packet,
+    dispatch_urb(request, seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet,
                  std::move(transfer), ec);
 }
 
 void VirtualDeviceHandler::dispatch_urb(const TransferRequest &request, std::uint32_t seqnum,
-                                        const UsbEndpoint &ep, std::optional<UsbInterface> &interface,
-                                        std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
-                                        const SetupPacket &setup_packet, TransferHandle transfer,
-                                        usbipdcpp::error_code &ec) {
+                                        const UsbEndpoint &ep, std::uint32_t transfer_flags,
+                                        std::uint32_t transfer_buffer_length, const SetupPacket &setup_packet,
+                                        TransferHandle transfer, usbipdcpp::error_code &ec) {
     // 控制传输较少，Bulk/Interrupt 更常见
     // bmAttributes 只取 bit0-1 传输类型，bit2-3 是 ISO sync type，bit4-5 是 usage type
     const auto xfer_type = ep.attributes & 0x03;
@@ -162,31 +161,37 @@ void VirtualDeviceHandler::dispatch_urb(const TransferRequest &request, std::uin
         handle_control_urb(seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet, std::move(transfer),
                            ec);
     }
-    else if (interface.has_value()) [[likely]] {
-        auto &intf = interface.value();
+    else {
+        // 端点地址 → 接口处理器在 setup_interface_handlers 里登记好，热路径
+        // 只做一次数组下标；端点存在但接口没绑定处理器时按 STALL 应答
+        auto *handler = handler_for_endpoint(ep.address);
+        if (!handler) [[unlikely]] {
+            SPDLOG_ERROR("端点{:02x}所在的接口没注册handler", ep.address);
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
+            return;
+        }
         // 端点被 halt 后，该端点上的所有非控制 URB 直接以 -EPIPE 完成，
         // 不交给设备处理（USB 2.0 §9.4.5；驱动出错恢复时会先
         // CLEAR_FEATURE 再重新提交，依赖这个 STALL 行为）
-        if (intf.handler && intf.handler->is_endpoint_halted(ep.address)) {
+        if (handler->is_endpoint_halted(ep.address)) {
             SPDLOG_DEBUG("端点{:02x}处于 HALT，URB 直接回 EPIPE", ep.address);
-            responder->submit(TransferCompletion::stalled(
-                    seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
             return;
         }
         // Bulk 和 Interrupt 最常见
         if (xfer_type == static_cast<std::uint8_t>(EndpointAttributes::Bulk)) [[likely]] {
             SPDLOG_TRACE("块传输 ep={:02x} len={}", ep.address, transfer_buffer_length);
-            handle_bulk_transfer(seqnum, ep, intf, transfer_flags, transfer_buffer_length, std::move(transfer), ec);
+            handle_bulk_transfer(seqnum, ep, handler, transfer_flags, transfer_buffer_length, std::move(transfer), ec);
         }
         else if (xfer_type == static_cast<std::uint8_t>(EndpointAttributes::Interrupt)) {
             SPDLOG_TRACE("中断传输 ep={:02x} len={}", ep.address, transfer_buffer_length);
-            handle_interrupt_transfer(seqnum, ep, intf, transfer_flags, transfer_buffer_length, std::move(transfer),
-                                      ec);
+            handle_interrupt_transfer(seqnum, ep, handler, transfer_flags, transfer_buffer_length,
+                                      std::move(transfer), ec);
         }
         else if (xfer_type == static_cast<std::uint8_t>(EndpointAttributes::Isochronous)) {
             SPDLOG_TRACE("等时传输 ep={:02x} len={} iso_packets={}", ep.address, transfer_buffer_length,
                         request.number_of_packets);
-            handle_isochronous_transfer(seqnum, ep, intf, transfer_flags, transfer_buffer_length,
+            handle_isochronous_transfer(seqnum, ep, handler, transfer_flags, transfer_buffer_length,
                                         std::move(transfer), request.iso_packet_count(), ec);
         }
         else [[unlikely]] {
@@ -196,35 +201,32 @@ void VirtualDeviceHandler::dispatch_urb(const TransferRequest &request, std::uin
             ec = make_error_code(ErrorType::INVALID_ARG);
         }
     }
-    else [[unlikely]] {
-        // 走到这里说明调用方违反约定（Session 的 find_ep 必然带出目标接口）。
-        // 这是内部错误而不是可恢复的单个 URB 失败：ec 非 0 会让 Session
-        // 置 receiver_ec 并结束会话（连接关闭时主机 URB 随之完成），
-        // 因此刻意不回 RET_SUBMIT，也不伪造可重试的 EPIPE
-        SPDLOG_ERROR("非控制传输却不存在目标接口");
-        ec = make_error_code(ErrorType::INTERNAL_ERROR);
-    }
 }
 
 void VirtualDeviceHandler::setup_interface_handlers() {
-    // 将各接口的 TransferOperator 注册到设备级路由表，按端点分发
+    // 将各接口的 TransferOperator 注册到设备级路由表，按端点分发；
+    // 同时建立端点/接口号 → handler 的直接索引表
     auto *device_op = static_cast<VirtualDeviceTransferOperator *>(get_transfer_operator());
 
-    for (auto &intf: handle_device.interfaces) {
-        if (intf.handler) {
-            auto *virtual_handler = intf.handler.get();
-            virtual_handler->set_device_handler(this);
-            // 接口所需的字符串（iInterface、MAC 等）在这里登记进设备字符串池
-            virtual_handler->register_strings(string_pool);
-            // 把接口级 TransferOperator 注册到该接口所有 alt 的所有端点
-            auto *if_op = virtual_handler->get_transfer_operator();
-            for (auto &alt_eps: intf.endpoints) {
-                for (auto &ep: alt_eps) {
-                    device_op->register_endpoint_operator(ep.address, if_op);
-                }
-            }
-            virtual_handler->on_setup_interface_handlers();
+    for (std::size_t index = 0; index < interface_handlers.size(); ++index) {
+        auto &intf = handle_device.interfaces[index];
+        auto *virtual_handler = interface_handlers[index].get();
+        if (!virtual_handler) {
+            continue;
         }
+        virtual_handler->set_device_handler(this);
+        // 接口所需的字符串（iInterface、MAC 等）在这里登记进设备字符串池
+        virtual_handler->register_strings(string_pool);
+        // 把接口级 TransferOperator 注册到该接口所有 alt 的所有端点
+        auto *if_op = virtual_handler->get_transfer_operator();
+        for (auto &alt_eps: intf.endpoints) {
+            for (auto &ep: alt_eps) {
+                device_op->register_endpoint_operator(ep.address, if_op);
+                endpoint_handlers[ep.address] = virtual_handler;
+            }
+        }
+        interface_number_handlers[intf.interface_number] = virtual_handler;
+        virtual_handler->on_setup_interface_handlers();
     }
 }
 
@@ -271,8 +273,10 @@ std::optional<IadDesc> VirtualDeviceHandler::get_interface_association(
                 // iFunction 未显式指定时取功能首个接口的 iInterface：UVC/UAC
                 // 规范要求两者一致，而字符串索引要到 setup_interface_handlers
                 // 才分配，所以在这里（生成描述符时）现取
-                if (iad.iFunction == 0 && intf.handler) {
-                    iad.iFunction = intf.handler->get_string_interface_value();
+                if (iad.iFunction == 0) {
+                    if (auto *handler = handler_for_interface(intf.interface_number)) {
+                        iad.iFunction = handler->get_string_interface_value();
+                    }
                 }
                 break;
             }
@@ -293,34 +297,35 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
     if (use_transfer_scheduler) {
         transfer_scheduler.start();
     }
-    for (auto &intf: handle_device.interfaces) {
-        if (intf.handler) {
-            intf.handler->on_new_connection(current_session, ec);
-            if (ec) {
-                // 先停调度线程再回滚接口：调度线程可能正在执行前面接口提交的
-                // processor（如 UAC 的 process_iso_in/out），先让接口
-                // on_disconnection 清状态会让它们读到半清理状态（正常断连路径
-                // 也是这个顺序，见 on_disconnection）
-                if (use_transfer_scheduler) {
-                    transfer_scheduler.stop();
-                }
-                // 子接口连接建立失败：回滚前面已成功建连的接口（它们可能已启动
-                // 发送线程，不通知断开会留下运行中的线程，析构时 join 卡死），
-                // 再撤销基类已注册的 session 指针，防止残留指向即将析构的
-                // Session（use-after-free，见 AbstDeviceHandler::register_session 注释）
-                error_code rollback_ec;
-                for (auto &done: handle_device.interfaces) {
-                    if (done.handler)
-                        done.handler->on_disconnection(rollback_ec);
+    for (std::size_t index = 0; index < interface_handlers.size(); ++index) {
+        auto *handler = interface_handlers[index].get();
+        if (!handler) {
+            continue;
+        }
+        handler->on_new_connection(current_session, ec);
+        if (ec) {
+            // 先停调度线程再回滚接口：调度线程可能正在执行前面接口提交的
+            // processor（如 UAC 的 process_iso_in/out），先让接口
+            // on_disconnection 清状态会让它们读到半清理状态（正常断连路径
+            // 也是这个顺序，见 on_disconnection）
+            if (use_transfer_scheduler) {
+                transfer_scheduler.stop();
+            }
+            // 子接口连接建立失败：回滚前面已成功建连的接口（它们可能已启动
+            // 发送线程，不通知断开会留下运行中的线程，析构时 join 卡死），
+            // 再撤销基类已注册的 session 指针，防止残留指向即将析构的
+            // Session（use-after-free，见 AbstDeviceHandler::register_session 注释）
+            error_code rollback_ec;
+            for (std::size_t done = 0; done <= index; ++done) {
+                if (auto *done_handler = interface_handlers[done].get()) {
                     // 失败接口自己也要回滚：它的 on_new_connection 已经设置了
                     // responder（并可能启动了线程/定时器），不清理会留下指向即将
                     // 析构 Session 的悬垂指针
-                    if (&done == &intf)
-                        break;
+                    done_handler->on_disconnection(rollback_ec);
                 }
-                remove_responder();
-                break;
             }
+            remove_responder();
+            break;
         }
     }
 }
@@ -331,13 +336,13 @@ void VirtualDeviceHandler::on_disconnection(error_code &ec) {
     if (use_transfer_scheduler) {
         transfer_scheduler.stop();
     }
-    for (auto &intf: handle_device.interfaces) {
-        if (intf.handler) {
+    for (auto &holder: interface_handlers) {
+        if (auto *handler = holder.get()) {
             // 每个 handler 用独立错误码：传入的既有错误（如 EOF 断开）不污染
             // 判断；出错也不中断——各接口清理相互独立（如 AC 失败时 AS 的
             // WAV 回填仍要执行），一个失败不影响其他接口的收尾
             usbipdcpp::error_code handler_ec;
-            intf.handler->on_disconnection(handler_ec);
+            handler->on_disconnection(handler_ec);
             if (handler_ec) {
                 SPDLOG_WARN("接口 handler on_disconnection 出错：{}", handler_ec.message());
             }
@@ -450,17 +455,17 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                                 device_status &= static_cast<std::uint16_t>(
                                         ~(DEVICE_STATUS_U1_ENABLE | DEVICE_STATUS_U2_ENABLE |
                                           DEVICE_STATUS_LTM_ENABLE));
-                                for (auto &intf: handle_device.interfaces) {
+                                for (std::size_t index = 0; index < interface_handlers.size(); ++index) {
                                     // USB 2.0 §9.6.5：接口的默认设置恒为 alt 0；
                                     // §9.1.1.5：配置/切换 alternate setting 会把受影响
                                     // 接口里端点的状态与配置值复位到默认值
-                                    intf.current_altsetting = 0;
-                                    if (intf.handler) {
+                                    handle_device.interfaces[index].current_altsetting = 0;
+                                    if (auto *handler = interface_handlers[index].get()) {
                                         std::uint32_t alt_status = 0;
-                                        intf.handler->request_set_interface(0, &alt_status);
+                                        handler->request_set_interface(0, &alt_status);
                                         // USB 2.0 §9.4.5：SetConfiguration() 之后所有端点
                                         // 的 Halt 必须清零，即使配置与当前相同
-                                        intf.handler->reset_endpoint_halt_state();
+                                        handler->reset_endpoint_halt_state();
                                     }
                                 }
                             }
@@ -599,7 +604,7 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                             TransferCompletion::stalled(seqnum, 0));
                     return;
                 }
-                auto handler = interface->handler;
+                auto *handler = handler_for_interface(interface->interface_number);
                 if (handler) {
                     StandardRequest std_request = static_cast<StandardRequest>(setup_packet.calc_standard_request());
                     if (setup_packet.is_out()) {
@@ -723,11 +728,8 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                 // （内核用 (w_index & 0x80) >> 3 | (w_index & 0x0f) 取端点号）
                 auto find_ret = handle_device.find_ep(setup_packet.index);
                 if (find_ret) [[likely]] {
-                    // auto &target_ep = find_ret->first;
-                    auto &intf = find_ret->second;
-                    if (intf) [[likely]] {
-                        auto handler = intf->handler;
-                        if (handler) [[likely]] {
+                    auto *handler = handler_for_endpoint(find_ret->first.address);
+                    if (handler) [[likely]] {
                             StandardRequest std_request =
                                     static_cast<StandardRequest>(setup_packet.calc_standard_request());
                             if (setup_packet.is_out()) {
@@ -813,15 +815,6 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                             return;
                         }
                     }
-                    else {
-                        SPDLOG_ERROR("端点{:04x}没有对应的接口", setup_packet.value);
-                        ec = make_error_code(ErrorType::INVALID_ARG);
-                        // transfer 析构时自动释放
-                        responder->submit(
-                                TransferCompletion::stalled(seqnum, 0));
-                        return;
-                    }
-                }
                 else {
                     // USB 2.0 §9.4.1/§9.4.5：引用不存在的端点必须回 Request Error。
                     // 控制传输必须有应答，漏掉 RET_SUBMIT 会让主机的 URB 永久挂起
@@ -867,7 +860,7 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                             TransferCompletion::stalled(seqnum, 0));
                     return;
                 }
-                auto handler = interface->handler;
+                auto *handler = handler_for_interface(interface->interface_number);
                 if (handler) {
                     handler->handle_non_standard_request_type_control_urb(
                             seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet, std::move(transfer), ec);
@@ -886,24 +879,14 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                 SPDLOG_TRACE("发给{}号地址端口的非标准控制传输包", setup_packet.index);
                 auto find_ret = handle_device.find_ep(setup_packet.index);
                 if (find_ret) {
-                    auto &intf = find_ret->second;
-                    if (intf) [[likely]] {
-                        auto handler = intf->handler;
-                        if (handler) [[likely]] {
-                            handler->handle_non_standard_request_type_control_urb_to_endpoint(
-                                    seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet,
-                                    std::move(transfer), ec);
-                        }
-                        else {
-                            SPDLOG_ERROR("端点{:04x}所在的接口没注册对应handler", setup_packet.index);
-                            ec = make_error_code(ErrorType::INVALID_ARG);
-                            responder->submit(
-                                    TransferCompletion::stalled(seqnum, 0));
-                            return;
-                        }
+                    auto *handler = handler_for_endpoint(find_ret->first.address);
+                    if (handler) [[likely]] {
+                        handler->handle_non_standard_request_type_control_urb_to_endpoint(
+                                seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet,
+                                std::move(transfer), ec);
                     }
                     else {
-                        SPDLOG_ERROR("端点{:04x}没有对应的接口", setup_packet.index);
+                        SPDLOG_ERROR("端点{:04x}所在的接口没注册对应handler", setup_packet.index);
                         ec = make_error_code(ErrorType::INVALID_ARG);
                         responder->submit(
                                 TransferCompletion::stalled(seqnum, 0));
@@ -936,49 +919,26 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
     }
 }
 
-void VirtualDeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, UsbInterface &interface,
-                                                std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
-                                                TransferHandle transfer, std::error_code &ec) {
-    if (interface.handler) [[likely]] {
-        interface.handler->handle_bulk_transfer(seqnum, ep, transfer_flags, transfer_buffer_length, std::move(transfer),
-                                                ec);
-    }
-    else {
-        SPDLOG_ERROR("端点{:04x}所在的接口没注册handler", ep.address);
-        // transfer 析构时自动释放
-        responder->submit(TransferCompletion::stalled(seqnum, 0));
-    }
+void VirtualDeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
+                                                VirtualInterfaceHandler *handler, std::uint32_t transfer_flags,
+                                                std::uint32_t transfer_buffer_length, TransferHandle transfer,
+                                                std::error_code &ec) {
+    handler->handle_bulk_transfer(seqnum, ep, transfer_flags, transfer_buffer_length, std::move(transfer), ec);
 }
 
 void VirtualDeviceHandler::handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                     UsbInterface &interface, std::uint32_t transfer_flags,
+                                                     VirtualInterfaceHandler *handler, std::uint32_t transfer_flags,
                                                      std::uint32_t transfer_buffer_length, TransferHandle transfer,
                                                      std::error_code &ec) {
-
-    if (interface.handler) [[likely]] {
-        interface.handler->handle_interrupt_transfer(seqnum, ep, transfer_flags, transfer_buffer_length,
-                                                     std::move(transfer), ec);
-    }
-    else {
-        SPDLOG_ERROR("端点{:04x}所在的接口没注册handler", ep.address);
-        // transfer 析构时自动释放
-        responder->submit(TransferCompletion::stalled(seqnum, 0));
-    }
+    handler->handle_interrupt_transfer(seqnum, ep, transfer_flags, transfer_buffer_length, std::move(transfer), ec);
 }
 
 void VirtualDeviceHandler::handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                       UsbInterface &interface, std::uint32_t transfer_flags,
+                                                       VirtualInterfaceHandler *handler, std::uint32_t transfer_flags,
                                                        std::uint32_t transfer_buffer_length, TransferHandle transfer,
                                                        int num_iso_packets, std::error_code &ec) {
-    if (interface.handler) [[likely]] {
-        interface.handler->handle_isochronous_transfer(seqnum, ep, transfer_flags, transfer_buffer_length,
-                                                       std::move(transfer), num_iso_packets, ec);
-    }
-    else {
-        SPDLOG_ERROR("端点{:04x}所在的接口没注册handler", ep.address);
-        // transfer 析构时自动释放
-        responder->submit(TransferCompletion::stalled(seqnum, 0));
-    }
+    handler->handle_isochronous_transfer(seqnum, ep, transfer_flags, transfer_buffer_length, std::move(transfer),
+                                         num_iso_packets, ec);
 }
 
 CancelResult VirtualDeviceHandler::cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) {
@@ -991,8 +951,8 @@ CancelResult VirtualDeviceHandler::cancel_transfer(std::uint32_t transfer_id, st
     if (use_transfer_scheduler && transfer_scheduler.cancel(transfer_id)) {
         return CancelResult::Cancelled;
     }
-    for (auto &interface: handle_device.interfaces) {
-        if (interface.handler && interface.handler->cancel_pending_urb(transfer_id)) {
+    for (auto &holder: interface_handlers) {
+        if (holder && holder->cancel_pending_urb(transfer_id)) {
             return CancelResult::Cancelled;
         }
     }
@@ -1146,23 +1106,25 @@ UsbInterface *VirtualDeviceHandler::find_interface_by_number(std::uint16_t inter
 
 std::uint8_t VirtualDeviceHandler::request_get_interface(std::uint16_t intf, std::uint32_t *p_status) {
     auto *interface = find_interface_by_number(intf);
-    if (!interface || !interface->handler) {
+    auto *handler = interface ? handler_for_interface(interface->interface_number) : nullptr;
+    if (!handler) {
         SPDLOG_ERROR("接口{}不存在或未注册handler，无法处理", intf);
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
         return -1;
     }
-    return interface->handler->request_get_interface(p_status);
+    return handler->request_get_interface(p_status);
 }
 
 void VirtualDeviceHandler::request_set_interface(std::uint16_t alternate_setting, std::uint16_t intf,
                                                  std::uint32_t *p_status) {
     auto *interface = find_interface_by_number(intf);
-    if (!interface || !interface->handler) {
+    auto *handler = interface ? handler_for_interface(interface->interface_number) : nullptr;
+    if (!handler) {
         SPDLOG_ERROR("接口{}不存在或未注册handler，无法处理", intf);
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
         return;
     }
-    interface->handler->request_set_interface(alternate_setting, p_status);
+    handler->request_set_interface(alternate_setting, p_status);
     if (*p_status == 0 && alternate_setting < interface->endpoints.size()) {
         interface->current_altsetting = static_cast<std::uint8_t>(alternate_setting);
     }
@@ -1265,12 +1227,13 @@ data_type VirtualDeviceHandler::get_configuration_descriptor(std::uint16_t langu
     // 才分配索引，所以不能要求功能在登记时填好
     for (std::size_t i = 0; i < handle_device.interfaces.size(); i++) {
         auto &intf = handle_device.interfaces[i];
+        auto *handler = interface_handlers[i].get();
         if (const auto registered = get_interface_association(intf.interface_number)) {
             registered->append_to(desc);
         }
         // 接口未注册 handler 时跳过 class-specific 描述符（与 handle_control_urb 的 EPIPE 处理一致）
         auto class_specific_descriptor =
-                intf.handler ? intf.handler->get_class_specific_descriptor() : data_type{};
+                handler ? handler->get_class_specific_descriptor() : data_type{};
 
         auto num_alts = intf.endpoints.size();
         if (num_alts == 0)
@@ -1291,12 +1254,12 @@ data_type VirtualDeviceHandler::get_configuration_descriptor(std::uint16_t langu
                           intf.interface_class, // bInterfaceClass
                           intf.interface_subclass, // bInterfaceSubClass
                           intf.interface_protocol, // bInterfaceProtocol
-                          (intf.handler ? intf.handler->get_string_interface_value() : std::uint8_t{0})} // iInterface
+                          (handler ? handler->get_string_interface_value() : std::uint8_t{0})} // iInterface
                     .append_to(intf_desc);
             // class-specific 描述符默认只放 alt 0（TinyUSB 做法），alt>0 只放端点。
             // 若放所有 alt，UVC 的 config descriptor 会被撑到超过 255 字节导致 Windows 截断解析失败。
             // UAC 的 AS 接口描述符很小且 alt 1 必须有格式描述符，通过 put_class_specific_descriptor_in_all_alts 放行
-            bool all_alts = intf.handler && intf.handler->put_class_specific_descriptor_in_all_alts();
+            bool all_alts = handler && handler->put_class_specific_descriptor_in_all_alts();
             if ((alt == 0 || all_alts) && !class_specific_descriptor.empty()) {
                 intf_desc.insert(intf_desc.end(), class_specific_descriptor.begin(), class_specific_descriptor.end());
             }
@@ -1317,8 +1280,8 @@ data_type VirtualDeviceHandler::get_configuration_descriptor(std::uint16_t langu
 
                 // 端点级类特定描述符由接口 handler 按自己的类规则生成，
                 // 设备级基类只负责拼接（不再特判 UAC/UVC）
-                if (intf.handler) {
-                    auto ep_cs = intf.handler->get_class_specific_endpoint_descriptor(endpoint);
+                if (handler) {
+                    auto ep_cs = handler->get_class_specific_endpoint_descriptor(endpoint);
                     intf_desc.insert(intf_desc.end(), ep_cs.begin(), ep_cs.end());
                 }
             }

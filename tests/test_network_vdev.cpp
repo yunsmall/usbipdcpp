@@ -54,8 +54,8 @@ std::shared_ptr<UsbDevice> make_mock_keyboard() {
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    mock_keyboard->interfaces[0].with_handler<KeyboardHandler>();
     auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->bind_interface<KeyboardHandler>(0);
     device_handler->setup_interface_handlers();
     return mock_keyboard;
 }

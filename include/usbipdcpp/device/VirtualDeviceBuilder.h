@@ -40,7 +40,7 @@ struct VirtualDeviceBuildResult {
  * 负责：按功能顺序拼接接口并连续编号、仲裁设备级类信息、创建/校验设备级
  * handler、逐个功能绑定、统一调用一次 setup_interface_handlers，并校验
  * 端点地址冲突和功能能力要求。调用方不再接触 interface_number、
- * with_handler、set_xxx_handler、setup 顺序和 IAD 登记。
+ * bind_interface、set_xxx_handler、setup 顺序和 IAD 登记。
  *
  * 单接口功能和多接口功能走同一入口；需要特殊 handler 或厂商私有逻辑时，
  * 用 with_device_handler 注入设备级 handler，或直接使用 make_interface +

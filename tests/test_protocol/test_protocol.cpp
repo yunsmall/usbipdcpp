@@ -24,7 +24,6 @@ public:
     void receive_urb(const TransferRequest &request,
                      TransferSource &source,
                      UsbEndpoint ep,
-                     std::optional<UsbInterface> interface,
                      usbipdcpp::error_code &ec) override {}
 };
 

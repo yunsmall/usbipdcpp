@@ -20,7 +20,7 @@ public:
 
 protected:
     std::shared_ptr<CdcAcmDataInterfaceHandler> create_data_handler(UsbInterface &interface) override {
-        return interface.with_handler<ThrottleCdcAcmDataInterfaceHandler>(limit_bytes, window_ms);
+        return std::make_shared<ThrottleCdcAcmDataInterfaceHandler>(interface, limit_bytes, window_ms);
     }
 
 private:

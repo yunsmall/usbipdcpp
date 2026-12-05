@@ -16,11 +16,11 @@ class MockCdcAcmFunction : public CdcAcmFunction {
 protected:
     std::shared_ptr<CdcAcmCommunicationInterfaceHandler>
     create_communication_handler(UsbInterface &interface) override {
-        return interface.with_handler<MockCdcAcmCommunicationInterfaceHandler>();
+        return std::make_shared<MockCdcAcmCommunicationInterfaceHandler>(interface);
     }
 
     std::shared_ptr<CdcAcmDataInterfaceHandler> create_data_handler(UsbInterface &interface) override {
-        return interface.with_handler<MockCdcAcmDataInterfaceHandler>();
+        return std::make_shared<MockCdcAcmDataInterfaceHandler>(interface);
     }
 };
 

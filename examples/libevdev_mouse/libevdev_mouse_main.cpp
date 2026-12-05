@@ -76,12 +76,11 @@ int main(int argc, char **argv) {
 
         auto libevdev_mouse = UsbDevice::make(busid, 0x1234, 0x5678, interfaces, 1, 1, 0, "/usbipdcpp/libevdev_mouse",
                                           UsbSpeed::Low, 0xabcd);
-        libevdev_mouse->interfaces[0].with_handler<LibevdevMouseInterfaceHandler>();
         auto device_handler = libevdev_mouse->with_handler<SimpleVirtualDeviceHandler>();
+        auto mouse_handler = device_handler->bind_interface<LibevdevMouseInterfaceHandler>(0);
         device_handler->setup_interface_handlers();
 
-        LibevdevMouseInterfaceHandler &mouse_interface_handler =
-                *std::static_pointer_cast<LibevdevMouseInterfaceHandler>(libevdev_mouse->interfaces[0].handler);
+        LibevdevMouseInterfaceHandler &mouse_interface_handler = *mouse_handler;
 
         Server server;
 

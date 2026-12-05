@@ -17,11 +17,9 @@ std::shared_ptr<usbipdcpp::UsbDevice> DeviceFactory::create_simple_device(int in
                                              generate_product_id(index), std::move(interfaces),
                                              1, static_cast<std::uint32_t>(index), 0, generate_path(index));
 
-    // 为接口设置示例自己的处理器（覆盖描述符模板语义）
-    device->interfaces[0].with_handler<SimpleHidInterfaceHandler>();
-
-    // 为设备设置处理器
+    // 为设备设置处理器，再把示例自己的接口处理器绑定上去（覆盖描述符模板语义）
     auto device_handler = device->with_handler<SimpleDeviceHandler>();
+    device_handler->bind_interface<SimpleHidInterfaceHandler>(0);
     device_handler->setup_interface_handlers();
 
     SPDLOG_INFO("Created device {}: VID={:04x} PID={:04x} busid={}", index, generate_vendor_id(index),

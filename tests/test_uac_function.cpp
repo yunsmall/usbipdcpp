@@ -50,15 +50,15 @@ TEST(UacMicrophoneFunction, BuilderBindsControlAndStreamingHandlers) {
 
     const auto &device = *build.device;
     ASSERT_EQ(device.interfaces.size(), 2);
-    EXPECT_TRUE(std::dynamic_pointer_cast<UacAudioControlHandler>(device.interfaces[0].handler));
-    EXPECT_TRUE(std::dynamic_pointer_cast<UacAudioStreamingSourceHandler>(device.interfaces[1].handler));
-
     auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device.handler);
     ASSERT_TRUE(handler);
+    EXPECT_TRUE(dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(0)));
+    EXPECT_TRUE(dynamic_cast<UacAudioStreamingSourceHandler *>(handler->interface_handler(1)));
+
     auto iad = handler->get_interface_association(0);
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFirstInterface, 0);
-    EXPECT_EQ(iad->iFunction, device.interfaces[0].handler->get_string_interface_value());
+    EXPECT_EQ(iad->iFunction, handler->interface_handler(0)->get_string_interface_value());
 }
 
 TEST(UacSpeakerFunction, InterfaceTemplatesUseAdaptiveOutAndFrameAlignedPacket) {
@@ -89,6 +89,8 @@ TEST(UacSpeakerFunction, BuilderBindsSinkHandler) {
 
     const auto &device = *build.device;
     ASSERT_EQ(device.interfaces.size(), 2);
-    EXPECT_TRUE(std::dynamic_pointer_cast<UacAudioControlHandler>(device.interfaces[0].handler));
-    EXPECT_TRUE(std::dynamic_pointer_cast<UacAudioStreamingSinkHandler>(device.interfaces[1].handler));
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device.handler);
+    ASSERT_TRUE(handler);
+    EXPECT_TRUE(dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(0)));
+    EXPECT_TRUE(dynamic_cast<UacAudioStreamingSinkHandler *>(handler->interface_handler(1)));
 }

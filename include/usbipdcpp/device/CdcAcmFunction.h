@@ -46,7 +46,8 @@ public:
         return "CDC ACM";
     }
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override;
+    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler, std::span<UsbInterface *> interfaces,
+                                    UsbSpeed speed) override;
 
 protected:
     /// 通信接口 handler 工厂（子类可返回带自定义行为的派生 handler）

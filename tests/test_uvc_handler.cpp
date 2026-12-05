@@ -443,7 +443,7 @@ namespace {
 class ForeignDeviceHandler : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
-    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
+    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint,
                      usbipdcpp::error_code &) override {
     }
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
@@ -467,8 +467,8 @@ TEST(TestUvcHandler, SetupRejectsForeignDeviceHandler) {
         return attach_function(*device, function, 0);
     }();
     EXPECT_EQ(err, make_error_code(ErrorType::INVALID_ARG));
-    EXPECT_EQ(device->interfaces[0].handler, nullptr);
-    EXPECT_EQ(device->interfaces[1].handler, nullptr);
+    // 失败发生在装配任何接口之前：设备上仍是原来的 foreign handler
+    EXPECT_EQ(dynamic_cast<VirtualDeviceHandler *>(device->handler.get()), nullptr);
 }
 
 TEST(TestUvcHandler, SharedInterfaceStringIndependentOfArrayOrder) {
@@ -490,8 +490,8 @@ TEST(TestUvcHandler, SharedInterfaceStringIndependentOfArrayOrder) {
     ASSERT_NE(dh, nullptr);
     dh->setup_interface_handlers();
 
-    auto vs_index = device->interfaces[0].handler->get_string_interface_value();
-    auto vc_index = device->interfaces[1].handler->get_string_interface_value();
+    auto vs_index = dh->interface_handler(0)->get_string_interface_value();
+    auto vc_index = dh->interface_handler(1)->get_string_interface_value();
     ASSERT_NE(vs_index, 0);
     EXPECT_EQ(vs_index, vc_index);
 }

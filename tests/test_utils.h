@@ -413,7 +413,7 @@ inline TransferHandle make_transfer(GenericTransferOperator &op, std::uint32_t d
 // 把一条 CMD_SUBMIT 连同它的 payload 交给设备 handler（设备层入口测试用）
 template<typename HandlerPtr>
 void deliver_urb(HandlerPtr handler, UsbIpCommand::UsbIpCmdSubmit cmd, UsbEndpoint ep,
-                 std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) {
+                 usbipdcpp::error_code &ec) {
     std::vector<IsoPacketDescriptor> iso;
     iso.reserve(cmd.iso_descriptors.size());
     for (const auto &d: cmd.iso_descriptors) {
@@ -423,7 +423,7 @@ void deliver_urb(HandlerPtr handler, UsbIpCommand::UsbIpCmdSubmit cmd, UsbEndpoi
                                           .status = d.status});
     }
     MemoryTransferSource source(cmd.data, std::move(iso));
-    handler->receive_urb(to_request(cmd), source, std::move(ep), std::move(interface), ec);
+    handler->receive_urb(to_request(cmd), source, std::move(ep), ec);
 }
 
 }

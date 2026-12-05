@@ -28,10 +28,11 @@ int main(int argc, char **argv) {
     auto mock_mouse = UsbDevice::make(busid, 0x1234, 0x5678,
                                       {RelativeMouseHandler::make_interface(0x81)},
                                       1, 1, 0, "/usbipdcpp/mock_mouse", UsbSpeed::Low, 0xabcd);
-    mock_mouse->interfaces[0].with_handler<RelativeMouseHandler>();
-    mock_mouse->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = mock_mouse->with_handler<SimpleVirtualDeviceHandler>();
+    auto mouse_handler = device_handler->bind_interface<RelativeMouseHandler>(0);
+    device_handler->setup_interface_handlers();
 
-    auto &mouse = *std::static_pointer_cast<RelativeMouseHandler>(mock_mouse->interfaces[0].handler);
+    auto &mouse = *mouse_handler;
 
     Server server;
     server.add_device(std::move(mock_mouse));

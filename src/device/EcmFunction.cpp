@@ -2,6 +2,7 @@
 
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 namespace usbipdcpp {
 
@@ -29,7 +30,8 @@ std::optional<DeviceClassInfo> EcmFunction::device_class() const {
     return DeviceClassInfo{static_cast<std::uint8_t>(ClassCode::CDC), 0, 0};
 }
 
-std::error_code EcmFunction::bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) {
+std::error_code EcmFunction::bind_interfaces(VirtualDeviceHandler &device_handler,
+                                             std::span<UsbInterface *> interfaces, UsbSpeed speed) {
     (void) speed;
     auto communication = create_communication_handler(*interfaces[0]);
     if (!communication) {
@@ -39,6 +41,8 @@ std::error_code EcmFunction::bind_interfaces(std::span<UsbInterface *> interface
     if (!data) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
+    device_handler.bind_interface(*interfaces[0], communication);
+    device_handler.bind_interface(*interfaces[1], data);
     // 通信接口的 Union 描述符引用数据接口号，装配时由 comm 向 data 取
     communication->set_data_handler(data.get());
     return {};
@@ -46,11 +50,11 @@ std::error_code EcmFunction::bind_interfaces(std::span<UsbInterface *> interface
 
 std::shared_ptr<EcmCommunicationInterfaceHandler>
 EcmFunction::create_communication_handler(UsbInterface &interface) {
-    return interface.with_handler<EcmCommunicationInterfaceHandler>(mac_address);
+    return std::make_shared<EcmCommunicationInterfaceHandler>(interface, mac_address);
 }
 
 std::shared_ptr<EcmDataInterfaceHandler> EcmFunction::create_data_handler(UsbInterface &interface) {
-    return interface.with_handler<EcmDataInterfaceHandler>(backend);
+    return std::make_shared<EcmDataInterfaceHandler>(interface, backend);
 }
 
 std::unique_ptr<VirtualFunction> make_ecm_function(NetworkBackend *backend,

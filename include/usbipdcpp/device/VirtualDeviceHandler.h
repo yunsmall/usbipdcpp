@@ -1,7 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <concepts>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/utils/SmallVector.h"
@@ -9,6 +13,7 @@
 #include "usbipdcpp/device/TransferScheduler.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/VirtualDeviceTransferOperator.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 namespace usbipdcpp {
 
@@ -17,7 +22,8 @@ public:
     explicit VirtualDeviceHandler(UsbDevice &handle_device,
                                   const Version &usb_version = {2, 0, 0}) :
         AbstDeviceHandler(handle_device, std::make_unique<VirtualDeviceTransferOperator>()),
-        usb_version(usb_version), transfer_scheduler(static_cast<UsbSpeed>(handle_device.speed)) {
+        usb_version(usb_version), transfer_scheduler(static_cast<UsbSpeed>(handle_device.speed)),
+        interface_handlers(handle_device.interfaces.size()) {
         change_device_ep0_max_size_by_speed();
 
         string_configuration_value = string_pool.new_string(L"Default Configuration");
@@ -28,8 +34,87 @@ public:
 
     ~VirtualDeviceHandler() override = default;
 
+    /**
+     * @brief 为 handle_device.interfaces[index] 构造并绑定接口处理器
+     *
+     * 接口处理器只属于虚拟设备（libusb 后端的 URB 直接由 LibusbDeviceHandler
+     * 处理，没有接口处理器）。创建后由 setup_interface_handlers 统一完成
+     * 设备级初始化与端点路由登记。绑定必须在 setup_interface_handlers 之前
+     * 完成；之后再绑定需要重新调用 setup 才会进入端点/接口号路由表。
+     * @tparam T 接口处理器类型，必须继承 VirtualInterfaceHandler
+     * @tparam Args 传给 T 构造函数（接口引用之后的）参数
+     * @param index 接口在 handle_device.interfaces 中的下标
+     * @param args 构造参数
+     * @return 创建的处理器；下标越界返回空指针
+     */
+    template<typename T, typename... Args>
+        requires std::derived_from<T, VirtualInterfaceHandler>
+    std::shared_ptr<T> bind_interface(std::size_t index, Args &&...args) {
+        if (index >= interface_handlers.size()) {
+            return {};
+        }
+        auto new_handler = std::make_shared<T>(handle_device.interfaces[index], std::forward<Args>(args)...);
+        interface_handlers[index] = new_handler;
+        return new_handler;
+    }
+
+    /**
+     * @brief 按接口对象绑定处理器（接口必须属于本设备）
+     *
+     * 装配函数拿到的是接口指针，用它比下标直观；内部按地址定位下标，
+     * 只在装配阶段调用，不在 URB 热路径上。
+     * @return 创建的处理器；接口不属于本设备时返回空指针
+     */
+    template<typename T, typename... Args>
+        requires std::derived_from<T, VirtualInterfaceHandler>
+    std::shared_ptr<T> bind_interface(UsbInterface &interface, Args &&...args) {
+        for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
+            if (&handle_device.interfaces[index] == &interface) {
+                return bind_interface<T>(index, std::forward<Args>(args)...);
+            }
+        }
+        return {};
+    }
+
+    /**
+     * @brief 挂接一个已构造的接口处理器（装配函数先建 handler、后互连时用）
+     * @param index 接口下标
+     * @param handler 处理器
+     */
+    void bind_interface(std::size_t index, std::shared_ptr<VirtualInterfaceHandler> handler) {
+        if (index < interface_handlers.size() && handler) {
+            interface_handlers[index] = std::move(handler);
+        }
+    }
+
+    /**
+     * @brief 按接口对象挂接已构造的处理器（接口必须属于本设备）
+     * @param interface 接口
+     * @param handler 处理器
+     */
+    void bind_interface(UsbInterface &interface, std::shared_ptr<VirtualInterfaceHandler> handler) {
+        for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
+            if (&handle_device.interfaces[index] == &interface) {
+                bind_interface(index, std::move(handler));
+                return;
+            }
+        }
+    }
+
+    /**
+     * @brief 取某个接口已绑定的处理器
+     * @param index 接口下标
+     * @return 处理器；未绑定或越界返回空指针
+     */
+    [[nodiscard]] VirtualInterfaceHandler *interface_handler(std::size_t index) const {
+        if (index >= interface_handlers.size()) {
+            return nullptr;
+        }
+        return interface_handlers[index].get();
+    }
+
     void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
-                     std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
+                     usbipdcpp::error_code &ec) override;
     /**
      * @brief 新的客户端连接时会调这个函数
      * @param current_session
@@ -90,7 +175,8 @@ public:
      *
      * 对每个已绑定 handler 的接口依次：设置 device_handler、调用
      * register_strings 把接口字符串登记进设备池、注册端点路由、调用
-     * on_setup_interface_handlers。应在设备创建且接口 handler 绑定完成后、导出给服务器
+     * on_setup_interface_handlers。应在设备级 handler 创建、接口 handler 通过
+     * bind_interface 绑定完成后、导出给服务器
      * （Server::add_device）之前调用：register_strings 会写接口 handler 的 string_pool
      * 指针，导出后再调用就与会话线程的读取构成数据竞争。复合设备的辅助函数（UAC/UVC）
      * 会重复调用，字符串登记和端点注册都按幂等处理。
@@ -140,23 +226,32 @@ protected:
 
     // 由 receive_urb 调用，分发给具体的 handle_xxx_transfer
     void dispatch_urb(const TransferRequest &request, std::uint32_t seqnum, const UsbEndpoint &ep,
-                      std::optional<UsbInterface> &interface, std::uint32_t transfer_flags,
-                      std::uint32_t transfer_buffer_length, const SetupPacket &setup_packet, TransferHandle transfer,
-                      usbipdcpp::error_code &ec);
+                      std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
+                      const SetupPacket &setup_packet, TransferHandle transfer, usbipdcpp::error_code &ec);
 
     void handle_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
                             std::uint32_t transfer_buffer_length, const SetupPacket &setup_packet,
                             TransferHandle transfer, std::error_code &ec);
-    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, UsbInterface &interface,
+    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, VirtualInterfaceHandler *handler,
                               std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
                               TransferHandle transfer, std::error_code &ec);
-    void handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, UsbInterface &interface,
+    void handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, VirtualInterfaceHandler *handler,
                                    std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
                                    TransferHandle transfer, std::error_code &ec);
 
-    void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, UsbInterface &interface,
+    void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, VirtualInterfaceHandler *handler,
                                      std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
                                      TransferHandle transfer, int num_iso_packets, std::error_code &ec);
+
+    /// 端点地址 → 接口处理器（setup_interface_handlers 登记，URB 热路径 O(1)）
+    [[nodiscard]] VirtualInterfaceHandler *handler_for_endpoint(std::uint8_t ep_address) const {
+        return endpoint_handlers[ep_address];
+    }
+
+    /// 接口号（bInterfaceNumber）→ 接口处理器（控制请求用，O(1)）
+    [[nodiscard]] VirtualInterfaceHandler *handler_for_interface(std::uint8_t interface_number) const {
+        return interface_number_handlers[interface_number];
+    }
 
     virtual void handle_non_standard_request_type_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep,
                                                               std::uint32_t transfer_flags,
@@ -416,6 +511,13 @@ protected:
     std::uint8_t current_configuration = 0;
 
 private:
+    /// 每个接口的处理器，下标与 handle_device.interfaces 对齐；持有所有权
+    std::vector<std::shared_ptr<VirtualInterfaceHandler>> interface_handlers;
+    /// 端点地址 → 处理器（setup 阶段登记，URB 热路径直接下标访问）
+    std::array<VirtualInterfaceHandler *, 256> endpoint_handlers{};
+    /// 接口号 → 处理器（标准请求按 wIndex 路由）
+    std::array<VirtualInterfaceHandler *, 256> interface_number_handlers{};
+
     /// 已登记的功能接口组（数量通常等于多功能功能个数，很小）
     SmallVector<InterfaceAssociation, 4> interface_associations;
 };

@@ -48,10 +48,9 @@ int main(int argc, char **argv) {
     auto mouse_device = UsbDevice::make(busid, 0x1234, 0x5680,
                                         {AbsoluteMouseHandler::make_interface(0x81)},
                                         1, 1, 0, "/usbipdcpp/absolute_mouse");
-    mouse_device->interfaces[0].with_handler<AbsoluteMouseHandler>();
-    mouse_device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
-
-    auto mouse = std::static_pointer_cast<AbsoluteMouseHandler>(mouse_device->interfaces[0].handler);
+    auto device_handler = mouse_device->with_handler<SimpleVirtualDeviceHandler>();
+    auto mouse = device_handler->bind_interface<AbsoluteMouseHandler>(0);
+    device_handler->setup_interface_handlers();
 
     Server server;
     server.add_device(std::move(mouse_device));

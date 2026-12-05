@@ -39,12 +39,12 @@ TEST(EcmFunction, BuilderBindsHandlersAndRegistersIad) {
 
     const auto &device = *build.device;
     ASSERT_EQ(device.interfaces.size(), 2);
-    ASSERT_TRUE(device.interfaces[0].handler);
-    ASSERT_TRUE(device.interfaces[1].handler);
-    EXPECT_EQ(device.device_class, 0x02);
-
     auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device.handler);
     ASSERT_TRUE(handler);
+    ASSERT_TRUE(handler->interface_handler(0));
+    ASSERT_TRUE(handler->interface_handler(1));
+    EXPECT_EQ(device.device_class, 0x02);
+
     auto iad = handler->get_interface_association(0);
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFirstInterface, 0);

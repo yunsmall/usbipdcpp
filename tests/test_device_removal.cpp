@@ -93,9 +93,9 @@ std::shared_ptr<UsbDevice> make_removable_keyboard(std::shared_ptr<std::atomic_b
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto interface_handler = mock_keyboard->interfaces[0].with_handler<RemovableKeyboardInterfaceHandler>();
-    interface_handler->removed_flag = removed_flag;
     auto device_handler = mock_keyboard->with_handler<RemovableDeviceHandler>();
+    auto interface_handler = device_handler->bind_interface<RemovableKeyboardInterfaceHandler>(0);
+    interface_handler->removed_flag = removed_flag;
     device_handler->removed_flag = removed_flag;
     device_handler->setup_interface_handlers();
     return mock_keyboard;

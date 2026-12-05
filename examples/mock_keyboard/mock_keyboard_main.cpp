@@ -23,10 +23,11 @@ int main(int argc, char **argv) {
     auto mock_keyboard = UsbDevice::make(busid, 0x1234, 0x5679,
                                          {KeyboardHandler::make_interface(0x81)},
                                          1, 1, 0, "/usbipdcpp/mock_keyboard", UsbSpeed::Full, 0xABCD);
-    mock_keyboard->interfaces[0].with_handler<KeyboardHandler>();
-    mock_keyboard->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
+    auto kb_handler = device_handler->bind_interface<KeyboardHandler>(0);
+    device_handler->setup_interface_handlers();
 
-    auto &kb = dynamic_cast<KeyboardHandler &>(*mock_keyboard->interfaces[0].handler);
+    auto &kb = *kb_handler;
 
     Server server;
     server.add_device(std::move(mock_keyboard));

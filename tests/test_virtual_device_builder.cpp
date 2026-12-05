@@ -65,7 +65,8 @@ public:
         return "Dummy";
     }
 
-    std::error_code bind_interfaces(std::span<UsbInterface *> interfaces, UsbSpeed speed) override {
+    std::error_code bind_interfaces(VirtualDeviceHandler &, std::span<UsbInterface *> interfaces,
+                                    UsbSpeed speed) override {
         (void) interfaces;
         (void) speed;
         return {};
@@ -301,7 +302,7 @@ TEST(VirtualDeviceBuilder, AllowsSameEndpointAcrossAlternateSettingsOfOneInterfa
         [[nodiscard]] const char *name() const override {
             return "MultiAlt";
         }
-        std::error_code bind_interfaces(std::span<UsbInterface *>, UsbSpeed) override {
+        std::error_code bind_interfaces(VirtualDeviceHandler &, std::span<UsbInterface *>, UsbSpeed) override {
             return {};
         }
     };

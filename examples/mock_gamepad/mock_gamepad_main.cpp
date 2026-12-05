@@ -25,10 +25,11 @@ int main(int argc, char **argv) {
     auto mock_gamepad = UsbDevice::make(busid, 0x1234, 0x5680,
                                         {GamepadHandler::make_interface(0x81, 0x01)},
                                         1, 1, 0, "/usbipdcpp/mock_gamepad");
-    mock_gamepad->interfaces[0].with_handler<GamepadHandler>();
-    mock_gamepad->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = mock_gamepad->with_handler<SimpleVirtualDeviceHandler>();
+    auto gp_handler = device_handler->bind_interface<GamepadHandler>(0);
+    device_handler->setup_interface_handlers();
 
-    auto &gp = dynamic_cast<GamepadHandler &>(*mock_gamepad->interfaces[0].handler);
+    auto &gp = *gp_handler;
 
     Server server;
     server.add_device(std::move(mock_gamepad));

@@ -596,7 +596,6 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         auto ep_find_ret = current_import_device->find_ep(real_ep);
                         if (ep_find_ret.has_value()) [[likely]] {
                             auto &ep = ep_find_ret->first;
-                            auto &intf = ep_find_ret->second;
 
                             SPDLOG_TRACE("->端口{0:02x}", ep.address);
                             SPDLOG_TRACE("->setup数据{}", get_every_byte(cmd2.setup.to_bytes()));
@@ -605,8 +604,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                             usbipdcpp::error_code ec_during_handling_urb;
                             // start_processing_urb();
                             LATENCY_TRACK(latency_tracker, cmd2.header.seqnum, "准备传入设备receive_urb");
-                            current_handler->receive_urb(request, source, ep, std::move(intf),
-                                                         ec_during_handling_urb);
+                            current_handler->receive_urb(request, source, ep, ec_during_handling_urb);
 
                             if (ec_during_handling_urb) [[unlikely]] {
                                 SPDLOG_ERROR("Error during handling urb : {}", ec_during_handling_urb.message());

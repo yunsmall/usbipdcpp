@@ -175,8 +175,8 @@ void PipeDeviceHandler::setup_interface_handlers() {
     // （read/write 拿到全部端点数据流），不允许混合使用其他接口 handler，
     // 否则 read/write 会漏掉部分端点。创建放在这个阶段而不是构造函数里，
     // 因为接口 handler 持有本对象指针，需等对象完整构造
-    for (auto &intf: handle_device.interfaces) {
-        intf.with_handler<PipeInterfaceHandler>(this);
+    for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
+        bind_interface<PipeInterfaceHandler>(index, this);
     }
     VirtualDeviceHandler::setup_interface_handlers();
 }

@@ -313,8 +313,8 @@ int main(int argc, char **argv) {
     auto device = UsbDevice::make(busid, e2e::proto::vid, e2e::proto::pid_iso, std::move(interfaces), 1, 1, 0,
                                   "/usbipdcpp/e2e_vdev_iso", UsbSpeed::High);
     device->assign_interface_numbers();
-    device->interfaces[0].with_handler<IsoInterfaceHandler>();
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->bind_interface<IsoInterfaceHandler>(0);
     // 等时响应（含可取消的延迟）交给设备级调度器，与 vudc 的帧服务语义一致
     device_handler->set_use_transfer_scheduler(true);
     device_handler->setup_interface_handlers();

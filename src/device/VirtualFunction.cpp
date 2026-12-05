@@ -63,7 +63,7 @@ std::error_code attach_function(UsbDevice &device, VirtualFunction &function,
     if (auto ec = function.configure_device_handler(virtual_handler)) {
         return ec;
     }
-    if (auto ec = function.bind_interfaces(interfaces, virtual_handler.get_speed())) {
+    if (auto ec = function.bind_interfaces(virtual_handler, interfaces, virtual_handler.get_speed())) {
         return ec;
     }
     if (auto iad = function.interface_association()) {

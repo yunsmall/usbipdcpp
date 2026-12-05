@@ -223,14 +223,16 @@ std::shared_ptr<UsbDevice> make_keyboard(std::shared_ptr<std::atomic_bool> remov
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    mock_keyboard->interfaces[0].with_handler<KeyboardHandler>();
     if (removed_flag) {
         auto handler = mock_keyboard->with_handler<ToggleRemovedDeviceHandler>();
+        handler->bind_interface<KeyboardHandler>(0);
         handler->removed_flag = removed_flag;
         handler->setup_interface_handlers();
     }
     else {
-        mock_keyboard->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+        auto handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
+        handler->bind_interface<KeyboardHandler>(0);
+        handler->setup_interface_handlers();
     }
     return mock_keyboard;
 }

@@ -1,13 +1,11 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/Export.h"
 
 namespace usbipdcpp {
-class VirtualInterfaceHandler;
 
 struct USBIPDCPP_CORE_API UsbInterface {
     std::uint8_t interface_class;
@@ -39,25 +37,6 @@ struct USBIPDCPP_CORE_API UsbInterface {
         return endpoints.empty()
                        ? no_endpoints
                        : endpoints[current_altsetting < endpoints.size() ? current_altsetting : 0];
-    }
-
-    std::shared_ptr<VirtualInterfaceHandler> handler;
-
-    /**
-     * @brief 绑定接口处理器（handler 构造持本接口引用）
-     * @note 只允许对地址不会变动的 UsbInterface 调用：handler 保存对 *this 的
-     *       引用，接口对象一旦被拷贝/移动/容器扩容，引用即悬垂。正确用法是
-     *       设备创建完成后（接口已入 device->interfaces、地址稳定）调用
-     *       device->interfaces[i].with_handler<T>(...)；make_interface 等工厂
-     *       函数内部禁止调用（见 VirtualInterfaceHandler 类文档）
-     * @note 一个接口只在装配时绑定一次 handler，不支持替换：旧 handler 已登记的
-     *       字符串索引和端点路由无法收回，重复绑定会让两者同时留在设备里
-     */
-    template<typename T, typename... Args>
-    std::shared_ptr<T> with_handler(Args &&...args) {
-        auto new_handler = std::make_shared<T>(*this, std::forward<Args>(args)...);
-        handler = std::dynamic_pointer_cast<VirtualInterfaceHandler>(new_handler);
-        return new_handler;
     }
 
     bool operator==(const UsbInterface &other) const {

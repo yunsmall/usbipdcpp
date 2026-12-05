@@ -27,8 +27,9 @@ int main(int argc, char **argv) {
     auto device = UsbDevice::make(busid, 0x1234, 0x5681,
                                   {MscBulkOnlyHandler::make_interface(0x81, 0x02)},
                                   1, 1, 0, "/usbipdcpp/mock_msc", speed);  // 磁盘是高速设备，EP0 按所配速度生成
-    device->interfaces[0].with_handler<MscBulkOnlyHandler>(std::move(backend));
-    device->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
+    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    device_handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend));
+    device_handler->setup_interface_handlers();
 
     Server server;
     server.add_device(std::move(device));
