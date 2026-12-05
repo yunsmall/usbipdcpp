@@ -14,8 +14,9 @@
 #include "usbipdcpp/utils/SmallVector.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::libusb;
 
-namespace usbipdcpp::detail {
+namespace usbipdcpp::libusb::detail {
 
 libusb_transfer *LibusbTransferLM::create() {
     return libusb_alloc_transfer(0);
@@ -35,7 +36,7 @@ void LibusbTransferReset::reset(libusb_transfer &t) {
     t.num_iso_packets = 0;
 }
 
-} // namespace usbipdcpp::detail
+} // namespace usbipdcpp::libusb::detail
 
 void *LibusbTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
     const int num_iso_packets = request.iso_packet_count();

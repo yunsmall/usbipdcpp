@@ -10,6 +10,7 @@
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::usbip;
+using namespace usbipdcpp::libusb;
 
 namespace {
 void log_device_state(Server &server) {

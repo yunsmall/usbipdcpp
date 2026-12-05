@@ -3,8 +3,9 @@
 #include <spdlog/spdlog.h>
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::libusb;
 
-UsbSpeed usbipdcpp::libusb_speed_to_usb_speed(int speed) {
+UsbSpeed usbipdcpp::libusb::libusb_speed_to_usb_speed(int speed) {
     // libusb 枚举与内核 usb_device_speed 枚举的数值不一致（中间隔了
     // USB_SPEED_WIRELESS），不能直接强转，必须逐个映射：
     // LIBUSB_SPEED_SUPER=4 → USB_SPEED_SUPER=5，LIBUSB_SPEED_SUPER_PLUS=5 → 6

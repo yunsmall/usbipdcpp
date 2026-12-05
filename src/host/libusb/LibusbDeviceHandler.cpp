@@ -19,6 +19,7 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::libusb;
 
 namespace {
 // 回调中取设备 busid 用于日志：libusb 契约保证回调执行期间 trx->dev_handle
@@ -41,7 +42,7 @@ namespace usbipdcpp {
 } // namespace usbipdcpp
 
 // 普通模式构造函数
-usbipdcpp::LibusbDeviceHandler::LibusbDeviceHandler(UsbDevice &handle_device, libusb_device *native_device,
+usbipdcpp::libusb::LibusbDeviceHandler::LibusbDeviceHandler(UsbDevice &handle_device, libusb_device *native_device,
                                                     const LibusbDeviceHandlerConfig &config) :
     AbstDeviceHandler(handle_device, std::make_unique<LibusbTransferOperator>()),
     device_handler_config(config), native_device_(native_device) {
@@ -49,14 +50,14 @@ usbipdcpp::LibusbDeviceHandler::LibusbDeviceHandler(UsbDevice &handle_device, li
 }
 
 // Android 模式构造函数
-usbipdcpp::LibusbDeviceHandler::LibusbDeviceHandler(UsbDevice &handle_device, intptr_t fd,
+usbipdcpp::libusb::LibusbDeviceHandler::LibusbDeviceHandler(UsbDevice &handle_device, intptr_t fd,
                                                     const LibusbDeviceHandlerConfig &config) :
     AbstDeviceHandler(handle_device, std::make_unique<LibusbTransferOperator>()),
     device_handler_config(config), wrapped_fd_(fd) {
     // fd 将在 on_new_connection 时通过 libusb_wrap_sys_device 包装
 }
 
-bool usbipdcpp::LibusbDeviceHandler::should_disconnect_on_submit_error(int err, LibusbSubmitErrorPolicy policy) {
+bool usbipdcpp::libusb::LibusbDeviceHandler::should_disconnect_on_submit_error(int err, LibusbSubmitErrorPolicy policy) {
     // NO_DEVICE 在任何策略下都意味着设备已消失
     if (err == LIBUSB_ERROR_NO_DEVICE)
         return true;
@@ -64,14 +65,14 @@ bool usbipdcpp::LibusbDeviceHandler::should_disconnect_on_submit_error(int err, 
     return policy == LibusbSubmitErrorPolicy::DisconnectOnAnyError;
 }
 
-usbipdcpp::LibusbDeviceHandler::~LibusbDeviceHandler() {
+usbipdcpp::libusb::LibusbDeviceHandler::~LibusbDeviceHandler() {
     if (native_device_) {
         libusb_unref_device(native_device_);
         native_device_ = nullptr;
     }
 }
 
-void usbipdcpp::LibusbDeviceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
+void usbipdcpp::libusb::LibusbDeviceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     AbstDeviceHandler::on_new_connection(current_session, ec);
 
     if (native_device_) {
@@ -103,7 +104,7 @@ void usbipdcpp::LibusbDeviceHandler::on_new_connection(TransferResponder &curren
     client_disconnection = false;
 }
 
-void usbipdcpp::LibusbDeviceHandler::on_disconnection(error_code &ec) {
+void usbipdcpp::libusb::LibusbDeviceHandler::on_disconnection(error_code &ec) {
     client_disconnection = true;
     // 不检查 device_removed，因为 libusb 会在设备拔出时正确触发回调（LIBUSB_TRANSFER_NO_DEVICE）
 
@@ -148,7 +149,7 @@ void usbipdcpp::LibusbDeviceHandler::on_disconnection(error_code &ec) {
     AbstDeviceHandler::on_disconnection(ec);
 }
 
-void usbipdcpp::LibusbDeviceHandler::reject_unsubmitted_transfer(std::uint32_t seqnum,
+void usbipdcpp::libusb::LibusbDeviceHandler::reject_unsubmitted_transfer(std::uint32_t seqnum,
                                                                 libusb_callback_args *callback_args) {
     callback_args->transfer.reset();
     if (!callback_args_pool_.free(callback_args)) {
@@ -157,7 +158,7 @@ void usbipdcpp::LibusbDeviceHandler::reject_unsubmitted_transfer(std::uint32_t s
     responder->submit(TransferCompletion::stalled(seqnum));
 }
 
-bool usbipdcpp::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqnum,
+bool usbipdcpp::libusb::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqnum,
                                                               libusb_callback_args *callback_args) {
     {
         std::lock_guard lock(transfers_mutex_);
@@ -174,7 +175,7 @@ bool usbipdcpp::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqn
     return false;
 }
 
-void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source,
+void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source,
                                                  UsbEndpoint ep, std::optional<UsbInterface> interface,
                                                  usbipdcpp::error_code &ec) {
 
@@ -410,7 +411,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request,
 }
 
 
-CancelResult usbipdcpp::LibusbDeviceHandler::cancel_transfer(std::uint32_t transfer_id,
+CancelResult usbipdcpp::libusb::LibusbDeviceHandler::cancel_transfer(std::uint32_t transfer_id,
                                                              std::uint32_t cancel_token) {
     if (device_removed) [[unlikely]] {
         // 设备已物理拔出，连接即将断开；在途传输会以 NO_DEVICE 完成，
@@ -461,7 +462,7 @@ CancelResult usbipdcpp::LibusbDeviceHandler::cancel_transfer(std::uint32_t trans
     return CancelResult::CancelPending;
 }
 
-int usbipdcpp::LibusbDeviceHandler::tweak_clear_halt_cmd(const SetupPacket &setup_packet) {
+int usbipdcpp::libusb::LibusbDeviceHandler::tweak_clear_halt_cmd(const SetupPacket &setup_packet) {
     auto target_endp = setup_packet.index;
     SPDLOG_DEBUG("tweak_clear_halt_cmd");
 
@@ -486,7 +487,7 @@ int usbipdcpp::LibusbDeviceHandler::tweak_clear_halt_cmd(const SetupPacket &setu
 }
 
 
-int usbipdcpp::LibusbDeviceHandler::tweak_set_interface_cmd(const SetupPacket &setup_packet) {
+int usbipdcpp::libusb::LibusbDeviceHandler::tweak_set_interface_cmd(const SetupPacket &setup_packet) {
     uint16_t alternate = setup_packet.value;
     uint16_t interface = setup_packet.index;
 
@@ -532,7 +533,7 @@ int usbipdcpp::LibusbDeviceHandler::tweak_set_interface_cmd(const SetupPacket &s
 
 // setup_packet 未参与处理：这里有意跳过 SET_CONFIGURATION（见函数内注释），
 // 参数保留是为了与其他 tweak 函数签名一致
-int usbipdcpp::LibusbDeviceHandler::tweak_set_configuration_cmd([[maybe_unused]] const SetupPacket &setup_packet) {
+int usbipdcpp::libusb::LibusbDeviceHandler::tweak_set_configuration_cmd([[maybe_unused]] const SetupPacket &setup_packet) {
     SPDLOG_DEBUG("tweak_set_configuration_cmd");
 
     // uint16_t config = libusb_le16_to_cpu(setup_packet.value);
@@ -564,7 +565,7 @@ int usbipdcpp::LibusbDeviceHandler::tweak_set_configuration_cmd([[maybe_unused]]
 
 // setup_packet 未参与处理：reset 只记日志、不实际执行（见函数内注释），
 // 参数保留是为了与其他 tweak 函数签名一致
-int usbipdcpp::LibusbDeviceHandler::tweak_reset_device_cmd([[maybe_unused]] const SetupPacket &setup_packet) {
+int usbipdcpp::libusb::LibusbDeviceHandler::tweak_reset_device_cmd([[maybe_unused]] const SetupPacket &setup_packet) {
     SPDLOG_INFO("{}: usb_queue_reset_device", get_device_busid(libusb_get_device(native_handle)));
 
     // 参考 usbipd-libusb：不执行 libusb_reset_device
@@ -573,7 +574,7 @@ int usbipdcpp::LibusbDeviceHandler::tweak_reset_device_cmd([[maybe_unused]] cons
     return 0;
 }
 
-int usbipdcpp::LibusbDeviceHandler::tweak_special_requests(const SetupPacket &setup_packet) {
+int usbipdcpp::libusb::LibusbDeviceHandler::tweak_special_requests(const SetupPacket &setup_packet) {
     // 返回值：
     // 负数: 未处理（不需要 tweak 或 tweak 执行失败），caller 正常提交 transfer
     //  0: tweak 已成功处理，无需提交 transfer
@@ -594,7 +595,7 @@ int usbipdcpp::LibusbDeviceHandler::tweak_special_requests(const SetupPacket &se
     return -1; // 不需要 tweak
 }
 
-uint8_t usbipdcpp::LibusbDeviceHandler::get_libusb_transfer_flags(uint32_t in) {
+uint8_t usbipdcpp::libusb::LibusbDeviceHandler::get_libusb_transfer_flags(uint32_t in) {
     // 只转换 libusb 有对应物的标志：URB_ISO_ASAP 是 libusb ISO 传输的固有
     // 语义（Linux usbfs 强制 ASAP，libusb 无对应 flag 可设），其余 URB 标志
     // （NO_TRANSFER_DMA_MAP 等）与 libusb 传输无关，不需要转换
@@ -608,7 +609,7 @@ uint8_t usbipdcpp::LibusbDeviceHandler::get_libusb_transfer_flags(uint32_t in) {
     return flags;
 }
 
-void usbipdcpp::LibusbDeviceHandler::masking_bogus_flags(bool is_out, struct libusb_transfer *trx) {
+void usbipdcpp::libusb::LibusbDeviceHandler::masking_bogus_flags(bool is_out, struct libusb_transfer *trx) {
     // 结构与 is_out 判定（控制传输按方向位或 wLength==0 视为 OUT，即无数据
     // 阶段）均与参考项目 usbipd-libusb 的 masking_bogus_flags 一致
     // （driver-libusb/stub_rx.c，两者同为 usbip 服务器实现）
@@ -642,7 +643,7 @@ void usbipdcpp::LibusbDeviceHandler::masking_bogus_flags(bool is_out, struct lib
     trx->flags &= allowed;
 }
 
-int usbipdcpp::LibusbDeviceHandler::trxstat2error(enum libusb_transfer_status trxstat) {
+int usbipdcpp::libusb::LibusbDeviceHandler::trxstat2error(enum libusb_transfer_status trxstat) {
     // 具体数值抄的linux的
     // TIMED_OUT 也映射 EPIPE 而非 ETIMEDOUT：与参考项目 usbipd-libusb 的
     // trxstat2error 一致（stub_common.c 中 ERROR/STALL/TIMED_OUT/OVERFLOW
@@ -666,7 +667,7 @@ int usbipdcpp::LibusbDeviceHandler::trxstat2error(enum libusb_transfer_status tr
 }
 
 
-enum libusb_transfer_status usbipdcpp::LibusbDeviceHandler::error2trxstat(int e) {
+enum libusb_transfer_status usbipdcpp::libusb::LibusbDeviceHandler::error2trxstat(int e) {
     switch (e) {
         case static_cast<int>(UrbStatusType::StatusOK):
             return LIBUSB_TRANSFER_COMPLETED;
@@ -687,7 +688,7 @@ enum libusb_transfer_status usbipdcpp::LibusbDeviceHandler::error2trxstat(int e)
     }
 }
 
-void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transfer *trx) {
+void LIBUSB_CALL usbipdcpp::libusb::LibusbDeviceHandler::transfer_callback(libusb_transfer *trx) {
     auto &callback_arg = *static_cast<libusb_callback_args *>(trx->user_data);
 
     // SPDLOG_WARN("callback: seqnum={} type={} num_iso={} actual_length={} is_out={}", callback_arg.seqnum,
@@ -824,7 +825,7 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
     handler->decrement_pending_and_notify();
 }
 
-bool usbipdcpp::LibusbDeviceHandler::open_and_claim_device() {
+bool usbipdcpp::libusb::LibusbDeviceHandler::open_and_claim_device() {
     // 此函数仅用于普通模式
     if (!native_device_) {
         SPDLOG_ERROR("native_device_ 为空，无法打开设备");
@@ -906,7 +907,7 @@ bool usbipdcpp::LibusbDeviceHandler::open_and_claim_device() {
     return true;
 }
 
-bool usbipdcpp::LibusbDeviceHandler::wrap_fd_and_claim_interfaces() {
+bool usbipdcpp::libusb::LibusbDeviceHandler::wrap_fd_and_claim_interfaces() {
     // 此函数仅用于 Android 模式
     if (wrapped_fd_ < 0) {
         SPDLOG_ERROR("wrapped_fd_ 无效");
@@ -994,7 +995,7 @@ bool usbipdcpp::LibusbDeviceHandler::wrap_fd_and_claim_interfaces() {
     return true;
 }
 
-void usbipdcpp::LibusbDeviceHandler::release_and_close_device() {
+void usbipdcpp::libusb::LibusbDeviceHandler::release_and_close_device() {
     if (!native_handle) {
         return;
     }

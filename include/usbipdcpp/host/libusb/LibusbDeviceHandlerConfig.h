@@ -1,6 +1,6 @@
 #pragma once
 
-namespace usbipdcpp {
+namespace usbipdcpp::libusb {
 
 /**
  * @brief libusb_submit_transfer 失败时的断连策略
@@ -28,4 +28,4 @@ struct LibusbDeviceHandlerConfig {
     LibusbSubmitErrorPolicy submit_error_policy = LibusbSubmitErrorPolicy::DisconnectOnAnyError;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::libusb

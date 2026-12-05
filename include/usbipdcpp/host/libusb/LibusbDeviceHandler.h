@@ -24,6 +24,8 @@ namespace usbip {
 class LibusbServer;
 }
 
+namespace libusb {
+
 /**
  * @brief libusb 后端设备处理器
  *
@@ -164,7 +166,7 @@ private:
 
     // 对象池：256个，alloc 时自动调用 reset() 清理脏数据
     using CallbackArgsPool =
-            StaticObjectPool<libusb_callback_args, 256, true, detail::DefaultLM<libusb_callback_args>,
+            StaticObjectPool<libusb_callback_args, 256, true, usbipdcpp::detail::DefaultLM<libusb_callback_args>,
                              CallbackArgsReset>;
     CallbackArgsPool callback_args_pool_;
 
@@ -260,4 +262,5 @@ private:
     static constexpr int timeout_milliseconds = 0;
 };
 
+} // namespace libusb
 } // namespace usbipdcpp

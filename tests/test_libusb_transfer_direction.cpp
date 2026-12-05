@@ -21,6 +21,7 @@
 #include "test_utils.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::libusb;
 using usbipdcpp::test::SocketPair;
 using usbipdcpp::test::read_n;
 using usbipdcpp::test::expect_header;

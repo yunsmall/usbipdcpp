@@ -5,7 +5,7 @@
 
 struct libusb_transfer;
 
-namespace usbipdcpp {
+namespace usbipdcpp::libusb {
 
 namespace detail {
     // 导出：StaticObjectPool 由本类实例化，模板会直接调用这两个管理器的
@@ -47,4 +47,4 @@ private:
     StaticObjectPool<libusb_transfer, 64, true, detail::LibusbTransferLM, detail::LibusbTransferReset> transfer_pool_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::libusb

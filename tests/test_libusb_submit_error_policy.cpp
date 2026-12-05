@@ -8,6 +8,7 @@
 #include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::libusb;
 
 TEST(TestLibusbSubmitErrorPolicy, StrictDisconnectsOnAnyError) {
     const int errors[] = {

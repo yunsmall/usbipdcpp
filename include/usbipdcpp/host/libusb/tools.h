@@ -8,7 +8,7 @@
 #include "usbipdcpp/Export.h"
 
 
-namespace usbipdcpp {
+namespace usbipdcpp::libusb {
 inline std::string get_device_busid(libusb_device *device) {
     uint8_t ports[8];
     int n = libusb_get_port_numbers(device, ports, 8);
