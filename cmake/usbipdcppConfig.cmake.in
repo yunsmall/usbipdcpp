@@ -21,6 +21,12 @@ if (virtual_device IN_LIST usbipdcpp_FIND_COMPONENTS)
     endif()
 endif ()
 
+if (loopback IN_LIST usbipdcpp_FIND_COMPONENTS)
+    if(TARGET usbipdcpp::loopback)
+        set(usbipdcpp_loopback_FOUND TRUE)
+    endif()
+endif ()
+
 if (libusb IN_LIST usbipdcpp_FIND_COMPONENTS)
     if(TARGET usbipdcpp::libusb)
         set(usbipdcpp_libusb_FOUND TRUE)
