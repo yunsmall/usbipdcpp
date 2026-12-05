@@ -11,7 +11,7 @@
 
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief USB HID 游戏手柄虚拟设备处理器
@@ -162,4 +162,4 @@ private:
     std::condition_variable client_connect_cv_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

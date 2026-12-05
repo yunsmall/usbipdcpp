@@ -7,7 +7,7 @@
 // 通用类请求码（SET_CUR/GET_CUR 等）和类特定描述符类型（CS_INTERFACE 等）
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // USB Video Class codes
 constexpr std::uint8_t CC_VIDEO = 0x0E;
@@ -345,4 +345,4 @@ struct UvcGuid {
     }
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -74,7 +74,7 @@ flowchart TD
 | core 描述符/设备模型 | `include/usbipdcpp/core/{Device,Interface,Endpoint,SetupPacket}.h` |
 | core 传输契约 | `include/usbipdcpp/core/transfer/` |
 | core 抽象 handler | `include/usbipdcpp/core/handler/` |
-| device | `include/usbipdcpp/device/` |
+| device | `include/usbipdcpp/device/`（命名空间 `usbipdcpp::device`） |
 | transport 通用工具 | `include/usbipdcpp/transport/network.h` |
 | transport/usbip | `include/usbipdcpp/transport/usbip/`（命名空间 `usbipdcpp::usbip`） |
 | host/libusb | `include/usbipdcpp/host/libusb/` |

@@ -11,8 +11,9 @@
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 管道接口 handler：接口内所有端点统一转发到设备级 PipeDeviceHandler
@@ -164,7 +165,7 @@ private:
     PipeDeviceHandler *pipe;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device
 
 PipeDeviceHandler::PipeDeviceHandler(UsbDevice &handle_device) :
     SimpleVirtualDeviceHandler(handle_device) {

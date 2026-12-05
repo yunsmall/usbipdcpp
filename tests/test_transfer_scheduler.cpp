@@ -12,6 +12,7 @@
 #include "usbipdcpp/device/TransferScheduler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace std::chrono_literals;
 
 namespace {

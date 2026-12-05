@@ -14,7 +14,7 @@
 #include <linux/if.h>
 #include <linux/if_tun.h>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 // 帧缓冲上限：标准 MTU 1500 + 以太网头，留余量
@@ -142,4 +142,4 @@ void TunBackend::read_loop() {
     }
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

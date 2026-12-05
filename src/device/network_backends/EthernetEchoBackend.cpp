@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 
@@ -269,4 +269,4 @@ void EthernetEchoBackend::send_ipv4(std::uint8_t proto, const std::uint8_t *dst_
     send_frame_to_host(peer_mac_, ETH_TYPE_IPV4, ip, IPV4_HLEN + payload_len);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

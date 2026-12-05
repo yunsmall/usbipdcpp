@@ -10,10 +10,11 @@
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/MsOsConstants.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 
-std::optional<data_type> usbipdcpp::MSOSSimpleVirtualDeviceHandler::get_special_string_descriptor(
+std::optional<data_type> usbipdcpp::device::MSOSSimpleVirtualDeviceHandler::get_special_string_descriptor(
         std::uint8_t string_index) {
     // 只对字符串索引 0xEE 提供 MS OS 签名串（Windows 枚举设备时的标准探测流程）；
     // 未配置 Compatible ID 时返回 nullopt，走父类默认逻辑（string_pool 查找）
@@ -31,7 +32,7 @@ std::optional<data_type> usbipdcpp::MSOSSimpleVirtualDeviceHandler::get_special_
     return std::nullopt;
 }
 
-void usbipdcpp::MSOSSimpleVirtualDeviceHandler::handle_non_standard_request_type_control_urb(
+void usbipdcpp::device::MSOSSimpleVirtualDeviceHandler::handle_non_standard_request_type_control_urb(
         std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     // MS OS 1.0 Compatible ID 请求：Vendor|Device|IN(0xC0) + bMS_VendorCode +

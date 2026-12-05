@@ -60,6 +60,9 @@ RNDIS 的设备类（EF/04/01）和 MS OS Compatible ID（"RNDIS" /
 
 ## 自定义功能
 
+以下代码位于 `namespace usbipdcpp::device`（或在使用方加
+`using namespace usbipdcpp::device;`）。
+
 ```cpp
 class MyFeature : public VirtualFunction {
 public:

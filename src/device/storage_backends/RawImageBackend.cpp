@@ -18,7 +18,7 @@
 #include <filesystem>
 #include <spdlog/spdlog.h>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 RawImageBackend::RawImageBackend(std::string path, std::uint64_t initial_blocks, std::uint32_t block_size) :
     path_(std::move(path)), block_count_(initial_blocks), block_size_(block_size) {
@@ -308,4 +308,4 @@ bool RawImageBackend::send_direct(std::uint64_t lba, std::size_t offset, std::si
 #endif
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

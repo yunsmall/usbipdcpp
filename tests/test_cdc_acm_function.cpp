@@ -13,6 +13,7 @@
 #include "virtual_function_test_utils.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 TEST(CdcAcmFunction, InterfaceTemplatesMatchDescriptorLayout) {
     CdcAcmFunction function;

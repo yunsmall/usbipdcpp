@@ -9,7 +9,7 @@
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class EcmDataInterfaceHandler;
 
@@ -237,4 +237,4 @@ protected:
     NetworkBackend *backend_ = nullptr;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -8,7 +8,7 @@
 
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 相对坐标鼠标虚拟设备处理器
@@ -138,4 +138,4 @@ private:
     std::condition_variable connect_cv;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

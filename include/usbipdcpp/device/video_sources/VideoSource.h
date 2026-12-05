@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 视频源支持的格式信息
 struct VideoFormatInfo {
@@ -56,4 +56,4 @@ public:
     virtual std::uint32_t frame_interval() const = 0;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

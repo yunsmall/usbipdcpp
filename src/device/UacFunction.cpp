@@ -6,7 +6,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 
@@ -256,4 +256,4 @@ std::unique_ptr<VirtualFunction> make_uac_speaker_function(std::unique_ptr<Audio
     return std::make_unique<UacSpeakerFunction>(std::move(sink), config, endpoints);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

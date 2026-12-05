@@ -15,6 +15,7 @@
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

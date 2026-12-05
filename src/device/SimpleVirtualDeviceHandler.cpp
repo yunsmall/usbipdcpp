@@ -9,6 +9,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 
@@ -32,8 +33,8 @@ void convert_endpoints_to_full_speed(usbipdcpp::data_type &desc) {
             break;
         }
         if (desc[pos + 1] == static_cast<std::uint8_t>(usbipdcpp::DescriptorType::Endpoint) &&
-            length == sizeof(usbipdcpp::EndpointDesc)) {
-            auto *ep = reinterpret_cast<usbipdcpp::EndpointDesc *>(&desc[pos]);
+            length == sizeof(usbipdcpp::device::EndpointDesc)) {
+            auto *ep = reinterpret_cast<usbipdcpp::device::EndpointDesc *>(&desc[pos]);
             // 线格式是小端：htole 双向对称，读取时同样用于转成主机序
             auto value = static_cast<std::uint16_t>(usbipdcpp::htole(ep->wMaxPacketSize) & 0x07FF);
             auto is_iso = (ep->bmAttributes & 0x03) ==
@@ -47,7 +48,7 @@ void convert_endpoints_to_full_speed(usbipdcpp::data_type &desc) {
 
 } // namespace
 
-void usbipdcpp::SimpleVirtualDeviceHandler::handle_non_standard_request_type_control_urb(
+void usbipdcpp::device::SimpleVirtualDeviceHandler::handle_non_standard_request_type_control_urb(
         std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     SPDLOG_ERROR("Unimplement non standard control transfer request to simple device");
@@ -56,11 +57,11 @@ void usbipdcpp::SimpleVirtualDeviceHandler::handle_non_standard_request_type_con
 }
 
 
-void usbipdcpp::SimpleVirtualDeviceHandler::request_set_address(std::uint16_t address, std::uint32_t *status) {
+void usbipdcpp::device::SimpleVirtualDeviceHandler::request_set_address(std::uint16_t address, std::uint32_t *status) {
     SPDLOG_WARN("Unimplement request_set_address to simple device");
 }
 
-void usbipdcpp::SimpleVirtualDeviceHandler::request_set_configuration(std::uint16_t configuration_value,
+void usbipdcpp::device::SimpleVirtualDeviceHandler::request_set_configuration(std::uint16_t configuration_value,
                                                                       std::uint32_t *p_status) {
     if (configuration_value == 0 || configuration_value == handle_device.configuration_value)
         *p_status = 0;
@@ -68,7 +69,7 @@ void usbipdcpp::SimpleVirtualDeviceHandler::request_set_configuration(std::uint1
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
 }
 
-void usbipdcpp::SimpleVirtualDeviceHandler::request_set_descriptor(std::uint8_t desc_type, std::uint8_t desc_index,
+void usbipdcpp::device::SimpleVirtualDeviceHandler::request_set_descriptor(std::uint8_t desc_type, std::uint8_t desc_index,
                                                                    std::uint16_t language_id,
                                                                    std::uint16_t descriptor_length,
                                                                    const data_type &descriptor,
@@ -79,7 +80,7 @@ void usbipdcpp::SimpleVirtualDeviceHandler::request_set_descriptor(std::uint8_t 
     *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
 }
 
-usbipdcpp::data_type usbipdcpp::SimpleVirtualDeviceHandler::get_other_speed_descriptor(std::uint8_t language_id,
+usbipdcpp::data_type usbipdcpp::device::SimpleVirtualDeviceHandler::get_other_speed_descriptor(std::uint8_t language_id,
                                                                                        std::uint16_t descriptor_length,
                                                                                        std::uint32_t *p_status) {
     // USB 2.0 §9.6.4: other_speed_configuration 与 Device_Qualifier 一样只由
@@ -98,6 +99,6 @@ usbipdcpp::data_type usbipdcpp::SimpleVirtualDeviceHandler::get_other_speed_desc
     return desc;
 }
 
-void usbipdcpp::SimpleVirtualDeviceHandler::set_descriptor(std::uint16_t configuration_value) {
+void usbipdcpp::device::SimpleVirtualDeviceHandler::set_descriptor(std::uint16_t configuration_value) {
     SPDLOG_WARN("Unimplement set_descriptor to simple device");
 }

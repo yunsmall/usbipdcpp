@@ -16,7 +16,7 @@
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 虚拟设备构建结果
@@ -140,4 +140,4 @@ private:
     std::function<std::shared_ptr<AbstDeviceHandler>(UsbDevice &)> device_handler_factory;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

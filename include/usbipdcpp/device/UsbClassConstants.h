@@ -6,7 +6,7 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== USB 类特定控制请求码 ====================
 // 视频/音频等各设备类通用（UVC 1.5 §4.2 / UAC 1.0 §5.2.3）
@@ -201,4 +201,4 @@ struct BosSsCapDesc {
 static_assert(sizeof(BosSsCapDesc) == 10, "SuperSpeed 能力描述符固定 10 字节");
 #pragma pack(pop)
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

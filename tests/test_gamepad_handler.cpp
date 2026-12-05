@@ -13,6 +13,7 @@
 #include "usbipdcpp/device/devices/GamepadHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {

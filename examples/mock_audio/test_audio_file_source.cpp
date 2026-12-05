@@ -15,6 +15,7 @@
 #include "AudioFileSource.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

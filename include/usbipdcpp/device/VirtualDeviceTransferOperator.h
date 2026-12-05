@@ -5,7 +5,7 @@
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 虚拟设备层传输操作器，按端点路由到接口级 TransferOperator
@@ -55,4 +55,4 @@ private:
     std::unordered_map<std::uint8_t, TransferOperator *> ep_operators_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

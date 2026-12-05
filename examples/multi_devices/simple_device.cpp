@@ -2,6 +2,8 @@
 
 #include <spdlog/spdlog.h>
 
+using namespace usbipdcpp::device;
+
 // HID 报告描述符：标准 3 键相对鼠标。原先只声明一个 Pointer 按钮、没有
 // X/Y 字段，Linux 能枚举但 Windows 的 hidclass 会以 CM_PROB_FAILED_START
 // 拒绝启动（导出设备在 Windows 不可用）

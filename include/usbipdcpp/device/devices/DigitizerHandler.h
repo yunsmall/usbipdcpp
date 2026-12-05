@@ -8,7 +8,7 @@
 
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief USB HID 触摸屏虚拟设备处理器（单点触摸）
@@ -118,4 +118,4 @@ private:
     std::condition_variable client_connect_cv_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

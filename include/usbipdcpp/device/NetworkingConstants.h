@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== 以太网/TCP-IP 协议常量 ====================
 
@@ -106,4 +106,4 @@ struct IcmpEchoHeader {
 static_assert(sizeof(IcmpEchoHeader) == 8, "ICMP echo 头固定 8 字节");
 #pragma pack(pop)
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

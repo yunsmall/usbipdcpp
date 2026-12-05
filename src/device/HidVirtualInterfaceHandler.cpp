@@ -8,10 +8,11 @@
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+using namespace usbipdcpp::device;
 
 // ========== 中断传输处理 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
+void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
                                                                       std::uint32_t transfer_flags,
                                                                       std::uint32_t transfer_buffer_length,
                                                                       TransferHandle transfer, std::error_code &ec) {
@@ -39,7 +40,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_interrupt_transfer(std::uint3
 
 // ========== 发送输入报告 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::send_input_report(asio::const_buffer data) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::send_input_report(asio::const_buffer data) {
     // 推入通道：有挂起请求直接应答，否则入缓冲等待（超上限丢最旧，见
     // MAX_PENDING_INPUT_REPORTS）
     input_channel.push(data_type(static_cast<const std::uint8_t *>(data.data()),
@@ -48,23 +49,23 @@ void usbipdcpp::HidVirtualInterfaceHandler::send_input_report(asio::const_buffer
 
 // ========== 回调默认实现 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::on_input_report_requested(std::uint16_t length) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::on_input_report_requested(std::uint16_t length) {
     // 默认空实现，子类可重写
 }
 
-void usbipdcpp::HidVirtualInterfaceHandler::on_output_report_received(asio::const_buffer data) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::on_output_report_received(asio::const_buffer data) {
     // 默认空实现，子类可重写
 }
 
 // ========== 连接生命周期 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     // 父类先设 session 指针（通道应答请求要用），再绑定通道并重置断连状态
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
     input_channel.on_new_connection(&current_session);
 }
 
-void usbipdcpp::HidVirtualInterfaceHandler::on_disconnection(std::error_code &ec) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::on_disconnection(std::error_code &ec) {
     // 先清通道（缓冲 + 挂起请求，TransferHandle 析构时自动释放），再调父类清 session
     input_channel.on_disconnection();
     VirtualInterfaceHandler::on_disconnection(ec);
@@ -72,7 +73,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::on_disconnection(std::error_code &ec
 
 // ========== UNLINK 处理 ==========
 
-bool usbipdcpp::HidVirtualInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) {
+bool usbipdcpp::device::HidVirtualInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) {
     // 只报告是否取消，应答由设备级汇总后统一提交（多接口设备不能各回一条
     // RET_UNLINK，否则主机收到重复应答）。内核 vudc 也是命中才回
     // -ECONNRESET、未命中回 0（vudc_rx.c v_recv_cmd_unlink）
@@ -81,7 +82,7 @@ bool usbipdcpp::HidVirtualInterfaceHandler::cancel_pending_urb(std::uint32_t unl
 
 // ========== 控制请求处理 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::handle_non_standard_request_type_control_urb(
+void usbipdcpp::device::HidVirtualInterfaceHandler::handle_non_standard_request_type_control_urb(
         std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     auto *trx = GenericTransfer::from_handle(transfer.get());
@@ -177,7 +178,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_non_standard_request_type_con
     }
 }
 
-usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::request_get_descriptor(std::uint8_t type,
+usbipdcpp::data_type usbipdcpp::device::HidVirtualInterfaceHandler::request_get_descriptor(std::uint8_t type,
                                                                                    std::uint8_t language_id,
                                                                                    std::uint16_t descriptor_length,
                                                                                    std::uint32_t *p_status) {
@@ -200,7 +201,7 @@ usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::request_get_descript
     }
 }
 
-usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::get_class_specific_descriptor() {
+usbipdcpp::data_type usbipdcpp::device::HidVirtualInterfaceHandler::get_class_specific_descriptor() {
     auto report_descriptor_size = get_report_descriptor_size();
     return {
             0x09, // bLength
@@ -217,7 +218,7 @@ usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::get_class_specific_d
 
 // ========== 非HID请求默认实现 ==========
 
-void usbipdcpp::HidVirtualInterfaceHandler::handle_non_hid_request_type_control_urb(
+void usbipdcpp::device::HidVirtualInterfaceHandler::handle_non_hid_request_type_control_urb(
         std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     // transfer 析构时自动释放
@@ -226,7 +227,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_non_hid_request_type_control_
 
 // ========== 报告请求默认实现 ==========
 
-usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::request_get_report(std::uint8_t type,
+usbipdcpp::data_type usbipdcpp::device::HidVirtualInterfaceHandler::request_get_report(std::uint8_t type,
                                                                                std::uint8_t report_id,
                                                                                std::uint16_t length,
                                                                                std::uint32_t *p_status) {
@@ -237,7 +238,7 @@ usbipdcpp::data_type usbipdcpp::HidVirtualInterfaceHandler::request_get_report(s
     return data_type(length, 0);
 }
 
-void usbipdcpp::HidVirtualInterfaceHandler::request_set_report(std::uint8_t type, std::uint8_t report_id,
+void usbipdcpp::device::HidVirtualInterfaceHandler::request_set_report(std::uint8_t type, std::uint8_t report_id,
                                                                std::uint16_t length, const data_type &data,
                                                                std::uint32_t *p_status) {
     // 对齐内核 f_hid.c ssreport 模式（无 OUT 端点时 SET_REPORT 经 ep0 接收，

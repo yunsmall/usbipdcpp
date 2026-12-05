@@ -6,10 +6,12 @@
 
 #include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
+using namespace usbipdcpp::device;
+
 std::shared_ptr<usbipdcpp::UsbDevice> DeviceFactory::create_simple_device(int index) {
     // 接口描述与 RelativeMouseHandler 相同（HID 03/00/00 + 中断 IN 8/10），复用其工厂建接口
     std::vector<usbipdcpp::UsbInterface> interfaces = {
-            usbipdcpp::RelativeMouseHandler::make_interface(0x81),
+            usbipdcpp::device::RelativeMouseHandler::make_interface(0x81),
     };
 
     // 创建设备（dev_num 与 path 随 index 定制）

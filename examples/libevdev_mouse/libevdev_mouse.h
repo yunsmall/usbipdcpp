@@ -10,6 +10,8 @@
 #include <array>
 #include <condition_variable>
 
+using namespace usbipdcpp::device;
+
 namespace usbipdcpp {
 
 class LibevdevMouseInterfaceHandler : public HidVirtualInterfaceHandler {

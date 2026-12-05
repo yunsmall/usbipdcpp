@@ -10,7 +10,7 @@
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class RndisDataInterfaceHandler;
 
@@ -247,4 +247,4 @@ protected:
     RndisCommunicationInterfaceHandler *comm_ = nullptr; // RNDIS 状态机归属方
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

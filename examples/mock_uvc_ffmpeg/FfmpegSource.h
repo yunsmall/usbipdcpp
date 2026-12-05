@@ -13,6 +13,8 @@ extern "C" {
 
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
+using namespace usbipdcpp::device;
+
 namespace usbipdcpp {
 
 /// 基于 FFmpeg 的视频源。

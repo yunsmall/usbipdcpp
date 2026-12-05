@@ -8,7 +8,7 @@
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== USB Audio Class codes ====================
 constexpr std::uint8_t CC_AUDIO = 0x01;
@@ -219,4 +219,4 @@ static_assert(sizeof(AsEpGeneralDesc) == AS_EP_DESC_GENERAL_LEN, "EP_GENERAL 端
 // ==================== UAC 版本 ====================
 constexpr std::uint16_t UAC_BCD_1_00 = 0x0100;
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

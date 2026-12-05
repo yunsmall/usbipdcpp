@@ -5,7 +5,7 @@
 #include "usbipdcpp/device/MsOsDescriptorHost.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 RndisFunction::RndisFunction(NetworkBackend *backend, std::array<std::uint8_t, 6> mac_address,
                              RndisEndpointConfig config) :
@@ -82,4 +82,4 @@ std::unique_ptr<VirtualFunction> make_rndis_function(NetworkBackend *backend,
     return std::make_unique<RndisFunction>(backend, mac_address, config);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

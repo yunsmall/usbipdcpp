@@ -7,6 +7,8 @@
 
 #include "usbipdcpp/device/UvcConstants.h"
 
+using namespace usbipdcpp::device;
+
 namespace usbipdcpp {
 
 static constexpr std::uint32_t INTERVAL_100NS(double fps) {

@@ -12,7 +12,7 @@
 #include "usbipdcpp/device/EcmConstants.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== EcmCommunicationInterfaceHandler ====================
 
@@ -335,4 +335,4 @@ bool EcmDataInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) {
     }
     return cancelled;
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

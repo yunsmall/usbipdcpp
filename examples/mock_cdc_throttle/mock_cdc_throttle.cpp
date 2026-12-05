@@ -7,6 +7,7 @@
 #include <spdlog/spdlog.h>
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 ThrottleCdcAcmDataInterfaceHandler::ThrottleCdcAcmDataInterfaceHandler(
     UsbInterface &handle_interface, std::uint32_t limit_bytes, std::uint32_t window_ms) :

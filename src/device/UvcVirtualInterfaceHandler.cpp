@@ -12,7 +12,7 @@
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== UvcStreamingControl ====================
 
@@ -988,4 +988,4 @@ data_type UvcVideoStreamingHandler::request_get_descriptor(std::uint8_t type, st
     return VirtualInterfaceHandler::request_get_descriptor(type, language_id, descriptor_length, p_status);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

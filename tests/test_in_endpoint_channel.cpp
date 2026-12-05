@@ -13,6 +13,7 @@
 #include "usbipdcpp/device/InEndpointChannel.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

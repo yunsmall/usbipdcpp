@@ -17,8 +17,10 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
-
 class TransferResponder;
+}
+
+namespace usbipdcpp::device {
 
 /**
  * @brief 传输帧调度器（对齐内核 usbip vudc_transfer.c 的帧调度思想）
@@ -284,4 +286,4 @@ private:
     bool timer_pending = false;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -14,7 +14,7 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief OUT 数据通道基类（CRTP 静态分发）：主机 OUT 请求挂起，业务侧取走时应答（NAK 背压）
@@ -251,4 +251,4 @@ public:
     }
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

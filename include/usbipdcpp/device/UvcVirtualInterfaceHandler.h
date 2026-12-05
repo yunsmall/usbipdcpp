@@ -13,7 +13,7 @@
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// PROBE/COMMIT 协商结构体（UVC 1.5, 48 字节）
 struct UvcStreamingControl {
@@ -156,4 +156,4 @@ private:
     std::chrono::microseconds frame_interval_{};
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

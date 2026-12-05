@@ -8,7 +8,7 @@
 
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 把收流 PCM 写成 WAV 文件的音频汇（PCM 16 位小端）
 /// 收流开始时自动创建文件，每次写入后回填 RIFF 与 data 长度字段（运行期间
@@ -44,4 +44,4 @@ private:
     bool file_open = false;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

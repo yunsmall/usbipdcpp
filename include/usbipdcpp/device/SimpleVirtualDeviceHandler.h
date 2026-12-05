@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 class USBIPDCPP_API SimpleVirtualDeviceHandler : public VirtualDeviceHandler {
 public:
     SimpleVirtualDeviceHandler(UsbDevice &handle_device,
@@ -30,4 +30,4 @@ protected:
 
     void set_descriptor(std::uint16_t configuration_value) override;
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

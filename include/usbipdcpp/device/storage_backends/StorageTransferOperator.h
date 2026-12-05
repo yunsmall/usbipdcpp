@@ -4,7 +4,7 @@
 #include "usbipdcpp/utils/ObjectPool.h"
 #include "usbipdcpp/device/storage_backends/StorageIoTransfer.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class MscBulkOnlyHandler;
 
@@ -38,4 +38,4 @@ private:
     StaticObjectPool<StorageIoTransfer, 8> pool_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

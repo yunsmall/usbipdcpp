@@ -17,6 +17,8 @@ extern "C" {
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
+using namespace usbipdcpp::device;
+
 namespace usbipdcpp {
 
 /// 音画同步文件源共享状态：单 demuxer + 音/视频双解码器。

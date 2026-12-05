@@ -23,7 +23,7 @@
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 // ==================== UacAudioControlHandler ====================
 
@@ -1166,4 +1166,4 @@ data_type UacAudioStreamingSinkHandler::request_get_descriptor(std::uint8_t type
     return VirtualInterfaceHandler::request_get_descriptor(type, language_id, descriptor_length, p_status);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

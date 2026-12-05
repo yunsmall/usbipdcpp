@@ -5,6 +5,7 @@
 #include <spdlog/spdlog.h>
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/transfer/TransferDataSink.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 

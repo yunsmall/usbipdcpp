@@ -15,9 +15,12 @@
 #include "usbipdcpp/device/InEndpointChannel.h"
 
 namespace usbipdcpp {
+class StringPool;
+}
+
+namespace usbipdcpp::device {
 
 class VirtualDeviceHandler;
-class StringPool;
 
 /**
  * @brief 虚拟设备接口处理器基类：响应接口级标准/类请求与数据面传输
@@ -378,4 +381,4 @@ protected:
     StringPool *string_pool = nullptr;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -10,7 +10,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 
@@ -335,4 +335,4 @@ TransferScheduler::~TransferScheduler() {
     stop();
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

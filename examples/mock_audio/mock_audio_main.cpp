@@ -25,6 +25,7 @@
 #endif
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 /// 解析逗号分隔的采样率列表，如 "48000,16000,8000"

@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 /**
  * @brief RNDIS 专用 MS OS 设备处理器（final）
  *
@@ -29,4 +29,4 @@ private:
     using MSOSSimpleVirtualDeviceHandler::set_ms_os_sub_compatible_id;
     using MSOSSimpleVirtualDeviceHandler::set_ms_os_vendor_code;
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

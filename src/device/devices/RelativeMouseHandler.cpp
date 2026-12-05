@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 RelativeMouseHandler::RelativeMouseHandler(UsbInterface &handle_interface) :
     HidVirtualInterfaceHandler(handle_interface) {
@@ -270,4 +270,4 @@ bool RelativeMouseHandler::wait_for_client(int timeout_ms) {
     return connect_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return client_connected.load(); });
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

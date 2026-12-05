@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/PipeDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 // ===== HID 键盘（Boot 协议，无 Report ID）=====

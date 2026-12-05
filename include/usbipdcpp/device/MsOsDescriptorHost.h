@@ -4,7 +4,7 @@
 
 #include "usbipdcpp/Export.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 设备级 handler 的 MS OS 1.0 描述符能力接口
@@ -24,4 +24,4 @@ public:
     virtual void set_ms_os_sub_compatible_id(std::string sub_compatible_id) = 0;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

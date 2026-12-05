@@ -11,7 +11,7 @@
 #include "usbipdcpp/device/EcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief CDC ECM 功能的端点地址（默认值对齐 examples/mock_ecm）
@@ -69,4 +69,4 @@ USBIPDCPP_API std::unique_ptr<VirtualFunction>
 make_ecm_function(NetworkBackend *backend, std::array<std::uint8_t, 6> mac_address,
                   EcmEndpointConfig config = {});
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

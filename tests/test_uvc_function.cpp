@@ -13,6 +13,7 @@
 #include "usbipdcpp/device/video_sources/ColorBarSource.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 TEST(UvcCameraFunction, InterfaceTemplatesMatchDescriptorLayout) {
     UvcCameraFunction function(std::make_unique<ColorBarSource>(320, 240, 15));

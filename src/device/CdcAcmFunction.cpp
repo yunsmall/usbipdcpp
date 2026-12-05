@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 CdcAcmFunction::CdcAcmFunction(CdcAcmEndpointConfig config) : config(config) {
 }
@@ -60,4 +60,4 @@ std::unique_ptr<VirtualFunction> make_cdc_acm_function(CdcAcmEndpointConfig conf
     return std::make_unique<CdcAcmFunction>(config);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

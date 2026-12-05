@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 SineWaveSource::SineWaveSource(std::uint32_t frequency_hz, std::vector<std::uint32_t> sample_rates,
                                std::uint16_t channels, double amplitude) :
@@ -72,4 +72,4 @@ void SineWaveSource::regenerate() {
     }
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

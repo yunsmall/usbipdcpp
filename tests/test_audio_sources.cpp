@@ -14,6 +14,7 @@
 #include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 // ==================== FourierSource ====================
 

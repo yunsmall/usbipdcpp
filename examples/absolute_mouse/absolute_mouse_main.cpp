@@ -13,6 +13,7 @@
 #include "usbipdcpp/device/devices/AbsoluteMouseHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 void print_usage() {

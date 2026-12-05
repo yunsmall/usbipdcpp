@@ -15,7 +15,7 @@
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class PipeDeviceHandler;
 
@@ -179,4 +179,4 @@ private:
     PipeStandardRequestHandler standard_request_handler;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

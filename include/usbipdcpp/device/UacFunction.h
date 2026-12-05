@@ -12,7 +12,7 @@
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// UAC 麦克风功能的端点参数（ISO IN，默认值对齐 examples/mock_audio）
 struct UacFunctionEndpointConfig {
@@ -127,4 +127,4 @@ USBIPDCPP_API std::unique_ptr<VirtualFunction>
 make_uac_speaker_function(std::unique_ptr<AudioSink> sink, UacDeviceConfig config = {},
                           UacSpeakerEndpointConfig endpoints = {});
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

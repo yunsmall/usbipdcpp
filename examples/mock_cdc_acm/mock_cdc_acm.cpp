@@ -1,6 +1,7 @@
 #include "mock_cdc_acm.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 // ==================== MockCdcAcmCommunicationInterfaceHandler ====================
 

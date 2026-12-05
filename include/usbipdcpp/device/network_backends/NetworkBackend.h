@@ -8,7 +8,7 @@
 
 #include "usbipdcpp/Export.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 以太网后端抽象接口
@@ -89,4 +89,4 @@ private:
     std::atomic<std::uint64_t> tx_bytes_{0};
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -15,7 +15,7 @@
 #include "usbipdcpp/device/VirtualDeviceTransferOperator.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class USBIPDCPP_API VirtualDeviceHandler : public AbstDeviceHandler {
 public:
@@ -521,4 +521,4 @@ private:
     /// 已登记的功能接口组（数量通常等于多功能功能个数，很小）
     SmallVector<InterfaceAssociation, 4> interface_associations;
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

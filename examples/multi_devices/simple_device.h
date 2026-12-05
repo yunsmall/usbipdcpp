@@ -8,13 +8,15 @@
 #include "usbipdcpp/transport/usbip/Session.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 
+using namespace usbipdcpp::device;
+
 using namespace usbipdcpp::usbip;
 
 /**
  * @brief 简单的虚拟HID设备接口处理器
  * 用于创建基本的虚拟输入设备
  */
-class SimpleHidInterfaceHandler : public usbipdcpp::HidVirtualInterfaceHandler {
+class SimpleHidInterfaceHandler : public usbipdcpp::device::HidVirtualInterfaceHandler {
 public:
     explicit SimpleHidInterfaceHandler(usbipdcpp::UsbInterface &handle_interface);
 
@@ -29,7 +31,7 @@ private:
 /**
  * @brief 创建简单虚拟设备的设备处理器
  */
-class SimpleDeviceHandler : public usbipdcpp::SimpleVirtualDeviceHandler {
+class SimpleDeviceHandler : public usbipdcpp::device::SimpleVirtualDeviceHandler {
 public:
     explicit SimpleDeviceHandler(usbipdcpp::UsbDevice &handle_device);
 };

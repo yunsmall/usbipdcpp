@@ -6,6 +6,7 @@
 #include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 // ========== CDC ACM LineCoding 序列化 ==========
 

@@ -6,7 +6,7 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 // RNDIS（Remote NDIS）协议常量与消息结构体。
 // 参考微软 RNDIS 2.0 规范与内核 rndis.c / include/linux/rndis.h；
 // 设备描述符用 ACM 外壳（内核 f_rndis.c：控制接口匹配 ACM 而非 Ethernet），
@@ -290,4 +290,4 @@ static_assert(sizeof(RndisPacketHeader) == 44, "RNDIS_MSG_PACKET 头固定 44 �
 inline data_type make_rndis_response_available_notification() {
     return {1, 0, 0, 0, 0, 0, 0, 0};
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

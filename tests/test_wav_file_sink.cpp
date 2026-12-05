@@ -10,6 +10,7 @@
 #include "usbipdcpp/device/audio_sinks/WavFileSink.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

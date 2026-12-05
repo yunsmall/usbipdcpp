@@ -6,7 +6,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// SMPTE 彩条测试图生成器（YUY2 未压缩格式）
 class USBIPDCPP_API ColorBarSource : public VideoSource {
@@ -33,4 +33,4 @@ private:
     std::vector<std::uint8_t> buffer_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

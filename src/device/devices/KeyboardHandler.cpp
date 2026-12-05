@@ -6,7 +6,7 @@
 #include <asio.hpp>
 #include <spdlog/spdlog.h>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 KeyboardHandler::KeyboardHandler(UsbInterface &handle_interface) :
     HidVirtualInterfaceHandler(handle_interface) {
@@ -483,4 +483,4 @@ bool KeyboardHandler::wait_for_client(int timeout_ms) {
                                        [this] { return client_connected_.load(); });
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

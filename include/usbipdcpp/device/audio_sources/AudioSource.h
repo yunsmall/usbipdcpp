@@ -5,7 +5,7 @@
 
 #include "usbipdcpp/Export.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 音频源支持的格式信息
 struct AudioFormatInfo {
@@ -41,4 +41,4 @@ public:
     virtual bool get_chunk(AudioChunk &chunk) = 0;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

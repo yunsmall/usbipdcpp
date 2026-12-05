@@ -7,6 +7,7 @@
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 namespace {

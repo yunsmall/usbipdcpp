@@ -44,6 +44,7 @@ Minimal virtual keyboard device (full example in `examples/mock_keyboard`):
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 int main() {

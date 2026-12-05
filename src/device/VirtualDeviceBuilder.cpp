@@ -8,7 +8,7 @@
 #include "usbipdcpp/device/MsOsDescriptorHost.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 
@@ -205,4 +205,4 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
     return {device, {}};
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

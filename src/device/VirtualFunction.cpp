@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 
@@ -77,4 +77,4 @@ std::error_code attach_function(UsbDevice &device, VirtualFunction &function,
     return {};
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

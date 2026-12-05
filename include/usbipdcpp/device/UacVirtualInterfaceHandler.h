@@ -12,7 +12,7 @@
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class UacAudioStreamingSourceHandler;
 class UacAudioStreamingSinkHandler;
@@ -293,4 +293,4 @@ private:
     std::mutex stream_mutex;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

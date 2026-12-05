@@ -18,6 +18,7 @@
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {

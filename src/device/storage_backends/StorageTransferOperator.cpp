@@ -7,6 +7,7 @@
 #include "usbipdcpp/core/transfer/TransferDataSink.h"
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 #include "usbipdcpp/device/storage_backends/StorageIoTransfer.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 

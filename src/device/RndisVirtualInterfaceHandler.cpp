@@ -10,7 +10,7 @@
 #include "usbipdcpp/device/CdcAcmConstants.h"
 #include "usbipdcpp/device/RndisConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 namespace {
 // 把字节流偏移处的内容 memcpy 进 packed 结构体：入站 RNDIS 消息是紧贴缓冲的
@@ -662,4 +662,4 @@ bool RndisDataInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) 
     }
     return cancelled;
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

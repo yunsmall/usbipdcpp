@@ -9,6 +9,7 @@
 #include "usbipdcpp/device/OutEndpointChannel.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

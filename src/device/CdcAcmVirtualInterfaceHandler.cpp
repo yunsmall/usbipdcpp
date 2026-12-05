@@ -7,7 +7,7 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 // ==================== CdcAcmCommunicationInterfaceHandler ====================
 
 CdcAcmCommunicationInterfaceHandler::CdcAcmCommunicationInterfaceHandler(UsbInterface &handle_interface) :
@@ -360,4 +360,4 @@ bool CdcAcmDataInterfaceHandler::get_rts() const {
 void CdcAcmDataInterfaceHandler::set_comm_handler(CdcAcmCommunicationInterfaceHandler *handler) {
     comm_handler_ = handler;
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

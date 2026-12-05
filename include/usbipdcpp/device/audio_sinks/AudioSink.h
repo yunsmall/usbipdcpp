@@ -7,7 +7,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 音频帧消费端抽象接口
 /// 与 AudioSource（生成 PCM）对称：实现类负责接收/播放/转存 PCM 数据，
@@ -32,4 +32,4 @@ public:
     virtual void reset() {}
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

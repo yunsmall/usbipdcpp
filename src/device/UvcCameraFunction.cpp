@@ -4,7 +4,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 UvcCameraFunction::UvcCameraFunction(std::unique_ptr<VideoSource> source, UvcEndpointConfig config) :
     source(std::move(source)), config(config) {
@@ -90,4 +90,4 @@ std::unique_ptr<VirtualFunction> make_uvc_camera_function(std::unique_ptr<VideoS
     return std::make_unique<UvcCameraFunction>(std::move(source), config);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

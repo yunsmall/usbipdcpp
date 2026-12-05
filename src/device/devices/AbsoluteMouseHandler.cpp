@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cmath>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 AbsoluteMouseHandler::AbsoluteMouseHandler(UsbInterface &handle_interface, int screen_width,
                                            int screen_height) :
     HidVirtualInterfaceHandler(handle_interface), screen_x2_(screen_width), screen_y2_(screen_height),
@@ -469,4 +469,4 @@ bool AbsoluteMouseHandler::wait_for_client(int timeout_ms) {
     return client_connect_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
                                        [this] { return client_connected_.load(); });
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -4,7 +4,7 @@
 
 #include <asio.hpp>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 DigitizerHandler::DigitizerHandler(UsbInterface &handle_interface, std::uint16_t x_max,
                                    std::uint16_t y_max) :
@@ -234,4 +234,4 @@ bool DigitizerHandler::wait_for_client(int timeout_ms) {
                                        [this] { return client_connected_.load(); });
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

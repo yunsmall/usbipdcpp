@@ -11,6 +11,7 @@
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 TEST(EcmFunction, InterfaceTemplatesMatchDescriptorLayout) {
     EcmFunction function(nullptr, {0x02, 0, 0, 0, 0, 0x01});

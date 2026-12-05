@@ -15,6 +15,7 @@
 #include "usbipdcpp/device/storage_backends/StorageTransferOperator.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {

@@ -10,7 +10,7 @@
 #include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief CDC ACM 功能的端点地址（默认值对齐 examples/mock_cdc_acm）
@@ -65,4 +65,4 @@ private:
 /// 创建 CDC ACM 功能（工厂函数，便于直接 add 到 builder）
 USBIPDCPP_API std::unique_ptr<VirtualFunction> make_cdc_acm_function(CdcAcmEndpointConfig config = {});
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

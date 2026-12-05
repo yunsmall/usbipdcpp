@@ -4,7 +4,7 @@
 #include <system_error>
 #include <vector>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 块存储后端抽象基类。
@@ -59,4 +59,4 @@ public:
     }
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

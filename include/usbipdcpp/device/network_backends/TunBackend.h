@@ -10,7 +10,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief TUN/TAP 后端：把虚拟网卡接入主机真实内核协议栈（Linux /dev/net/tun）
@@ -56,4 +56,4 @@ private:
     std::atomic_bool stop_{false};
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

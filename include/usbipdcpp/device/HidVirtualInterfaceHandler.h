@@ -12,7 +12,7 @@
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 /**
  * @brief HID 设备接口处理器基类
  *
@@ -195,4 +195,4 @@ protected:
         return input_channel.size() != 0;
     }
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 FourierSource::FourierSource(std::vector<FourierHarmonic> harmonics, std::vector<std::uint32_t> sample_rates,
                              std::uint16_t channels, bool normalize) :
@@ -114,4 +114,4 @@ void FourierSource::regenerate() {
     }
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

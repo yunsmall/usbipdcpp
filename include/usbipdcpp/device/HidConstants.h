@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 enum class HIDRequest {
     GetReport = 0x01,
     GetIdle = 0x02,
@@ -125,4 +125,4 @@ namespace HIDConsumer {
     constexpr std::uint16_t Sleep = 0x0032;
     constexpr std::uint16_t Wake = 0x0083;
 } // namespace HIDConsumer
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

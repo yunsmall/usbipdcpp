@@ -8,6 +8,8 @@
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 
+using namespace usbipdcpp::device;
+
 struct ma_device; // 前置声明（miniaudio 的 typedef 在全局命名空间）：头文件不暴露 miniaudio 类型
 
 namespace usbipdcpp {

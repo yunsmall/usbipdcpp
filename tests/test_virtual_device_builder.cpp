@@ -24,6 +24,7 @@
 #include "virtual_function_test_utils.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 

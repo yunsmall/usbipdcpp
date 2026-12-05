@@ -6,7 +6,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 正弦波测试音源
 /// 预生成 1 秒 PCM 循环播放，get_chunk 每次返回整段。
@@ -40,4 +40,4 @@ private:
     std::vector<std::uint8_t> buffer;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 #pragma pack(push, 1)
 /// Command Block Wrapper：USB Mass Storage Class Bulk-Only Transport 1.0
@@ -341,4 +341,4 @@ struct WriteSame16Cdb {
 
 #pragma pack(pop)
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -6,6 +6,8 @@
 
 #include "usbipdcpp/device/CdcAcmVirtualInterfaceHandler.h"
 
+using namespace usbipdcpp::device;
+
 /**
  * @brief 限流 + 统计串口数据接口处理器
  *
@@ -21,14 +23,14 @@
  * 累计到上限后 on_data_received 返回 false → 请求挂起进 out_channel → 主机 NAK
  * 停发；窗口结束恢复时把所有挂起请求取出应答（数据已在设备内存里，仅延迟应答）
  */
-class ThrottleCdcAcmDataInterfaceHandler : public usbipdcpp::CdcAcmDataInterfaceHandler {
+class ThrottleCdcAcmDataInterfaceHandler : public usbipdcpp::device::CdcAcmDataInterfaceHandler {
 public:
     ThrottleCdcAcmDataInterfaceHandler(usbipdcpp::UsbInterface &handle_interface,
                                        std::uint32_t limit_bytes, std::uint32_t window_ms);
 
     /// 创建限流数据接口（描述符模板，未绑定 handler），复用基类 CDC 数据接口定义
     static usbipdcpp::UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep) {
-        return usbipdcpp::CdcAcmDataInterfaceHandler::make_interface(in_ep, out_ep);
+        return usbipdcpp::device::CdcAcmDataInterfaceHandler::make_interface(in_ep, out_ep);
     }
 
     bool on_data_received(usbipdcpp::data_type &&data) override;

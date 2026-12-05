@@ -6,6 +6,8 @@
 
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
+using namespace usbipdcpp::device;
+
 namespace usbipdcpp {
 
 /// 音频文件音源（基于 miniaudio，支持 WAV/MP3/FLAC/OGG Vorbis 等）。

@@ -7,7 +7,7 @@
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief MSC 存储 I/O 专用 Transfer，配合 StorageTransferOperator 使用
@@ -125,4 +125,4 @@ struct StorageIoTransfer {
 // 传输对象类型必须满足 FromHandleTransfer 约束（同 protocol.h 里 GenericTransfer 的检查）
 static_assert(FromHandleTransfer<StorageIoTransfer, StorageIoTransfer>);
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -18,6 +18,7 @@
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 #include "usbipdcpp/device/storage_backends/StorageTransferOperator.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 

@@ -20,6 +20,7 @@
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {

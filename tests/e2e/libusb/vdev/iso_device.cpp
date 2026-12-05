@@ -34,6 +34,7 @@
 namespace {
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 constexpr std::uint8_t iso_attributes =

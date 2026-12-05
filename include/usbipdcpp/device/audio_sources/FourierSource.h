@@ -6,7 +6,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 傅里叶级数中的一项谐波
 struct FourierHarmonic {
@@ -56,4 +56,4 @@ private:
     std::vector<std::uint8_t> buffer;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

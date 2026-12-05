@@ -2,7 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 WavFileSink::WavFileSink(std::filesystem::path path) : path(std::move(path)) {}
 
@@ -126,4 +126,4 @@ void WavFileSink::write_u16le(std::ofstream &file, std::uint16_t value) {
     file.write(reinterpret_cast<const char *>(bytes), 2);
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

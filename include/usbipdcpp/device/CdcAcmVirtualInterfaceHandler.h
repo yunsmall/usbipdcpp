@@ -13,7 +13,7 @@
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 /**
  * @brief CDC ACM 线路编码结构
  */
@@ -419,4 +419,4 @@ protected:
      */
     CdcAcmCommunicationInterfaceHandler *comm_handler_ = nullptr;
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

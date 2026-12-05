@@ -6,7 +6,7 @@
 #include <asio.hpp>
 #include <spdlog/spdlog.h>
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 GamepadHandler::GamepadHandler(UsbInterface &handle_interface) :
     HidVirtualInterfaceHandler(handle_interface) {
@@ -323,4 +323,4 @@ bool GamepadHandler::wait_for_client(int timeout_ms) {
                                        [this] { return client_connected_.load(); });
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

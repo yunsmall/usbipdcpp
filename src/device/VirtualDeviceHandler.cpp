@@ -15,6 +15,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 

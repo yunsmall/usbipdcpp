@@ -6,7 +6,7 @@
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 // CDC ACM 类特定描述符子类型
 enum class CdcAcmDescriptorSubtype {
     Header = 0x00,
@@ -119,4 +119,4 @@ struct CdcUnionFunctionalDesc {
 };
 static_assert(sizeof(CdcUnionFunctionalDesc) == 5, "Union 功能描述符必须为 5 字节");
 #pragma pack(pop)
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

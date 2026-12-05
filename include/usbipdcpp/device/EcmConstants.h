@@ -7,7 +7,7 @@
 #include "usbipdcpp/device/CdcAcmConstants.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 // ECM（CDC Ethernet Networking Control Model）类特定常量与描述符结构体。
 // 参考 ECM 1.2 规范（ECM120）与内核 f_ecm.c；Header/Union 功能描述符是
 // CDC 通用定义，直接复用 CdcAcmConstants.h 里的结构体
@@ -77,4 +77,4 @@ inline data_type make_cdc_notification(EcmNotification code, std::uint16_t w_val
     }
     return bytes;
 }
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

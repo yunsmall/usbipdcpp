@@ -8,7 +8,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 原始磁盘镜像文件后端（内存映射实现，跨平台）
@@ -74,4 +74,4 @@ private:
 #endif
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

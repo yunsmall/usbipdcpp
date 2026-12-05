@@ -11,6 +11,7 @@
 #include "usbipdcpp/device/UvcConstants.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 // ==================== 序列化基础函数 ====================
 

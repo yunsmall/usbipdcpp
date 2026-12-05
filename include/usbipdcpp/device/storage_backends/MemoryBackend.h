@@ -7,7 +7,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /** 纯内存块存储后端，不落盘，无平台依赖。主要用于测试或临时数据。
  *  get_direct_buffer 返回内部缓冲区指针，READ/WRITE 零拷贝均可用。
@@ -56,4 +56,4 @@ private:
     std::vector<std::uint8_t> data_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/device/UvcConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 static constexpr std::uint32_t INTERVAL_100NS(int fps) {
     return static_cast<std::uint32_t>(10'000'000ULL / fps);
@@ -92,4 +92,4 @@ void ColorBarSource::generate_color_bars() {
     }
 }
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -8,7 +8,7 @@
 #include "usbipdcpp/device/NetworkingConstants.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 极简以太网后端：ARP 应答 + ICMP echo + TCP echo（演示"主机通过虚拟网卡
 /// 访问设备侧服务"）
@@ -63,4 +63,4 @@ private:
     std::uint32_t tcp_peer_seq_ = 0; // 对方下一个期望序列号（对端已发数据的下一字节）
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

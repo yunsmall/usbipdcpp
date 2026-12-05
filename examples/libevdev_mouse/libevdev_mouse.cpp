@@ -1,6 +1,8 @@
 #include "libevdev_mouse.h"
 #include "usbipdcpp/transport/usbip/Session.h"
 
+using namespace usbipdcpp::device;
+
 using namespace usbipdcpp::usbip;
 
 namespace usbipdcpp {

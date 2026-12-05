@@ -4,6 +4,8 @@
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
+using namespace usbipdcpp::device;
+
 namespace py = pybind11;
 
 void bind_interface(py::module_ &m) {
@@ -15,7 +17,7 @@ void bind_interface(py::module_ &m) {
             .def_property_readonly("endpoints",
                                    [](const usbipdcpp::UsbInterface &self) { return self.current_endpoints(); })
             .def("set_handler",
-                 [](usbipdcpp::UsbInterface &self, std::shared_ptr<usbipdcpp::VirtualInterfaceHandler> handler) {
+                 [](usbipdcpp::UsbInterface &self, std::shared_ptr<usbipdcpp::device::VirtualInterfaceHandler> handler) {
                      self.handler = handler;
                  })
             .def(

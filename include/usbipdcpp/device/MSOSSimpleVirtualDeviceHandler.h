@@ -8,7 +8,7 @@
 #include "usbipdcpp/device/MsOsDescriptorHost.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 /**
  * @brief 支持 Microsoft OS 1.0 描述符的简单设备处理器
  *
@@ -89,4 +89,4 @@ private:
     /// MS OS 描述符请求号（0xEE 签名串里的 bMS_VendorCode）
     std::uint8_t ms_os_vendor_code_ = MS_OS_DEFAULT_VENDOR_CODE;
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

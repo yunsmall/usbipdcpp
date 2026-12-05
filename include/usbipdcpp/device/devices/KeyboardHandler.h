@@ -9,7 +9,7 @@
 
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /// 键盘修饰键掩码
 namespace KeyboardModifier {
@@ -174,4 +174,4 @@ private:
     std::condition_variable client_connect_cv_;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -12,7 +12,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class VirtualDeviceHandler;
 
@@ -169,4 +169,4 @@ USBIPDCPP_API std::shared_ptr<VirtualDeviceHandler> ensure_virtual_device_handle
 USBIPDCPP_API std::error_code attach_function(UsbDevice &device, VirtualFunction &function,
                                               std::uint8_t first_interface_number);
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

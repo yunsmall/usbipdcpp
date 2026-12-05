@@ -12,7 +12,7 @@
 #include "usbipdcpp/device/VirtualFunction.h"
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief UVC 摄像头的端点参数（默认值对齐 examples/mock_uvc 的高速配置）
@@ -78,4 +78,4 @@ private:
 USBIPDCPP_API std::unique_ptr<VirtualFunction>
 make_uvc_camera_function(std::unique_ptr<VideoSource> source, UvcEndpointConfig config = {});
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -11,7 +11,7 @@
 
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 /**
  * @brief 绝对坐标鼠标虚拟设备处理器
  *
@@ -295,4 +295,4 @@ private:
     void send_current_state();
     void notify_state_change();
 };
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

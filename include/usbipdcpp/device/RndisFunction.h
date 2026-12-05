@@ -11,7 +11,7 @@
 #include "usbipdcpp/device/RndisVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief RNDIS 功能的端点地址（默认值对齐 examples/mock_rndis）
@@ -74,4 +74,4 @@ USBIPDCPP_API std::unique_ptr<VirtualFunction>
 make_rndis_function(NetworkBackend *backend, std::array<std::uint8_t, 6> mac_address,
                     RndisEndpointConfig config = {});
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

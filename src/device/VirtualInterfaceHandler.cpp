@@ -8,6 +8,7 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
+using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
 

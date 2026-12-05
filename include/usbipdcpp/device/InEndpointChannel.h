@@ -15,7 +15,7 @@
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 /**
  * @brief 端点请求队列，按端点地址管理传输请求（纯数据容器，不加锁）
@@ -660,4 +660,4 @@ private:
     std::function<data_type(std::uint32_t)> pull_callback;
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

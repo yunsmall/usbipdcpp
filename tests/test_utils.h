@@ -21,6 +21,12 @@
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
+// device 类型由各测试自行包含；先声明命名空间，让 using 在包含顺序靠前时也合法
+namespace usbipdcpp::device {
+}
+
+using namespace usbipdcpp::device;
+
 using namespace usbipdcpp::usbip;
 
 namespace usbipdcpp {

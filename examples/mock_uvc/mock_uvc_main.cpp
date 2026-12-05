@@ -10,6 +10,7 @@
 #include "usbipdcpp/device/video_sources/ColorBarSource.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {

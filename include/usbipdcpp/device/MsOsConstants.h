@@ -6,7 +6,7 @@
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 // Microsoft OS 1.0 描述符：字符串索引 0xEE 签名串（"MSFT100"）+ Compatible ID
 // 特征描述符。对齐内核 gadget 的 configfs os_desc 支持（composite.c 的
 // usb_os_string / fill_ext_compat）；Windows 依赖它给部分设备类（如 RNDIS
@@ -69,4 +69,4 @@ struct MsOsCompatIdSection {
 };
 static_assert(sizeof(MsOsCompatIdSection) == 24, "MS OS Compatible ID 功能节固定 24 字节");
 #pragma pack(pop)
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

@@ -9,7 +9,7 @@
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
 #include "usbipdcpp/device/storage_backends/StorageIoTransfer.h"
 
-namespace usbipdcpp {
+namespace usbipdcpp::device {
 
 class StorageTransferOperator;
 
@@ -158,4 +158,4 @@ public:
     }
 };
 
-} // namespace usbipdcpp
+} // namespace usbipdcpp::device

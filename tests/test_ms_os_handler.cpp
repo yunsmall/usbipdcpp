@@ -19,6 +19,7 @@
 #include "usbipdcpp/device/RndisMsOsDeviceHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {
