@@ -26,7 +26,7 @@ RAW_CLIENT_ARGS=()
 
 usage() {
     cat <<EOF
-用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>
+用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw|bench>
 
 手动运行一个 libusb 后端 e2e 用例（需要 root）。
 
@@ -41,10 +41,12 @@ usage() {
   chunk-pipeline  bulk OUT 流水线模式（设备 OUT 等主机 IN 才继续，验证 receiver 不阻塞）
   iso           等时传输（虚拟设备双跳，需要 CONFIG_USBIP_VHCI_NR_HCS>=2）
   raw           直接走 USB/IP 协议的负路径（非法端点/wLength/重复 seqnum/iso 描述符）
+  bench         bulk OUT 吞吐基准（BENCH_SERVER_ARGS / BENCH_CLIENT_ARGS 传参数）
 
 环境变量:
   BUILD_DIR  构建目录（默认自动查找 build，再尝试 build_wsl2）
   USBIP      usbip 可执行文件（默认从 PATH 查找）
+  BENCH_PORT / BENCH_SERVER_ARGS / BENCH_CLIENT_ARGS  bench 用例专用
 
 完整说明见同目录 README.md。
 EOF
@@ -117,6 +119,20 @@ case "$PROFILE" in
         SERVER_ARGS=(--bulk-out-chunk 128)
         CLIENT_ARGS=(--chunked --mps 64)
         ;;
+    bench)
+        # 吞吐基准：服务端分块参数与客户端参数由环境变量传入，脚本
+        # bench_bulk_out.sh 用同一套链路跑不同配置做对比
+        DEVICE_BIN=e2e_ffs_bulk
+        CLIENT_BIN=libusb_bulk_out_bench
+        PID_HEX=0x0105
+        PORT="${BENCH_PORT:-53274}"
+        if [ -n "${BENCH_SERVER_ARGS:-}" ]; then
+            read -r -a SERVER_ARGS <<< "$BENCH_SERVER_ARGS"
+        fi
+        if [ -n "${BENCH_CLIENT_ARGS:-}" ]; then
+            read -r -a CLIENT_ARGS <<< "$BENCH_CLIENT_ARGS"
+        fi
+        ;;
     chunk-pipeline)
         DEVICE_BIN=e2e_ffs_bulk
         CLIENT_BIN=""
@@ -148,7 +164,7 @@ case "$PROFILE" in
         SERVER_PORT=53267
         ;;
     *)
-        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw>（$0 --help 查看说明）" >&2
+        echo "用法: $0 <control|bulk|interrupt|chunk|chunk-align|chunk-raw|chunk-fs|chunk-pipeline|iso|raw|bench>（$0 --help 查看说明）" >&2
         exit 2
         ;;
 esac

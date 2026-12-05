@@ -356,6 +356,14 @@ rm -f /tmp/gadget_msc.img
   a single FUNCTIONFS_ENABLE event; disabling cancels blocked requests with `ESHUTDOWN`, so
   device workers must retry until the endpoints are enabled again
 
+## Throughput benchmark
+
+The bulk OUT comparison between "one transfer for the whole URB" and pipeline
+chunking does not live here: the benchmark tool and scenario script are under
+`benchmarks/libusb_bulk_out/` and reuse this dummy_hcd + FunctionFS environment
+(`run_one.sh bench`). See `benchmarks/libusb_bulk_out/README.md` for usage and
+measured results.
+
 ## Scope
 
 Covers libusb backend open/claim, control/bulk/interrupt transfers against a real USB device,

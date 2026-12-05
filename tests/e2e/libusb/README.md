@@ -315,6 +315,13 @@ rm -f /tmp/gadget_msc.img
 - **切 alt setting 会让整个 function 的端点先禁用再启用**，只发一个 FUNCTIONFS_ENABLE
   事件；被禁用的端点会把阻塞中的请求以 `ESHUTDOWN` 取消，设备 worker 必须重试等待重启用
 
+## 吞吐基准
+
+bulk OUT 的“整笔 URB 一次提交”与流水线分块吞吐对比不在本目录：基准工具和
+场景脚本在 `benchmarks/libusb_bulk_out/`，复用这里的 dummy_hcd + FunctionFS
+环境（`run_one.sh bench`）。用法和实测结果见
+`benchmarks/libusb_bulk_out/README.md`。
+
 ## 范围
 
 覆盖 libusb 后端对真实 USB 设备的打开/claim/控制与 bulk/interrupt 传输、ISO 传输
