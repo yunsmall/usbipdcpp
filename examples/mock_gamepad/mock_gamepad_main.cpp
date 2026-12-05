@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
     spdlog::set_level(spdlog::level::info);
 
     auto mock_gamepad = UsbDevice::make(busid, 0x1234, 0x5680,
-                                        {GamepadHandler::make_interface(0x81)},
+                                        {GamepadHandler::make_interface(0x81, 0x01)},
                                         1, 1, 0, "/usbipdcpp/mock_gamepad");
     mock_gamepad->interfaces[0].with_handler<GamepadHandler>();
     mock_gamepad->with_handler<SimpleVirtualDeviceHandler>()->setup_interface_handlers();
@@ -74,11 +74,29 @@ int main(int argc, char **argv) {
         });
     }
 
+    // 主机经中断 OUT 下发震动强度时打印变化（验证输出报告链路；
+    // 普通无震动报告的主机不会发，日志保持安静）
+    std::thread rumble_thread([&]() {
+        auto last_left = gp.get_rumble_left();
+        auto last_right = gp.get_rumble_right();
+        while (running) {
+            auto left = gp.get_rumble_left();
+            auto right = gp.get_rumble_right();
+            if (left != last_left || right != last_right) {
+                SPDLOG_INFO("Rumble changed: left={} right={}", left, right);
+                last_left = left;
+                last_right = right;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+
     wait_for_exit();
     running = false;
     if (demo_thread.joinable()) {
         demo_thread.join();
     }
+    rumble_thread.join();
     server.stop();
 
     return 0;

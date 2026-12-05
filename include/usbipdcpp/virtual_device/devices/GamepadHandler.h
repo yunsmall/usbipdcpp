@@ -3,9 +3,11 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
 
@@ -28,6 +30,7 @@ public:
     static constexpr uint8_t NUM_BUTTONS = 16;
     static constexpr uint8_t NUM_AXES = 4;
     static constexpr std::size_t REPORT_SIZE = 2 + 1 + NUM_AXES * 2; // 11 字节
+    static constexpr std::size_t OUTPUT_REPORT_SIZE = 2; // 左/右震动马达强度（0-255）
     static constexpr int16_t AXIS_MIN = -32768;
     static constexpr int16_t AXIS_MAX = 32767;
     static constexpr int16_t AXIS_CENTER = 0;
@@ -51,19 +54,32 @@ public:
     /**
      * @brief 创建标准的 HID 游戏手柄接口（描述符模板，未绑定 handler）
      *
-     * 接口定义：HID 类（03/00/00），一个中断 IN 端点。
+     * 接口定义：HID 类（03/00/00），一个中断 IN 端点；传了 out_ep 时再
+     * 带一个中断 OUT 端点。市面上的震动/力反馈手柄通常用中断 OUT 下发
+     * 马达强度（输出频繁，不适合走控制 SET_REPORT）；普通无输出报告
+     * 的手柄不需要 OUT 端点。
      * @param in_ep 中断 IN 端点地址（设备→主机，手柄报告）
+     * @param out_ep 中断 OUT 端点地址（主机→设备，震动输出报告）；0 = 不带
      * @return 未绑定 handler 的 UsbInterface
      */
-    static UsbInterface make_interface(std::uint8_t in_ep) {
+    static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep = 0) {
+        std::vector<UsbEndpoint> endpoints{
+                UsbEndpoint{.address = in_ep,
+                            .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                            .max_packet_size = 16, // 11 字节报告 + 对齐余量
+                            .interval = 8}};
+        if (out_ep != 0) {
+            endpoints.push_back(UsbEndpoint{
+                    .address = out_ep,
+                    .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                    .max_packet_size = 8, // 2 字节震动报告 + 对齐余量
+                    .interval = 8});
+        }
         UsbInterface i{
                 .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
                 .interface_subclass = 0x00,
                 .interface_protocol = 0x00,
-                .endpoints = {{UsbEndpoint{.address = in_ep,
-                                           .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
-                                           .max_packet_size = 16, // 11 字节报告 + 对齐余量
-                                           .interval = 8}}},
+                .endpoints = {std::move(endpoints)},
         };
         return i;
     }
@@ -77,6 +93,19 @@ public:
     data_type get_report_descriptor() override;
     data_type request_get_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
                                  std::uint32_t *p_status) override;
+    void request_set_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length, const data_type &data,
+                            std::uint32_t *p_status) override;
+
+    /// 中断 OUT 输出报告：主机经 OUT 端点下发震动强度时调用（有 OUT 端点时）
+    void on_output_report_received(asio::const_buffer data) override;
+
+    /// 当前左/右马达强度（0-255，主机最近一次 Output report 的值）
+    [[nodiscard]] std::uint8_t get_rumble_left() const {
+        return rumble_left_.load();
+    }
+    [[nodiscard]] std::uint8_t get_rumble_right() const {
+        return rumble_right_.load();
+    }
 
     // ========== 按钮 API ==========
 
@@ -114,6 +143,12 @@ private:
     };
 
     data_type report_descriptor_;
+
+    // 主机下发的震动强度：控制 SET_REPORT 和中断 OUT 两条路径共用
+    std::atomic<std::uint8_t> rumble_left_{0};
+    std::atomic<std::uint8_t> rumble_right_{0};
+
+    void apply_output_report(const std::uint8_t *data, std::size_t size);
 
     GamepadState current_state_;
     GamepadState last_state_;

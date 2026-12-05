@@ -1,5 +1,6 @@
 #include "usbipdcpp/virtual_device/devices/GamepadHandler.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include <asio.hpp>
@@ -96,9 +97,57 @@ GamepadHandler::GamepadHandler(UsbInterface &handle_interface) :
             // Input (Data,Var,Abs)
             0x81,
             0x02,
+            // --- 震动马达输出（2 字节：左/右 0-255）---
+            // 市面上的震动/力反馈手柄用中断 OUT 下发输出报告（输出频繁，
+            // 不适合走控制 SET_REPORT）；没有 OUT 端点的普通手柄仍可由
+            // 主机退回控制 SET_REPORT，两条路径共用 apply_output_report。
+            // 厂商自定义 Usage Page，避免与标准 PID 力反馈报告混淆。
+            0x06,
+            0x00,
+            0xFF, // Usage Page (Vendor Defined 0xFF00)
+            0x09,
+            0x01, // Usage 1（左马达）
+            0x09,
+            0x02, // Usage 2（右马达）
+            0x15,
+            0x00, // Logical Min (0)
+            0x26,
+            0xFF,
+            0x00, // Logical Max (255)
+            0x75,
+            0x08, // Report Size (8)
+            0x95,
+            0x02, // Report Count (2)
+            0x91,
+            0x02, // Output (Data,Var,Abs)
             // End Collection
             0xC0,
     };
+}
+
+void GamepadHandler::apply_output_report(const std::uint8_t *data, std::size_t size) {
+    if (data == nullptr || size == 0) {
+        return;
+    }
+    rumble_left_ = data[0];
+    // 单字节输出报告按两个马达同值处理（部分手柄只控一个总强度）
+    rumble_right_ = size > 1 ? data[1] : data[0];
+}
+
+void GamepadHandler::on_output_report_received(asio::const_buffer data) {
+    apply_output_report(static_cast<const std::uint8_t *>(data.data()), data.size());
+}
+
+void GamepadHandler::request_set_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
+                                        const data_type &data, std::uint32_t *p_status) {
+    // 没有中断 OUT 端点或主机选择控制路径时，输出报告经 SET_REPORT 到达；
+    // 与中断 OUT 共用同一套解析，保证两种下发方式行为一致。
+    if (static_cast<HIDReportType>(type) == HIDReportType::Output && !data.empty()) {
+        apply_output_report(data.data(), std::min<std::size_t>(length, data.size()));
+        *p_status = 0;
+        return;
+    }
+    HidVirtualInterfaceHandler::request_set_report(type, report_id, length, data, p_status);
 }
 
 void GamepadHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
@@ -182,6 +231,10 @@ data_type GamepadHandler::request_get_report(std::uint8_t type, std::uint8_t rep
             result[4 + i * 2] = (val >> 8) & 0xFF;
         }
         return result;
+    }
+    if (static_cast<HIDReportType>(type) == HIDReportType::Output) {
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
+        return {rumble_left_.load(), rumble_right_.load()};
     }
     *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     return {};

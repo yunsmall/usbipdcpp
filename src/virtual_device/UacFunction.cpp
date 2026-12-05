@@ -110,6 +110,10 @@ std::vector<UsbInterface> UacMicrophoneFunction::make_interfaces(UsbSpeed speed)
     if (channels == 0) {
         channels = 1;
     }
+    // 同步类型用 Async：麦克风是 asynchronous source，采样率隐含在每帧
+    // 样本数里（USB 2.0 §5.12.4.1），不需要 feedback endpoint。feedback
+    // 只用于 asynchronous sink（OUT，主机→设备）或 adaptive source（IN）；
+    // 内核 f_uac1.c 同样是 Async IN + Adaptive OUT、无 feedback。
     return make_uac_interfaces(speed, iso_packet_size(formats, channels), endpoints.ac_interrupt_in,
                                endpoints.as_iso, static_cast<std::uint8_t>(IsoSyncType::Async));
 }
@@ -176,7 +180,9 @@ std::vector<UsbInterface> UacSpeakerFunction::make_interfaces(UsbSpeed speed) co
         channels = 1;
     }
     // 扬声器方向：ISO OUT 端点用 Adaptive 同步类型（USB 2.0 Table 9-13），
-    // 与麦克风 IN 的 Async 不同（对齐 examples/mock_speaker 与内核 f_uac1.c）
+    // 与麦克风 IN 的 Async 不同（对齐 examples/mock_speaker 与内核 f_uac1.c）。
+    // Adaptive sink 的速率反馈隐含在数据流里（USB 2.0 §5.12.4.1），同样
+    // 不需要 feedback endpoint。
     return make_uac_interfaces(speed, iso_packet_size(formats, channels), endpoints.ac_interrupt_in,
                                endpoints.as_iso, static_cast<std::uint8_t>(IsoSyncType::Adaptive));
 }

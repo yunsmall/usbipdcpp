@@ -133,6 +133,7 @@ bash tests/e2e/linux/run_all.sh
 | test_mouse.sh | HID mouse | evtest captures REL motion events |
 | test_absolute_mouse.sh | HID absolute mouse | enum only by default; with `HID_EVENTS=1` sends movement and captures EV_ABS (events stay inside the WSL VM and do not affect Windows; on bare-metal Linux they would move the local cursor) |
 | test_gamepad.sh | HID gamepad | evtest captures gamepad events |
+| test_gamepad_out.sh | HID gamepad rumble output | host writes hidraw (HID Output report) → kernel sends it over the interrupt OUT endpoint → server-side motor strength changes. The rumble report uses a vendor-defined usage page, so the kernel does not register a force-feedback device; hidraw is the standard system channel for such Output reports |
 | test_cdc_throttle.sh | Serial (throttled) | ttyACM count report |
 | test_pipe.sh | vendor pipe | pyusb bulk OUT→IN echo + periodic-send logs |
 | test_audio.sh | UAC microphone | arecord actually records for 2 s |

@@ -104,6 +104,7 @@ bash tests/e2e/linux/run_all.sh
 | test_mouse.sh | HID 鼠标 | evtest 捕获 REL 移动事件 |
 | test_absolute_mouse.sh | HID 绝对坐标鼠标 | 默认只验证枚举；`HID_EVENTS=1` 时发送移动并捕获 EV_ABS（事件只进 WSL 虚拟机，不影响 Windows；裸机 Linux 上跑会影响本机光标） |
 | test_gamepad.sh | HID 手柄 | evtest 捕获手柄事件 |
+| test_gamepad_out.sh | HID 手柄震动输出 | 主机写 hidraw（HID Output 报告）→ 内核经中断 OUT 端点下发 → 服务器侧马达强度变化。震动报告是厂商自定义 usage page，内核不注册力反馈（FF）设备，hidraw 是下发这类 Output 报告的系统标准通道 |
 | test_cdc_throttle.sh | 串口（节流） | ttyACM 计数上报 |
 | test_pipe.sh | vendor 管道 | pyusb bulk OUT→IN 回显 + 周期发送日志 |
 | test_audio.sh | UAC 麦克风 | arecord 实际录音 2 秒 |

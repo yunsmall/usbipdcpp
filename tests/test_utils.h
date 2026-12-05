@@ -246,6 +246,19 @@ public:
     bool stopped = false;
 };
 
+/// 等设备后台线程把输入报告推进通道并应答挂起的 IN 请求
+inline bool wait_for_submits(const CaptureResponder &stub, std::size_t count = 1,
+                             std::chrono::milliseconds timeout = std::chrono::milliseconds(500)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (stub.submits.size() >= count) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return stub.submits.size() >= count;
+}
+
 // 从 RET_SUBMIT 取数据阶段（未接管 transfer 时为空，如 OUT 应答）
 inline data_type ret_submit_data(const UsbIpResponse::UsbIpRetSubmit &ret) {
     if (auto *trx = GenericTransfer::from_handle(ret.transfer.get())) {

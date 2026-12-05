@@ -55,6 +55,22 @@ if (TARGET usbipdcpp_virtual_device)
     add_test_file(test_keyboard_handler)
     target_link_libraries(test_keyboard_handler PRIVATE usbipdcpp_virtual_device)
 
+    # 手柄震动输出：中断 OUT 下发马达强度，SET_REPORT 作为回退路径
+    add_test_file(test_gamepad_handler)
+    target_link_libraries(test_gamepad_handler PRIVATE usbipdcpp_virtual_device)
+
+    # 绝对坐标鼠标：屏幕尺寸设置与中断 IN 报告
+    add_test_file(test_absolute_mouse_handler)
+    target_link_libraries(test_absolute_mouse_handler PRIVATE usbipdcpp_virtual_device)
+
+    # 相对坐标鼠标：相对位移/按键/滚轮与中断 IN 报告
+    add_test_file(test_relative_mouse_handler)
+    target_link_libraries(test_relative_mouse_handler PRIVATE usbipdcpp_virtual_device)
+
+    # 单点触摸屏：触摸/抬起状态与中断 IN 报告
+    add_test_file(test_digitizer_handler)
+    target_link_libraries(test_digitizer_handler PRIVATE usbipdcpp_virtual_device)
+
     add_test_file(test_cdc_acm_handler)
     target_link_libraries(test_cdc_acm_handler PRIVATE usbipdcpp_virtual_device)
 

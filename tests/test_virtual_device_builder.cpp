@@ -12,6 +12,7 @@
 
 #include "usbipdcpp/Device.h"
 #include "usbipdcpp/constant.h"
+#include "usbipdcpp/virtual_device/CdcAcmFunction.h"
 #include "usbipdcpp/virtual_device/MSOSSimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/virtual_device/UacFunction.h"
 #include "usbipdcpp/virtual_device/UvcCameraFunction.h"
@@ -178,6 +179,80 @@ TEST(VirtualDeviceBuilder, CompositeFunctionsGetIndependentIads) {
     EXPECT_EQ(build.device->device_subclass, 0x02);
     EXPECT_EQ(build.device->device_protocol, 0x01);
     EXPECT_EQ(build.device->interfaces[3].endpoints[1].at(0).address, 0x83);
+}
+
+TEST(VirtualDeviceBuilder, ThreeFunctionsGetSequentialInterfacesAndIads) {
+    // 3 个功能：UVC(2) + UAC 麦克风(2) + UAC 扬声器(2)，接口连续编号，
+    // 每个功能的 IAD 落在自己的首接口上，端点地址互不冲突。
+    auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5686)
+                         .set_speed(UsbSpeed::High)
+                         .with_device_handler<usbipdcpp_test::DescriptorProbeHandler>()
+                         .add(make_uvc_camera_function(
+                                 std::make_unique<ColorBarSource>(320, 240, 15),
+                                 UvcEndpointConfig{.vc_interrupt_in = 0x85, .vs_in = 0x84}))
+                         .add(make_uac_microphone_function(
+                                 std::make_unique<SineWaveSource>(440, std::vector<std::uint32_t>{48000}, 1, 0.5),
+                                 {}, UacFunctionEndpointConfig{.ac_interrupt_in = 0x86, .as_iso = 0x83}))
+                         .add(make_uac_speaker_function(
+                                 std::make_unique<usbipdcpp_test::StubAudioSink>(48000), {},
+                                 UacSpeakerEndpointConfig{.ac_interrupt_in = 0x89, .as_iso = 0x01}))
+                         .build();
+    ASSERT_TRUE(build) << build.error.message();
+
+    EXPECT_EQ(build.device->interfaces.size(), 6u);
+    for (std::size_t i = 0; i < build.device->interfaces.size(); ++i) {
+        EXPECT_EQ(build.device->interfaces[i].interface_number, i);
+    }
+
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(build.device->handler);
+    ASSERT_TRUE(handler);
+    auto uvc = handler->get_interface_association(0);
+    auto mic = handler->get_interface_association(2);
+    auto speaker = handler->get_interface_association(4);
+    ASSERT_TRUE(uvc.has_value());
+    ASSERT_TRUE(mic.has_value());
+    ASSERT_TRUE(speaker.has_value());
+    EXPECT_EQ(uvc->bInterfaceCount, 2);
+    EXPECT_EQ(mic->bInterfaceCount, 2);
+    EXPECT_EQ(speaker->bInterfaceCount, 2);
+    EXPECT_EQ(uvc->bFunctionClass, 0x0E);
+    EXPECT_EQ(mic->bFunctionClass, 0x01);
+    EXPECT_EQ(speaker->bFunctionClass, 0x01);
+    EXPECT_FALSE(handler->get_interface_association(1).has_value());
+    EXPECT_FALSE(handler->get_interface_association(3).has_value());
+    EXPECT_FALSE(handler->get_interface_association(5).has_value());
+}
+
+TEST(VirtualDeviceBuilder, DuplicateSameClassFunctionsAreSupported) {
+    // 同一类功能出现两次（两个 CDC ACM）：builder 不能按“类”去重，
+    // 接口编号和 IAD 仍按添加顺序独立分配。
+    auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5687)
+                         .set_speed(UsbSpeed::High)
+                         .with_device_handler<usbipdcpp_test::DescriptorProbeHandler>()
+                         .add(make_cdc_acm_function(CdcAcmEndpointConfig{
+                                 .interrupt_in = 0x81, .data_in = 0x82, .data_out = 0x01}))
+                         .add(make_cdc_acm_function(CdcAcmEndpointConfig{
+                                 .interrupt_in = 0x83, .data_in = 0x84, .data_out = 0x02}))
+                         .build();
+    ASSERT_TRUE(build) << build.error.message();
+
+    EXPECT_EQ(build.device->interfaces.size(), 4u);
+    for (std::size_t i = 0; i < build.device->interfaces.size(); ++i) {
+        EXPECT_EQ(build.device->interfaces[i].interface_number, i);
+    }
+
+    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(build.device->handler);
+    ASSERT_TRUE(handler);
+    auto first = handler->get_interface_association(0);
+    auto second = handler->get_interface_association(2);
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(first->bInterfaceCount, 2);
+    EXPECT_EQ(second->bInterfaceCount, 2);
+    EXPECT_EQ(first->bFunctionClass, 0x02);
+    EXPECT_EQ(second->bFunctionClass, 0x02);
+    // 同为 CDC 设备类，取值一致不冲突
+    EXPECT_EQ(build.device->device_class, 0x02);
 }
 
 TEST(VirtualDeviceBuilder, DeviceClassConflictRequiresExplicitChoice) {
