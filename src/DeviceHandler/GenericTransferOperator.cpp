@@ -5,20 +5,20 @@
 
 #include "usbipdcpp/TransferSource.h"
 #include "usbipdcpp/constant.h"
+#include "usbipdcpp/transfer/TransferDataSink.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
 using namespace usbipdcpp;
 
 // ========== GenericTransferOperator 实现 ==========
 
-void *GenericTransferOperator::alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets,
-                                                     const UsbIpHeaderBasic &header, const SetupPacket &setup_packet) {
+void *GenericTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
     auto *trx = new GenericTransfer{};
-    trx->data.resize(buffer_length);
-    trx->iso_descriptors.resize(num_iso_packets);
-    // 方向由 CMD_SUBMIT 的 direction 决定，供 transfer_is_in 查询
-    // （OUT 应答无数据回发，协议层按此计算发送 length）
-    trx->is_in = (header.direction == UsbIpDirection::In);
+    trx->data.resize(request.transfer_buffer_length);
+    trx->iso_descriptors.resize(static_cast<std::size_t>(request.iso_packet_count()));
+    // 方向由请求确定，供 transfer_is_in 查询
+    // （OUT 应答无数据回发，传输适配器按此计算发送 length）
+    trx->is_in = request.is_in();
     return trx;
 }
 
@@ -50,36 +50,34 @@ std::size_t GenericTransferOperator::get_transfer_data(void *handle, data_type &
     return trx->data.size();
 }
 
-UsbIpIsoPacketDescriptor GenericTransferOperator::get_iso_descriptor(void *handle, int index) {
+IsoPacketDescriptor GenericTransferOperator::get_iso_descriptor(void *handle, int index) {
     return GenericTransfer::from_handle(handle)->iso_descriptors[index];
 }
 
-void GenericTransferOperator::set_iso_descriptor(void *handle, int index, const UsbIpIsoPacketDescriptor &desc) {
+void GenericTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
     GenericTransfer::from_handle(handle)->iso_descriptors[index] = desc;
 }
 
-void GenericTransferOperator::send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                                                 std::error_code &ec) {
+void GenericTransferOperator::write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                                                  std::error_code &ec) {
     auto *trx = GenericTransfer::from_handle(handle);
     if (trx->iso_descriptors.empty()) {
-        if (length > 0)
-            asio::write(sock, asio::buffer(trx->data.data() + trx->data_offset, length), ec);
+        if (length > 0) {
+            sink.append({reinterpret_cast<const std::byte *>(trx->data.data() + trx->data_offset), length}, ec);
+        }
     }
     else {
-        SmallVector<asio::const_buffer, 130> buffers;
-        SmallVector<decltype(UsbIpIsoPacketDescriptor{}.to_bytes()), 130> desc_bytes;
-        bool need_to_send_buffer = (length > 0);
-        for (auto &iso: trx->iso_descriptors) {
-            if (need_to_send_buffer)
-                buffers.push_back(asio::buffer(trx->data.data() + iso.offset, iso.actual_length));
-            // 描述符原样透传，offset/length 保持调用者设置的 buffer 布局值
-            desc_bytes.push_back(iso.to_bytes());
+        // 数据段在前、描述符在后由 sink 保证（它会把描述符推迟到 flush 时编码）
+        if (length > 0) {
+            for (const auto &iso: trx->iso_descriptors) {
+                sink.append({reinterpret_cast<const std::byte *>(trx->data.data() + iso.offset), iso.actual_length}, ec);
+            }
         }
-        for (auto &bytes: desc_bytes) {
-            buffers.push_back(asio::buffer(bytes));
+        for (const auto &iso: trx->iso_descriptors) {
+            sink.append_iso_descriptor(iso, ec);
         }
-        asio::write(sock, buffers, ec);
     }
+    sink.flush(ec);
 }
 
 void GenericTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {

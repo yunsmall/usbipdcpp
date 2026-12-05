@@ -73,7 +73,7 @@ TEST(TestEcmDataHandler, OutFrameDeliveredToBackendAndAcked) {
     EXPECT_EQ(env.backend.frames[0], frame);
 
     ASSERT_EQ(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
     EXPECT_EQ(env.stub.submits[0].status, 0u);
     EXPECT_EQ(env.stub.submits[0].actual_length, frame.size());
 }
@@ -104,7 +104,7 @@ TEST(TestEcmDataHandler, OutFrameHangsUntilTakeFrame) {
     EXPECT_EQ(taken->data, frame);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, frame.size());
 }
@@ -122,7 +122,7 @@ TEST(TestEcmDataHandler, InRequestServesSentFrame) {
     ASSERT_FALSE(env.ec);
 
     ASSERT_EQ(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits[0].header.seqnum, 2u);
+    EXPECT_EQ(env.stub.submits[0].id, 2u);
     EXPECT_EQ(env.stub.submits[0].status, 0u);
     EXPECT_EQ(env.stub.submits[0].actual_length, frame.size());
     EXPECT_EQ(ret_submit_data(env.stub.submits[0]), frame);
@@ -141,7 +141,7 @@ TEST(TestEcmDataHandler, InRequestHangsThenSendFrameServesIt) {
     const data_type frame = {9, 8, 7, 6};
     env.handler.send_frame(frame);
     ASSERT_EQ(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits[0].header.seqnum, 3u);
+    EXPECT_EQ(env.stub.submits[0].id, 3u);
     EXPECT_EQ(env.stub.submits[0].actual_length, frame.size()); // 帧比请求短：短包结束
     EXPECT_EQ(ret_submit_data(env.stub.submits[0]), frame);
 }
@@ -159,7 +159,7 @@ TEST(TestEcmDataHandler, UnlinkPendingInRequest) {
 
     env.handler.handle_unlink_seqnum(1, 2);
     ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].header.seqnum, 2u);
+    EXPECT_EQ(env.stub.unlinks[0].id, 2u);
     EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
     EXPECT_TRUE(env.stub.submits.empty());
 }
@@ -183,7 +183,7 @@ TEST(TestEcmDataHandler, UnlinkPendingOutRequest) {
 
     handler.handle_unlink_seqnum(1, 2);
     ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].header.seqnum, 2u);
+    EXPECT_EQ(stub.unlinks[0].id, 2u);
     EXPECT_EQ(stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
     EXPECT_TRUE(stub.submits.empty());
 }

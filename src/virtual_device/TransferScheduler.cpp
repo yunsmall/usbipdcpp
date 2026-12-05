@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <vector>
 
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
 namespace usbipdcpp {
@@ -86,7 +88,7 @@ void TransferScheduler::submit(TransferResponder &responder, const UsbEndpoint &
 }
 
 void TransferScheduler::submit(TransferResponder &responder, const UsbEndpoint &ep, EndpointAttributes type,
-                               int num_iso_packets, UsbIpResponse::UsbIpRetSubmit &&submit,
+                               int num_iso_packets, TransferCompletion &&submit,
                                std::chrono::microseconds data_duration) {
     // 端点版：间隔按 bInterval 与设备速度推导（对齐 USB 规范）。
     // 参数名 submit 遮蔽了成员函数，需 this-> 显式解析
@@ -96,7 +98,7 @@ void TransferScheduler::submit(TransferResponder &responder, const UsbEndpoint &
 
 void TransferScheduler::submit(TransferResponder &responder, std::uint8_t ep_address, EndpointAttributes type,
                                std::chrono::microseconds interval, int num_iso_packets,
-                               UsbIpResponse::UsbIpRetSubmit &&submit,
+                               TransferCompletion &&submit,
                                std::chrono::microseconds data_duration) {
     // 控制请求与无等时包的 iso URB：不占调度窗口，立即响应
     //（控制端点必须快速，对齐 vudc 的 ep0 无延迟处理）
@@ -125,7 +127,7 @@ void TransferScheduler::submit(TransferResponder &responder, std::uint8_t ep_add
                                     ? data_duration
                                     : interval * num_iso_packets)
                          : std::chrono::microseconds::zero();
-    auto seqnum = submit.header.seqnum;
+    auto seqnum = submit.id;
     bool queue_was_empty = state.queue.empty();
     state.queue.push_back(PendingUrb{{}, {}, std::move(submit), UsbEndpoint{}, type, seqnum, delay, {}, &responder});
     // 成为队头即定死服务时刻（自持链）；processing 中只算不排期
@@ -209,8 +211,8 @@ void TransferScheduler::run() {
     io_context.run();
 }
 
-void TransferScheduler::on_urb_completed(TransferResponder &current_session, UsbIpResponse::UsbIpRetSubmit &&submit) {
-    current_session.submit_ret_submit(std::move(submit));
+void TransferScheduler::on_urb_completed(TransferResponder &current_session, TransferCompletion &&submit) {
+    current_session.submit(std::move(submit));
 }
 
 void TransferScheduler::kick() {

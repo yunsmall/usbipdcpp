@@ -101,20 +101,22 @@ private:
     class SessionResponder : public TransferResponder {
     public:
         explicit SessionResponder(Session &session) : session_(session) {}
-        void submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) override {
-            session_.submit_ret_submit(std::move(submit));
+        void submit(TransferCompletion &&completion) override {
+            session_.submit_completion(std::move(completion));
         }
-        void submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) override {
-            session_.submit_ret_unlink(std::move(unlink));
+        void enqueue(TransferCompletion &&completion) override {
+            session_.enqueue_completion(std::move(completion));
         }
-        void enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) override {
-            session_.enqueue_ret_submit(std::move(submit));
-        }
-        void enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) override {
-            session_.enqueue_ret_unlink(std::move(unlink));
-        }
-        void wakeup_sender() override {
+        void flush() override {
             session_.wakeup_sender();
+        }
+        void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+            session_.submit_ret_unlink(
+                    UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(unlink_cmd_id, status));
+        }
+        void enqueue_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+            session_.enqueue_ret_unlink(
+                    UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(unlink_cmd_id, status));
         }
         void stop_transfer() override {
             session_.immediately_stop();
@@ -129,6 +131,13 @@ private:
     private:
         Session &session_;
     };
+
+    /**
+     * @brief 把传输无关的完成转换成 RET_SUBMIT 并入队/发送
+     * @param completion 设备侧完成（transfer 所有权转移给协议响应）
+     */
+    void submit_completion(TransferCompletion &&completion);
+    void enqueue_completion(TransferCompletion &&completion);
 
     // 传输应答适配器实例（成员初始化器里绑定本 Session）
     SessionResponder responder_{*this};

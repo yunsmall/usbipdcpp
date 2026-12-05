@@ -10,7 +10,8 @@
 #include <unordered_map>
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/virtual_device/TransferResponder.h"
 
@@ -418,15 +419,14 @@ public:
         assert(transfer.get_operator() != nullptr);
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
         this->space_cv.notify_one(); // 消息取走腾出空位，唤醒阻塞的 push_blocking
-        this->responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+        this->responder->submit(TransferCompletion::ok_with_transfer(
                 seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
     }
 
     void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
         // 挤出的挂起请求：应答空完成（0 字节，status 正常），transfer 析构自动
         // 释放。主机 URB 空完成后重新提交（等价 USB 总线 NAK 背压）
-        this->responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, 0));
+        this->responder->submit(TransferCompletion::ok(seqnum));
     }
 
     data_type try_pull_data(std::uint32_t length) {
@@ -613,15 +613,14 @@ public:
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
         // 缓冲腾出空间，唤醒阻塞等待的写者
         this->space_cv.notify_one();
-        this->responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+        this->responder->submit(TransferCompletion::ok_with_transfer(
                 seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
     }
 
     void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
         // 挤出的挂起请求：应答空完成（0 字节，status 正常），transfer 析构自动
         // 释放。主机 URB 空完成后重新提交（等价 USB 总线 NAK 背压）
-        this->responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, 0));
+        this->responder->submit(TransferCompletion::ok(seqnum));
     }
 
     data_type try_pull_data(std::uint32_t length) {
@@ -640,7 +639,7 @@ public:
         // 数据填充由 op 完成（前置条件见 try_send_one）
         assert(transfer.get_operator() != nullptr);
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
-        this->responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+        this->responder->submit(TransferCompletion::ok_with_transfer(
                 seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
         if (pulled.size() > send_len) {
             buffer.write(pulled.data() + send_len, pulled.size() - send_len);

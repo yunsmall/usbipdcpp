@@ -6,7 +6,8 @@
 #include "usbipdcpp/virtual_device/HidConstants.h"
 #include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/virtual_device/InEndpointChannel.h"
 #include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
 

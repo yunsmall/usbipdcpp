@@ -614,7 +614,7 @@ TEST(VirtualDeviceStandard, UnlinkOnMultiInterfaceDeviceRespondsOnce) {
     env.handler->handle_unlink_seqnum(7, 9);
 
     ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].header.seqnum, 9u);
+    EXPECT_EQ(env.stub.unlinks[0].id, 9u);
     EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
     // 第一个接口命中后不再查询后续接口（seqnum 全局唯一，不可能被两个接口挂起）
     EXPECT_EQ(env.first->cancel_queries, 1);

@@ -69,8 +69,8 @@ public:
         if (trx->iso_descriptors.empty()) {
             // 等时端点必须带包描述符；num_iso_packets 为 0 的 URB 在真实
             // 主机控制器上会被拒绝，这里按 EPIPE 应答
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(
+                    TransferCompletion::stalled(seqnum, 0));
             return;
         }
 
@@ -123,8 +123,8 @@ public:
                                         in_packets.load(std::memory_order_relaxed));
                     break;
                 default:
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(
+                            TransferCompletion::stalled(seqnum, 0));
                     return;
             }
             if (result.size() > setup_packet.length) {
@@ -134,7 +134,7 @@ public:
             trx->data = std::move(result);
             trx->actual_length = trx->data.size();
             trx->data_offset = 0;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -161,14 +161,14 @@ public:
                     status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
                     break;
             }
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(seqnum, status, 0));
+            responder->submit(
+                    TransferCompletion::with_status(seqnum, status, 0));
             return;
         }
 
         // 非本设备定义的厂商请求：STALL，客户端用它验证错误路径
-        responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(
+                TransferCompletion::stalled(seqnum, 0));
     }
 
 private:
@@ -205,8 +205,8 @@ private:
 
         SPDLOG_INFO("iso IN seq={} 完成 actual={}", seqnum, total);
         trx->actual_length = total;
-        current_responder.submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total, 0,
+        current_responder.submit(TransferCompletion::with_transfer(
+                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
                 static_cast<std::uint32_t>(packet_count), std::move(transfer)));
         device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
     }
@@ -245,8 +245,8 @@ private:
 
         SPDLOG_INFO("iso OUT seq={} 完成 actual={} 校验错误={}", seqnum, total, bad);
         trx->actual_length = total;
-        current_responder.submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total, 0,
+        current_responder.submit(TransferCompletion::with_transfer(
+                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
                 static_cast<std::uint32_t>(packet_count), std::move(transfer)));
         device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
     }

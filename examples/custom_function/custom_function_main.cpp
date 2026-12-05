@@ -77,13 +77,13 @@ void VendorControlHandler::handle_non_standard_request_type_control_urb(
                      static_cast<std::uint8_t>(FIRMWARE_VERSION >> 8)};
         trx->actual_length = trx->data.size();
         trx->data_offset = 0;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, 0, static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
         return;
     }
     // 未知厂商请求按 STALL 处理
-    responder->submit_ret_submit(
-            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(
+            TransferCompletion::stalled(seqnum, 0));
 }
 
 void VendorEchoHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t,
@@ -95,8 +95,8 @@ void VendorEchoHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndp
         // Bulk OUT：保存收到的数据，OUT 应答不回发数据
         const auto copy_len = std::min<std::size_t>(transfer_buffer_length, trx->data.size());
         last_payload_.assign(trx->data.begin(), trx->data.begin() + copy_len);
-        responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, copy_len));
+        responder->submit(
+                TransferCompletion::ok(seqnum, copy_len));
         return;
     }
 
@@ -111,7 +111,7 @@ void VendorEchoHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndp
     trx->data.assign(send.begin(), send.begin() + send_len);
     trx->actual_length = send_len;
     trx->data_offset = 0;
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+    responder->submit(TransferCompletion::ok_with_no_iso(
             seqnum, static_cast<std::uint32_t>(send_len), std::move(transfer)));
 }
 

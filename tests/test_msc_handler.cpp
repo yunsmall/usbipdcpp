@@ -101,7 +101,7 @@ void deliver_out_data(MscBulkOnlyHandler &msc, std::uint32_t seqnum, const data_
     auto *op = msc.get_transfer_operator();
     UsbIpHeaderBasic header{};
     header.direction = UsbIpDirection::Out;
-    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(payload.size(), 0, header, {}));
+    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, payload.size())));
     if (trx->external_buf) {
         std::memcpy(trx->external_buf, payload.data(), payload.size());
     }
@@ -118,20 +118,20 @@ void deliver_in_request(MscBulkOnlyHandler &msc, std::uint32_t seqnum, std::uint
     auto *op = msc.get_transfer_operator();
     UsbIpHeaderBasic header{};
     header.direction = UsbIpDirection::In;
-    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(length, 0, header, {}));
+    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, length)));
     TransferHandle handle(trx, op);
     msc.handle_bulk_transfer(seqnum, ep_in, 0, length, std::move(handle), ec);
 }
 
 // 从 RET_SUBMIT 读 IN 数据（external_buf 指向 staging 或 mmap）
-data_type data_from_submit(const UsbIpResponse::UsbIpRetSubmit &ret) {
+data_type data_from_submit(const TransferCompletion &ret) {
     auto *trx = StorageIoTransfer::from_handle(ret.transfer.get());
     const auto *p = static_cast<const std::uint8_t *>(trx->external_buf);
     return data_type(p, p + ret.actual_length);
 }
 
 // 从 RET_SUBMIT 读 CSW（Status 阶段应答，数据在 fallback_data）
-CSW csw_from_submit(const UsbIpResponse::UsbIpRetSubmit &ret) {
+CSW csw_from_submit(const TransferCompletion &ret) {
     auto *trx = StorageIoTransfer::from_handle(ret.transfer.get());
     CSW csw{};
     std::memcpy(&csw, trx->fallback_data.data(), sizeof(CSW));
@@ -197,7 +197,7 @@ TEST(TestMscHandler, Read10ServesBlocksThenCsw) {
     deliver_in_request(*fixture.msc, 2, 1024, fixture.ep_in, ec);
     ASSERT_FALSE(ec);
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 2u);
+    EXPECT_EQ(stub.submits[0].id, 2u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, 1024u);
     EXPECT_EQ(data_from_submit(stub.submits[0]), pattern);
@@ -206,7 +206,7 @@ TEST(TestMscHandler, Read10ServesBlocksThenCsw) {
     deliver_in_request(*fixture.msc, 3, 13, fixture.ep_in, ec);
     ASSERT_FALSE(ec);
     ASSERT_EQ(stub.submits.size(), 2u);
-    EXPECT_EQ(stub.submits[1].header.seqnum, 3u);
+    EXPECT_EQ(stub.submits[1].id, 3u);
     EXPECT_EQ(stub.submits[1].status, 0u);
     EXPECT_EQ(stub.submits[1].actual_length, 13u);
     auto csw = csw_from_submit(stub.submits[1]);
@@ -243,7 +243,7 @@ TEST(TestMscHandler, Write10WritesBackendThenCsw) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 3u);
+    EXPECT_EQ(stub.submits[0].id, 3u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     auto csw = csw_from_submit(stub.submits[0]);
     EXPECT_EQ(csw.dCSWSignature, CSW_SIGNATURE);
@@ -325,7 +325,7 @@ TEST(TestMscHandler, InRequestBeforeCbwStalls) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
     EXPECT_EQ(stub.submits[0].actual_length, 0u);
 
@@ -346,7 +346,7 @@ TEST(TestMscHandler, OutRequestAcknowledgedWithoutData) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, 31u);
 
@@ -401,7 +401,7 @@ TEST(TestMscHandler, RequestSenseReturnsSenseData) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 2u);
+    EXPECT_EQ(stub.submits[0].id, 2u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, 18u);
     auto sense = data_from_submit(stub.submits[0]);
@@ -1254,7 +1254,7 @@ TEST(TestMscHandler, Write10DataStageLongerThanCbwIsRejected) {
     auto *op = fixture.msc->get_transfer_operator();
     UsbIpHeaderBasic header{};
     header.direction = UsbIpDirection::Out;
-    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(1024, 0, header, {}));
+    auto *trx = StorageIoTransfer::from_handle(op->alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, 1024)));
     TransferHandle handle(trx, op);
     EXPECT_EQ(trx->external_buf, nullptr); // 不直指 mmap
     EXPECT_FALSE(trx->direct_io);

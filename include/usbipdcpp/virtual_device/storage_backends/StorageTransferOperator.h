@@ -18,19 +18,18 @@ class StorageTransferOperator : public TransferOperator {
 public:
     explicit StorageTransferOperator(MscBulkOnlyHandler *handler);
 
-    void *alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets, const UsbIpHeaderBasic &header,
-                                const SetupPacket &setup_packet) override;
+    void *alloc_transfer_handle(const TransferRequest &request) override;
     void free_transfer_handle(void *handle) override;
 
     std::size_t get_actual_length(void *handle) override;
 
     bool transfer_is_in(void *handle) override;
 
-    UsbIpIsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
-    void set_iso_descriptor(void *handle, int index, const UsbIpIsoPacketDescriptor &desc) override;
+    IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
+    void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
-    void send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                            std::error_code &ec) override;
+    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                             std::error_code &ec) override;
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
 
 private:

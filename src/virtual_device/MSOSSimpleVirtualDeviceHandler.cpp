@@ -4,8 +4,11 @@
 #include <cstring>
 
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/virtual_device/MsOsConstants.h"
 
 using namespace usbipdcpp;
@@ -61,7 +64,7 @@ void usbipdcpp::MSOSSimpleVirtualDeviceHandler::handle_non_standard_request_type
         }
         auto *trx = GenericTransfer::from_handle(transfer.get());
         trx->data = std::move(data);
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+        responder->submit(TransferCompletion::ok_with_no_iso(
                 seqnum, static_cast<std::uint32_t>(trx->data.size()), std::move(transfer)));
         return;
     }

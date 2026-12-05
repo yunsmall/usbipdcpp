@@ -3,7 +3,9 @@
 #include <cstring>
 
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/SmallVector.h"
 #include "usbipdcpp/virtual_device/CdcAcmConstants.h"
 #include "usbipdcpp/virtual_device/RndisConstants.h"
@@ -156,7 +158,7 @@ void RndisCommunicationInterfaceHandler::handle_non_standard_request_type_contro
     if (type != RequestType::Class) {
         // 非类请求（标准请求已被基类分发，这里兜底）
         SPDLOG_WARN("RNDIS 通信接口收到非类控制请求 0x{:x}", setup_packet.calc_request_type());
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -167,7 +169,7 @@ void RndisCommunicationInterfaceHandler::handle_non_standard_request_type_contro
         // 的 rndis_setup：命令经 ep0 OUT 完整接收后在 completion 里解析）
         auto *trx = GenericTransfer::from_handle(transfer.get());
         process_rndis_message(trx->data);
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+        responder->submit(TransferCompletion::with_status(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0));
     }
     else if (request == CdcAcmRequest::GetEncapsulatedResponse && !setup_packet.is_out()) {
@@ -175,7 +177,7 @@ void RndisCommunicationInterfaceHandler::handle_non_standard_request_type_contro
         // STALL——主机 rndis_command 会以 40ms 间隔轮询重试）
         auto *trx = GenericTransfer::from_handle(transfer.get());
         if (response_queue_.empty()) {
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
         }
         else {
             trx->data = std::move(response_queue_.front());
@@ -184,14 +186,14 @@ void RndisCommunicationInterfaceHandler::handle_non_standard_request_type_contro
             if (trx->data.size() > transfer_buffer_length) {
                 trx->data.resize(transfer_buffer_length);
             }
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
+            responder->submit(TransferCompletion::ok_with_no_iso(
                     seqnum, static_cast<std::uint32_t>(trx->data.size()), std::move(transfer)));
         }
     }
     else {
         SPDLOG_WARN("RNDIS 通信接口收到意外控制请求 0x{:x} dir={}", setup_packet.request,
                     setup_packet.is_out() ? "OUT" : "IN");
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -206,7 +208,7 @@ void RndisCommunicationInterfaceHandler::handle_interrupt_transfer(std::uint32_t
     else {
         // 中断 OUT：RNDIS 不使用（对齐 ECM 的处理）
         SPDLOG_WARN("RNDIS 通信接口收到意外中断 OUT");
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -572,8 +574,8 @@ void RndisDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const
         }
         if (consumed) {
             // 解析失败（无有效帧）也正常应答：对齐内核丢包但不 stall URB
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, received_size));
+            responder->submit(
+                    TransferCompletion::ok(seqnum, received_size));
         }
         else {
             // 无 backend 且没有可解析帧，或子类拒绝消费某帧：按设计把原始
@@ -590,7 +592,7 @@ void RndisDataInterfaceHandler::handle_non_standard_request_type_control_urb(
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     // 数据接口没有类特定控制请求（RNDIS 控制走通信接口的封装命令）
     SPDLOG_WARN("RNDIS 数据接口收到意外控制请求");
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 data_type RndisDataInterfaceHandler::get_class_specific_descriptor() {

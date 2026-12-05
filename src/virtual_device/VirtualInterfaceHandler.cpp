@@ -1,8 +1,11 @@
 #include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
 
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
@@ -74,7 +77,7 @@ void VirtualInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const U
                                                    TransferHandle transfer, std::error_code &ec) {
     SPDLOG_TRACE("虚拟接口在端口{:04x}默认实现的块传输实现", ep.address);
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 void VirtualInterfaceHandler::handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
@@ -83,7 +86,7 @@ void VirtualInterfaceHandler::handle_interrupt_transfer(std::uint32_t seqnum, co
                                                         std::error_code &ec) {
     SPDLOG_TRACE("虚拟接口在端口{:04x}默认实现的中断传输实现", ep.address);
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 void VirtualInterfaceHandler::handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep,
@@ -92,7 +95,7 @@ void VirtualInterfaceHandler::handle_isochronous_transfer(std::uint32_t seqnum, 
                                                           int num_iso_packets, std::error_code &ec) {
     SPDLOG_TRACE("虚拟接口在端口{:04x}默认实现的等时传输实现", ep.address);
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 void VirtualInterfaceHandler::handle_non_standard_request_type_control_urb(
@@ -100,7 +103,7 @@ void VirtualInterfaceHandler::handle_non_standard_request_type_control_urb(
         const SetupPacket &setup, TransferHandle transfer, std::error_code &ec) {
     SPDLOG_TRACE("虚拟接口在端口{:04x}的默认非标准控制传输实现", ep.address);
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 void VirtualInterfaceHandler::handle_non_standard_request_type_control_urb_to_endpoint(
@@ -108,7 +111,7 @@ void VirtualInterfaceHandler::handle_non_standard_request_type_control_urb_to_en
         const SetupPacket &setup, TransferHandle transfer, std::error_code &ec) {
     SPDLOG_TRACE("接受者为端口地址{:04x}的默认非标准控制传输实现", ep.address);
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 // 标准请求回调的默认实现在头文件内联（都很简单，头文件即文档），cpp 只保留数据面
@@ -118,8 +121,8 @@ void VirtualInterfaceHandler::handle_unlink_seqnum(std::uint32_t unlink_seqnum, 
     // 从队列中真的取消了待处理 URB → 回 -ECONNRESET（URB 被取消，且不再发
     // RET_SUBMIT，请求已从队列移除）；找不到（URB 已完成/不存在）→ 回 0。
     // 与内核 stub_tx.c 及本项目 LibusbDeviceHandler 的 unlink 范本一致
-    responder->submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(
-            cmd_seqnum, cancelled ? static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET) : 0));
+    responder->submit_unlink(cmd_seqnum,
+                             cancelled ? static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET) : 0);
 }
 
 // ========== 端点级标准请求（ENDPOINT_HALT 状态机） ==========

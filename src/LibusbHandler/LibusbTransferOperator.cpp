@@ -10,6 +10,7 @@
 #include "usbipdcpp/LibusbHandler/LibusbDeviceHandler.h"
 #include "usbipdcpp/TransferSource.h"
 #include "usbipdcpp/constant.h"
+#include "usbipdcpp/transfer/TransferDataSink.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
 using namespace usbipdcpp;
@@ -36,8 +37,8 @@ void LibusbTransferReset::reset(libusb_transfer &t) {
 
 } // namespace usbipdcpp::detail
 
-void *LibusbTransferOperator::alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets,
-                                                    const UsbIpHeaderBasic &header, const SetupPacket &setup_packet) {
+void *LibusbTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
+    const int num_iso_packets = request.iso_packet_count();
     libusb_transfer *trx;
     if (num_iso_packets == 0) {
         trx = transfer_pool_.alloc();
@@ -58,8 +59,8 @@ void *LibusbTransferOperator::alloc_transfer_handle(std::size_t buffer_length, i
         trx->num_iso_packets = num_iso_packets;
     }
 
-    std::size_t write_offset = (header.ep == 0) ? LIBUSB_CONTROL_SETUP_SIZE : 0;
-    std::size_t actual_buffer_length = buffer_length + write_offset;
+    std::size_t write_offset = request.is_control() ? LIBUSB_CONTROL_SETUP_SIZE : 0;
+    std::size_t actual_buffer_length = request.transfer_buffer_length + write_offset;
 
     // 零长度非控制传输是合法的（例如 bulk OUT length=0），malloc(0) 允许返回
     // nullptr；glibc 会返回可释放指针，但部分嵌入式 libc 返回 nullptr，会把
@@ -109,7 +110,7 @@ bool LibusbTransferOperator::transfer_is_in(void *handle) {
     return (trx->endpoint & LIBUSB_ENDPOINT_IN) != 0;
 }
 
-UsbIpIsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle, int index) {
+IsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle, int index) {
     auto *trx = static_cast<libusb_transfer *>(handle);
     auto &iso = trx->iso_packet_desc[index];
     // libusb 的 iso 包在 buffer 中连续存放，offset = 前面所有包的 length 累加
@@ -117,7 +118,7 @@ UsbIpIsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle
     for (int i = 0; i < index; i++) {
         offset += trx->iso_packet_desc[i].length;
     }
-    return UsbIpIsoPacketDescriptor{
+    return IsoPacketDescriptor{
             .offset = offset,
             .length = iso.length,
             .actual_length = iso.actual_length,
@@ -125,50 +126,46 @@ UsbIpIsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle
     };
 }
 
-void LibusbTransferOperator::set_iso_descriptor(void *handle, int index, const UsbIpIsoPacketDescriptor &desc) {
+void LibusbTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
     auto *trx = static_cast<libusb_transfer *>(handle);
     auto &iso = trx->iso_packet_desc[index];
-    iso.status = LibusbDeviceHandler::error2trxstat(desc.status);
+    iso.status = LibusbDeviceHandler::error2trxstat(static_cast<int>(desc.status));
     iso.actual_length = desc.actual_length;
     iso.length = desc.length;
 }
 
-void LibusbTransferOperator::send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                                                std::error_code &ec) {
+void LibusbTransferOperator::write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                                                 std::error_code &ec) {
     auto *trx = static_cast<libusb_transfer *>(handle);
     if (trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS && trx->num_iso_packets > 0) {
-        SmallVector<asio::const_buffer, 130> buffers;
-        SmallVector<decltype(UsbIpIsoPacketDescriptor{}.to_bytes()), 130> desc_bytes;
         // offset: buffer 中的包槽位偏移（pkt.length 步长），同时用于数据读取和描述符 offset 字段。
         //   槽位大小由客户端 CMD_SUBMIT 的描述符 length 决定，必须按 pkt.length 步进而非 actual_length，
         //   否则 vhci 会把包 N 的数据错误地写入包 N-1 的槽位中。
-        // length 已由协议层按方向算好（transfer_is_in 查询，OUT 恒传 0，
-        // 见 RetSubmit/CmdSubmit 的 to_socket），这里只按 length > 0 决定
-        // 是否发数据，不再自行判断方向
+        // length 已由协议层按方向算好（transfer_is_in 查询，OUT 恒传 0），
+        // 这里只按 length > 0 决定是否发数据，不再自行判断方向
         bool need_to_send_buffer = (length > 0);
         std::uint32_t offset = 0;
         for (int i = 0; i < trx->num_iso_packets; i++) {
             auto &pkt = trx->iso_packet_desc[i];
-            if (need_to_send_buffer)
-                buffers.push_back(asio::buffer(trx->buffer + offset, pkt.actual_length));
-            UsbIpIsoPacketDescriptor desc{
-                    .offset = offset,
-                    .length = pkt.length,
-                    .actual_length = pkt.actual_length,
-                    .status = static_cast<std::uint32_t>(LibusbDeviceHandler::trxstat2error(pkt.status)),
-            };
-            desc_bytes.push_back(desc.to_bytes());
+            if (need_to_send_buffer) {
+                sink.append({reinterpret_cast<const std::byte *>(trx->buffer + offset), pkt.actual_length}, ec);
+            }
+            sink.append_iso_descriptor(
+                    IsoPacketDescriptor{
+                            .offset = offset,
+                            .length = pkt.length,
+                            .actual_length = pkt.actual_length,
+                            .status = static_cast<std::uint32_t>(LibusbDeviceHandler::trxstat2error(pkt.status)),
+                    },
+                    ec);
             offset += pkt.length;
         }
-        for (auto &bytes: desc_bytes) {
-            buffers.push_back(asio::buffer(bytes));
-        }
-        asio::write(sock, buffers, ec);
     }
     else if (length > 0) {
         auto *buf = trx->buffer + (trx->type == LIBUSB_TRANSFER_TYPE_CONTROL ? LIBUSB_CONTROL_SETUP_SIZE : 0);
-        asio::write(sock, asio::buffer(buf, length), ec);
+        sink.append({reinterpret_cast<const std::byte *>(buf), length}, ec);
     }
+    sink.flush(ec);
 }
 
 void LibusbTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {
@@ -195,7 +192,7 @@ void LibusbTransferOperator::recv_transfer_data(void *handle, TransferSource &so
     if (trx->num_iso_packets <= 0) {
         return;
     }
-    SmallVector<UsbIpIsoPacketDescriptor, 16> descriptors;
+    SmallVector<IsoPacketDescriptor, 16> descriptors;
     descriptors.resize(static_cast<std::size_t>(trx->num_iso_packets));
     source.read_iso_descriptors(std::span(descriptors), ec);
     if (ec) {

@@ -14,12 +14,38 @@
 
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
 
+#include "usbipdcpp/SocketTransferSource.h"
 #include "usbipdcpp/TransferSource.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/Device.h"
 #include "usbipdcpp/Server.h"
 #include "usbipdcpp/network.h"
 #include "usbipdcpp/protocol.h"
+
+namespace {
+
+/**
+ * @brief 把传输无关的完成转换成 USB/IP 的 RET_SUBMIT
+ * @param completion 设备侧完成（transfer 所有权转移给响应）
+ * @return 线格式响应
+ */
+usbipdcpp::UsbIpResponse::UsbIpRetSubmit to_ret_submit(usbipdcpp::TransferCompletion &&completion) {
+    auto ret = usbipdcpp::UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
+            completion.id, completion.status, completion.actual_length, completion.start_frame,
+            completion.number_of_packets, std::move(completion.transfer));
+    ret.error_count = completion.error_count;
+    return ret;
+}
+
+} // namespace
+
+void usbipdcpp::Session::submit_completion(TransferCompletion &&completion) {
+    submit_ret_submit(to_ret_submit(std::move(completion)));
+}
+
+void usbipdcpp::Session::enqueue_completion(TransferCompletion &&completion) {
+    enqueue_ret_submit(to_ret_submit(std::move(completion)));
+}
 
 usbipdcpp::Session::Session(Server &server, std::uint64_t id) :
     server(server), id(id) {
@@ -551,6 +577,18 @@ void usbipdcpp::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                                         : 0;
                         SocketTransferSource source(socket, out ? cmd2.transfer_buffer_length : 0, num_iso);
 
+                        // 线格式 → 传输无关请求：devid/busid 只属于 USB/IP，
+                        // 设备侧只关心 id/端点/标志/长度/setup
+                        TransferRequest request;
+                        request.id = cmd2.header.seqnum;
+                        request.endpoint = real_ep;
+                        request.transfer_flags = cmd2.transfer_flags;
+                        request.transfer_buffer_length = cmd2.transfer_buffer_length;
+                        request.start_frame = cmd2.start_frame;
+                        request.number_of_packets = cmd2.number_of_packets;
+                        request.interval = cmd2.interval;
+                        request.setup = cmd2.setup;
+
                         auto ep_find_ret = current_import_device->find_ep(real_ep);
                         if (ep_find_ret.has_value()) [[likely]] {
                             auto &ep = ep_find_ret->first;
@@ -563,7 +601,7 @@ void usbipdcpp::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                             usbipdcpp::error_code ec_during_handling_urb;
                             // start_processing_urb();
                             LATENCY_TRACK(latency_tracker, cmd2.header.seqnum, "准备传入设备receive_urb");
-                            current_handler->receive_urb(std::move(cmd2), source, ep, std::move(intf),
+                            current_handler->receive_urb(request, source, ep, std::move(intf),
                                                          ec_during_handling_urb);
 
                             if (ec_during_handling_urb) [[unlikely]] {

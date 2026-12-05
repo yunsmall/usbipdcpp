@@ -56,9 +56,9 @@ struct MsOsFixture {
     }
 
     // 找 seqnum 对应的 RET_SUBMIT（找不到返回 nullptr）
-    const UsbIpResponse::UsbIpRetSubmit *find_submit(std::uint32_t seqnum) const {
+    const TransferCompletion *find_submit(std::uint32_t seqnum) const {
         for (auto &s : stub.submits) {
-            if (s.header.seqnum == seqnum) {
+            if (s.id == seqnum) {
                 return &s;
             }
         }

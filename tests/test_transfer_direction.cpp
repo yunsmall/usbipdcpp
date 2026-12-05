@@ -31,7 +31,7 @@ UsbIpResponse::UsbIpRetSubmit make_ret(GenericTransferOperator &op, bool is_in, 
                                        const std::vector<std::uint32_t> &iso_actual = {}) {
     UsbIpHeaderBasic header{};
     header.direction = is_in ? UsbIpDirection::In : UsbIpDirection::Out;
-    auto *raw = op.alloc_transfer_handle(payload.size(), num_iso, header, {});
+    auto *raw = op.alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, payload.size(), {}, num_iso));
     auto *trx = GenericTransfer::from_handle(raw);
     trx->data = payload;
     trx->actual_length = payload.size();
@@ -55,12 +55,12 @@ TEST(TestTransferDirection, AllocRecordsDirection) {
     UsbIpHeaderBasic header{};
 
     header.direction = UsbIpDirection::In;
-    auto *in_handle = op.alloc_transfer_handle(64, 0, header, {});
+    auto *in_handle = op.alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, 64));
     EXPECT_TRUE(op.transfer_is_in(in_handle));
     op.free_transfer_handle(in_handle);
 
     header.direction = UsbIpDirection::Out;
-    auto *out_handle = op.alloc_transfer_handle(64, 0, header, {});
+    auto *out_handle = op.alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, 64));
     EXPECT_FALSE(op.transfer_is_in(out_handle));
     op.free_transfer_handle(out_handle);
 }
@@ -77,13 +77,13 @@ TEST(TestTransferDirection, ControlTransferUsesHeaderDirectionNotSetup) {
     setup.length = 4;
 
     header.direction = UsbIpDirection::In;
-    auto *in_handle = op.alloc_transfer_handle(4, 0, header, setup);
+    auto *in_handle = op.alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, 4, setup));
     EXPECT_TRUE(op.transfer_is_in(in_handle));
     op.free_transfer_handle(in_handle);
 
     header.direction = UsbIpDirection::Out;
     setup.request_type = 0x80; // IN 方向的 bmRequestType
-    auto *out_handle = op.alloc_transfer_handle(4, 0, header, setup);
+    auto *out_handle = op.alloc_transfer_handle(usbipdcpp::test::make_request(header.direction, 4, setup));
     EXPECT_FALSE(op.transfer_is_in(out_handle));
     op.free_transfer_handle(out_handle);
 }

@@ -28,7 +28,7 @@ public:
 
     ~VirtualDeviceHandler() override = default;
 
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source, UsbEndpoint ep,
+    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
     /**
      * @brief 新的客户端连接时会调这个函数
@@ -139,7 +139,7 @@ protected:
     void change_device_ep0_max_size_by_speed();
 
     // 由 receive_urb 调用，分发给具体的 handle_xxx_transfer
-    void dispatch_urb(const UsbIpCommand::UsbIpCmdSubmit &cmd, std::uint32_t seqnum, const UsbEndpoint &ep,
+    void dispatch_urb(const TransferRequest &request, std::uint32_t seqnum, const UsbEndpoint &ep,
                       std::optional<UsbInterface> &interface, std::uint32_t transfer_flags,
                       std::uint32_t transfer_buffer_length, const SetupPacket &setup_packet, TransferHandle transfer,
                       usbipdcpp::error_code &ec);

@@ -1,6 +1,7 @@
 #include "usbipdcpp/virtual_device/UvcCameraFunction.h"
 
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
 

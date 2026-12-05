@@ -2,7 +2,8 @@
 
 #include <algorithm>
 
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
 namespace usbipdcpp {

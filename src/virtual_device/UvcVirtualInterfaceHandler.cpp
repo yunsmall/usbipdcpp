@@ -4,8 +4,11 @@
 #include <cstring>
 
 #include "usbipdcpp/Device.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
@@ -210,7 +213,7 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
 
     auto type = static_cast<RequestType>(setup_packet.calc_request_type());
     if (type != RequestType::Class) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -228,12 +231,12 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -258,11 +261,11 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
                     trx->actual_length = 0;
                     break;
                 default:
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(
+                            TransferCompletion::stalled(seqnum, 0));
                     return;
             }
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
@@ -278,16 +281,16 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
                     trx->actual_length = 1;
                     break;
                 default:
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(
+                            TransferCompletion::stalled(seqnum, 0));
                     return;
             }
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -295,14 +298,14 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
     // IT=0x01, OT=0x03 无实际控制逻辑，但需要 ACK 防止 Windows STALL
     if (entity == ENTITY_INPUT_TERMINAL || entity == ENTITY_OUTPUT_TERMINAL) {
         trx->actual_length = 0;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0, std::move(transfer)));
         return;
     }
 
     // ===== Processing Unit（entity=2）=====
     if (entity != ENTITY_PROCESSING_UNIT) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -357,11 +360,11 @@ void UvcVideoControlHandler::handle_non_standard_request_type_control_urb(
             trx->actual_length = 0;
             break;
         default:
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
             return;
     }
 
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_status_and_no_iso(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
 }
@@ -375,7 +378,7 @@ void UvcVideoControlHandler::handle_interrupt_transfer(std::uint32_t seqnum, con
         status_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
     }
     else {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -650,7 +653,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
     auto ctrl_code = setup_packet.value >> 8;
 
     if (type != RequestType::Class) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -665,18 +668,18 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
     if (!(ctrl_code == VS_PROBE_CONTROL || ctrl_code == VS_COMMIT_CONTROL ||
           ctrl_code == VS_STREAM_ERROR_CODE_CONTROL)) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -692,11 +695,11 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
                 trx->actual_length = 1;
                 break;
             default:
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                responder->submit(
+                        TransferCompletion::stalled(seqnum, 0));
                 return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
         return;
@@ -753,7 +756,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
         auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
         trx->data.assign(resp.begin(), resp.begin() + act_len);
         trx->actual_length = act_len;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }
@@ -761,14 +764,14 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
         std::uint16_t len = UvcStreamingControl::SIZE;
         trx->data = {static_cast<std::uint8_t>(len & 0xFF), static_cast<std::uint8_t>((len >> 8) & 0xFF)};
         trx->actual_length = 2;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }
     else if (request == GET_INFO) {
         trx->data = {0x03}; // GET | SET
         trx->actual_length = 1;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                 static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
     }
@@ -795,7 +798,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
                 probe_data_.bmLayoutPerStream = 0;
             }
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+        responder->submit(TransferCompletion::with_status(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
     }
     else if (request == SET_CUR && is_commit) {
@@ -824,7 +827,7 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
             // probe 状态。不能置 committed_ 让主机以为已按新参数开流——后续流
             // 仍用旧格式，帧长/时序会与主机预期不符
             probe_data_ = std::move(previous_probe);
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
             return;
         }
         committed_ = true;
@@ -834,11 +837,11 @@ void UvcVideoStreamingHandler::handle_non_standard_request_type_control_urb(
         // 重新开播：帧时钟重置，set_format 后帧间隔可能已变
         frame_started_at_ = {};
         frame_interval_ = std::chrono::microseconds(source_->frame_interval() / 10);
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+        responder->submit(TransferCompletion::with_status(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
     }
     else {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -848,7 +851,7 @@ void UvcVideoStreamingHandler::handle_isochronous_transfer(std::uint32_t seqnum,
                                                            TransferHandle transfer, int num_iso_packets,
                                                            std::error_code &ec) {
     if (!streaming_ || !committed_) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -873,8 +876,8 @@ void UvcVideoStreamingHandler::handle_isochronous_transfer(std::uint32_t seqnum,
     // （半截帧会被主机驱动标记 corrupted 整帧丢弃，宁慢勿碎）
     const auto now = std::chrono::steady_clock::now();
     if (frame_interval_.count() > 0 && frame_offset_ == 0 && now < frame_started_at_ + frame_interval_) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0, 0,
+        responder->submit(TransferCompletion::with_transfer(
+                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0,
                 static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
         return;
     }
@@ -882,7 +885,7 @@ void UvcVideoStreamingHandler::handle_isochronous_transfer(std::uint32_t seqnum,
     if (frame_offset_ == 0) {
         VideoFrame vf{};
         if (!source_->get_frame(vf)) {
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
             return;
         }
         frame_buffer_.assign(vf.data, vf.data + vf.size);
@@ -930,8 +933,8 @@ void UvcVideoStreamingHandler::handle_isochronous_transfer(std::uint32_t seqnum,
     // 立即响应（不走 TransferScheduler 的 125µs×包 等时节流）：虚拟设备
     // 没有真实总线，主机拉多快数据就传多快——大帧在帧间隔内传得完才能
     // 画面流畅。帧时钟已限制帧率上限，不会失控
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_sent, 0,
+    responder->submit(TransferCompletion::with_transfer(
+            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_sent,
             static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
 }
 

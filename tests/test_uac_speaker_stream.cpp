@@ -144,7 +144,7 @@ TEST(TestUacSpeakerStream, IsoOutBeforeStreamingStalls) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
     EXPECT_EQ(stub.submits[0].actual_length, 0u);
     EXPECT_EQ(fx.sink->snapshot().size(), 0u); // 未进流，sink 不消费
@@ -188,10 +188,10 @@ TEST(TestUacSpeakerStream, IsoOutWritesSinkThenResponds) {
     // 从应答里找 iso 传输（seqnum=2），SET_INTERFACE 的应答是 seqnum=100
     ASSERT_EQ(stub.submits.size(), 2u);
     const auto *ret = &stub.submits[0];
-    if (ret->header.seqnum != 2u) {
+    if (ret->id != 2u) {
         ret = &stub.submits[1];
     }
-    ASSERT_EQ(ret->header.seqnum, 2u);
+    ASSERT_EQ(ret->id, 2u);
     EXPECT_EQ(ret->status, 0u);
     EXPECT_EQ(ret->actual_length, 384u);
     EXPECT_EQ(ret->number_of_packets, 2u);
@@ -223,7 +223,7 @@ TEST(TestUacSpeakerStream, SwitchingBackToAlt0StopsStreaming) {
 
     // 最后一条应答是 iso 传输（seqnum=2），EPIPE
     ASSERT_EQ(stub.submits.size(), 3u);
-    EXPECT_EQ(stub.submits[2].header.seqnum, 2u);
+    EXPECT_EQ(stub.submits[2].id, 2u);
     EXPECT_EQ(stub.submits[2].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
     EXPECT_EQ(fx.sink->snapshot().size(), 0u);
 
@@ -288,10 +288,10 @@ TEST(TestUacSpeakerStream, DeclaredIsoLengthExceedsActualData) {
 
     fx.dh->on_disconnection(ec);
     const auto *ret = &stub.submits[0];
-    if (ret->header.seqnum != 2u) {
+    if (ret->id != 2u) {
         ret = &stub.submits[1];
     }
-    EXPECT_EQ(ret->header.seqnum, 2u);
+    EXPECT_EQ(ret->id, 2u);
     EXPECT_EQ(ret->actual_length, 100u); // 实际字节，非声明值
 }
 
@@ -320,10 +320,10 @@ TEST(TestUacSpeakerStream, ShortFirstPacketKeepsLaterPacketsEmpty) {
 
     fx.dh->on_disconnection(ec);
     const auto *ret = &stub.submits[0];
-    if (ret->header.seqnum != 2u) {
+    if (ret->id != 2u) {
         ret = &stub.submits[1];
     }
-    ASSERT_EQ(ret->header.seqnum, 2u);
+    ASSERT_EQ(ret->id, 2u);
     auto *resp_trx = GenericTransfer::from_handle(ret->transfer.get());
     ASSERT_EQ(resp_trx->iso_descriptors.size(), 2u);
     EXPECT_EQ(resp_trx->iso_descriptors[0].actual_length, 100u);

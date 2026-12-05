@@ -5,7 +5,9 @@
 #include <system_error>
 
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/virtual_device/EcmConstants.h"
 #include "usbipdcpp/virtual_device/UsbClassConstants.h"
@@ -82,14 +84,14 @@ void EcmCommunicationInterfaceHandler::handle_non_standard_request_type_control_
             }
         }
         // transfer 析构时自动释放
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+        responder->submit(TransferCompletion::with_status(
                 seqnum, status, 0));
     }
     else {
         // 非类请求（标准请求已被基类分发，这里兜底）
         SPDLOG_WARN("Unhandled request type 0x{:x} in ECM communication interface", setup_packet.calc_request_type());
         // transfer 析构时自动释放
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -106,7 +108,7 @@ void EcmCommunicationInterfaceHandler::handle_interrupt_transfer(std::uint32_t s
         // 中断 OUT：ECM 不使用（对齐 CdcAcm 的处理）
         // transfer 析构时自动释放
         SPDLOG_WARN("ECM communication interface received unexpected interrupt OUT");
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -244,12 +246,12 @@ void EcmDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const U
         SPDLOG_TRACE("[ECM] OUT frame size={}", received_size);
         if (backend_) {
             backend_->send_frame(trx->data.data(), trx->data.size());
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, received_size));
+            responder->submit(
+                    TransferCompletion::ok(seqnum, received_size));
         }
         else if (on_frame_received(std::move(trx->data))) {
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, received_size));
+            responder->submit(
+                    TransferCompletion::ok(seqnum, received_size));
         }
         else {
             out_channel.on_out_request(ep.address, seqnum, std::move(transfer));
@@ -263,7 +265,7 @@ void EcmDataInterfaceHandler::handle_non_standard_request_type_control_urb(
     // 数据接口没有类特定控制请求
     SPDLOG_WARN("ECM data interface received unexpected control request");
     // transfer 析构时自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 data_type EcmDataInterfaceHandler::get_class_specific_descriptor() {

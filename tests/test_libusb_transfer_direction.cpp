@@ -61,14 +61,14 @@ TEST(TestLibusbTransferDirection, ControlUsesSetupPacketNotEndpoint) {
     header.ep = 0; // 控制端点
     constexpr std::size_t length = 18;
 
-    auto *in_raw = op.alloc_transfer_handle(length, 0, header, {});
+    auto *in_raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, length));
     ASSERT_NE(in_raw, nullptr);
     prepare_control_transfer(in_raw, REQUEST_TYPE_IN, length);
     // endpoint 为 0 时仍必须识别出 IN
     EXPECT_TRUE(op.transfer_is_in(in_raw));
     op.free_transfer_handle(in_raw);
 
-    auto *out_raw = op.alloc_transfer_handle(length, 0, header, {});
+    auto *out_raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, length));
     ASSERT_NE(out_raw, nullptr);
     prepare_control_transfer(out_raw, REQUEST_TYPE_OUT, length);
     EXPECT_FALSE(op.transfer_is_in(out_raw));
@@ -81,7 +81,7 @@ TEST(TestLibusbTransferDirection, NonControlStillUsesEndpointAddress) {
     UsbIpHeaderBasic header{};
 
     header.ep = 0x81;
-    auto *in_raw = op.alloc_transfer_handle(4, 0, header, {});
+    auto *in_raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, 4));
     ASSERT_NE(in_raw, nullptr);
     static_cast<libusb_transfer *>(in_raw)->type = LIBUSB_TRANSFER_TYPE_BULK;
     static_cast<libusb_transfer *>(in_raw)->endpoint = 0x81;
@@ -89,7 +89,7 @@ TEST(TestLibusbTransferDirection, NonControlStillUsesEndpointAddress) {
     op.free_transfer_handle(in_raw);
 
     header.ep = 0x01;
-    auto *out_raw = op.alloc_transfer_handle(4, 0, header, {});
+    auto *out_raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, 4));
     ASSERT_NE(out_raw, nullptr);
     static_cast<libusb_transfer *>(out_raw)->type = LIBUSB_TRANSFER_TYPE_BULK;
     static_cast<libusb_transfer *>(out_raw)->endpoint = 0x01;
@@ -109,7 +109,7 @@ TEST(TestLibusbTransferDirection, ControlInRetSubmitSendsDataStage) {
 
     UsbIpHeaderBasic header{};
     header.ep = 0;
-    auto *raw = op.alloc_transfer_handle(length, 0, header, {});
+    auto *raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, length));
     ASSERT_NE(raw, nullptr);
     prepare_control_transfer(raw, REQUEST_TYPE_IN, length);
     auto *trx = static_cast<libusb_transfer *>(raw);
@@ -137,7 +137,7 @@ TEST(TestLibusbTransferDirection, ControlOutRetSubmitSendsHeaderOnly) {
 
     UsbIpHeaderBasic header{};
     header.ep = 0;
-    auto *raw = op.alloc_transfer_handle(length, 0, header, {});
+    auto *raw = op.alloc_transfer_handle(usbipdcpp::test::make_request_at(header.ep, length));
     ASSERT_NE(raw, nullptr);
     prepare_control_transfer(raw, REQUEST_TYPE_OUT, length);
 

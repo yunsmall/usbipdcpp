@@ -23,7 +23,7 @@ public:
     void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override {
     }
 
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source, UsbEndpoint ep,
+    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override {
     }
 };

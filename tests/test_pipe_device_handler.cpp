@@ -152,7 +152,7 @@ TEST(TestPipeDeviceHandler, OutDataReachesRead) {
     EXPECT_EQ(xfer.data, payload);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, payload.size());
 
@@ -200,7 +200,7 @@ TEST(TestPipeDeviceHandler, ReadPreservesGlobalRequestOrderAcrossEndpoints) {
 
     ASSERT_EQ(stub.submits.size(), 3u);
     for (std::size_t i = 0; i < 3; i++) {
-        EXPECT_EQ(stub.submits[i].header.seqnum, static_cast<std::uint32_t>(i + 1));
+        EXPECT_EQ(stub.submits[i].id, static_cast<std::uint32_t>(i + 1));
         EXPECT_EQ(stub.submits[i].status, 0u);
         EXPECT_EQ(stub.submits[i].actual_length, 1u);
     }
@@ -230,12 +230,12 @@ TEST(TestPipeDeviceHandler, InWriteServesPendingRequests) {
     EXPECT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 2000), payload.size());
 
     ASSERT_EQ(stub.submits.size(), 2u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, 8u);
     EXPECT_EQ(ret_submit_data(stub.submits[0]), data_type(payload.begin(), payload.begin() + 8));
 
-    EXPECT_EQ(stub.submits[1].header.seqnum, 2u);
+    EXPECT_EQ(stub.submits[1].id, 2u);
     EXPECT_EQ(stub.submits[1].status, 0u);
     EXPECT_EQ(stub.submits[1].actual_length, 8u);
     EXPECT_EQ(ret_submit_data(stub.submits[1]), data_type(payload.begin() + 8, payload.end()));
@@ -281,7 +281,7 @@ TEST(TestPipeDeviceHandler, ControlRequestDeliveredToRead) {
     EXPECT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = reply}, 2000), reply.size());
 
     ASSERT_EQ(stub.submits.size(), 1u); // 控制 IN 纯通知取走不应答，只有 write 的应答
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, reply.size());
     EXPECT_EQ(ret_submit_data(stub.submits[0]), reply);
@@ -338,7 +338,7 @@ TEST(TestPipeDeviceHandler, FifoFullBlocksWriteUntilHostConsumes) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].actual_length, 16u);
     EXPECT_EQ(ret_submit_data(stub.submits[0]), data_type(payload.begin(), payload.begin() + 16));
 
@@ -349,7 +349,7 @@ TEST(TestPipeDeviceHandler, FifoFullBlocksWriteUntilHostConsumes) {
     deliver_urb(fixture.pipe, make_cmd_submit(2, 0x01, UsbIpDirection::In, 16), ep_in, intf, ec);
     ASSERT_FALSE(ec);
     ASSERT_EQ(stub.submits.size(), 2u);
-    EXPECT_EQ(stub.submits[1].header.seqnum, 2u);
+    EXPECT_EQ(stub.submits[1].id, 2u);
     EXPECT_EQ(stub.submits[1].actual_length, 16u);
     EXPECT_EQ(ret_submit_data(stub.submits[1]), data_type(payload.begin() + 16, payload.end()));
 
@@ -381,7 +381,7 @@ TEST(TestPipeDeviceHandler, CustomDescriptorServedToHost) {
     ASSERT_FALSE(ec);
 
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, report_desc.size());
     EXPECT_EQ(ret_submit_data(stub.submits[0]), report_desc);
@@ -423,7 +423,7 @@ TEST(TestPipeDeviceHandler, ControlOutRequestDeliveredToRead) {
 
     // handler 已回 OK（OUT 无数据阶段）
     ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(stub.submits[0].id, 1u);
     EXPECT_EQ(stub.submits[0].status, 0u);
     EXPECT_EQ(stub.submits[0].actual_length, payload.size());
 
@@ -493,7 +493,7 @@ TEST(TestPipeDeviceHandler, UnlinkPendingRequest) {
     fixture.pipe->handle_unlink_seqnum(1, 2);
 
     ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].header.seqnum, 2u); // RET_UNLINK 回的是 unlink 命令自身的 seqnum
+    EXPECT_EQ(stub.unlinks[0].id, 2u); // RET_UNLINK 回的是 unlink 命令自身的 seqnum
     EXPECT_EQ(stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
     EXPECT_TRUE(stub.submits.empty()); // 已取消的请求不再发 RET_SUBMIT
 
@@ -556,7 +556,7 @@ TEST(TestPipeDeviceHandler, UnlinkCompletedRequestReportsSuccess) {
     // 取消已完成的目标：回 0
     fixture.pipe->handle_unlink_seqnum(1, 2);
     ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].header.seqnum, 2u);
+    EXPECT_EQ(stub.unlinks[0].id, 2u);
     EXPECT_EQ(stub.unlinks[0].status, 0u);
 
     fixture.pipe->on_disconnection(ec);

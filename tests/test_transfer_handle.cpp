@@ -7,6 +7,7 @@
 #include "usbipdcpp/protocol.h"
 #include "usbipdcpp/Device.h"
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
+#include "test_utils.h"
 
 using namespace usbipdcpp;
 
@@ -36,11 +37,9 @@ public:
     std::atomic<int> free_count{0};
     std::atomic<void*> last_freed_handle{nullptr};
 
-    void* alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets,
-                                 const UsbIpHeaderBasic& header,
-                                 const SetupPacket& setup_packet) override {
+    void* alloc_transfer_handle(const TransferRequest& request) override {
         alloc_count++;
-        return GenericTransferOperator::alloc_transfer_handle(buffer_length, num_iso_packets, header, setup_packet);
+        return GenericTransferOperator::alloc_transfer_handle(request);
     }
 
     void free_transfer_handle(void* handle) override {
@@ -63,7 +62,7 @@ public:
 
     void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override {}
 
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd,
+    void receive_urb(const TransferRequest &request,
                      TransferSource &source,
                      UsbEndpoint ep,
                      std::optional<UsbInterface> interface,
@@ -90,7 +89,7 @@ protected:
 
 TEST_F(TransferHandleTest, ConstructorAndDestructor) {
     auto* op = handler->mock_op();
-    void* raw_handle = op->alloc_transfer_handle(1024, 0, test_header, test_setup);
+    void* raw_handle = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
     EXPECT_NE(raw_handle, nullptr);
     EXPECT_EQ(op->alloc_count, 1);
 
@@ -106,7 +105,7 @@ TEST_F(TransferHandleTest, ConstructorAndDestructor) {
 
 TEST_F(TransferHandleTest, MoveConstructor) {
     auto* op = handler->mock_op();
-    void* raw_handle = op->alloc_transfer_handle(1024, 0, test_header, test_setup);
+    void* raw_handle = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
 
     TransferHandle handle1(raw_handle, op);
     TransferHandle handle2(std::move(handle1));
@@ -119,8 +118,8 @@ TEST_F(TransferHandleTest, MoveConstructor) {
 
 TEST_F(TransferHandleTest, MoveAssignment) {
     auto* op = handler->mock_op();
-    void* raw_handle1 = op->alloc_transfer_handle(1024, 0, test_header, test_setup);
-    void* raw_handle2 = op->alloc_transfer_handle(2048, 0, test_header, test_setup);
+    void* raw_handle1 = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
+    void* raw_handle2 = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 2048, test_setup, 0));
 
     TransferHandle handle1(raw_handle1, op);
     TransferHandle handle2(raw_handle2, op);
@@ -134,7 +133,7 @@ TEST_F(TransferHandleTest, MoveAssignment) {
 
 TEST_F(TransferHandleTest, Release) {
     auto* op = handler->mock_op();
-    void* raw_handle = op->alloc_transfer_handle(1024, 0, test_header, test_setup);
+    void* raw_handle = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
 
     TransferHandle handle(raw_handle, op);
     void* released = handle.release();
@@ -150,7 +149,7 @@ TEST_F(TransferHandleTest, Release) {
 
 TEST_F(TransferHandleTest, Reset) {
     auto* op = handler->mock_op();
-    void* raw_handle = op->alloc_transfer_handle(1024, 0, test_header, test_setup);
+    void* raw_handle = op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
 
     TransferHandle handle(raw_handle, op);
     handle.reset();
@@ -170,7 +169,7 @@ TEST_F(TransferHandleTest, ConcurrentTransferHandles) {
     for (int t = 0; t < num_threads; t++) {
         threads.emplace_back([this]() {
             for (int i = 0; i < handles_per_thread; i++) {
-                void* raw = handler->mock_op()->alloc_transfer_handle(1024, 0, test_header, test_setup);
+                void* raw = handler->mock_op()->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::In, 1024, test_setup, 0));
                 TransferHandle handle(raw, handler->mock_op());
             }
         });

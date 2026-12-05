@@ -20,11 +20,11 @@ namespace {
 /// 的 on_urb_completed 拦截断言，不触网）
 class StubResponder : public TransferResponder {
 public:
-    void submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&) override {}
-    void submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&) override {}
-    void enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&) override {}
-    void enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&) override {}
-    void wakeup_sender() override {}
+    void submit(TransferCompletion &&) override {}
+    void enqueue(TransferCompletion &&) override {}
+    void flush() override {}
+    void submit_unlink(std::uint32_t, std::uint32_t) override {}
+    void enqueue_unlink(std::uint32_t, std::uint32_t) override {}
     void stop_transfer() override {}
 };
 
@@ -46,7 +46,7 @@ public:
     }
 
     /// 取走全部响应（清空，与 completion_times 一一对应）
-    std::vector<UsbIpResponse::UsbIpRetSubmit> take_responses() {
+    std::vector<TransferCompletion> take_responses() {
         std::lock_guard lock(mutex);
         return std::move(responses);
     }
@@ -58,7 +58,7 @@ public:
     }
 
 protected:
-    void on_urb_completed(TransferResponder &, UsbIpResponse::UsbIpRetSubmit &&submit) override {
+    void on_urb_completed(TransferResponder &, TransferCompletion &&submit) override {
         {
             std::lock_guard lock(mutex);
             responses.push_back(std::move(submit));
@@ -70,7 +70,7 @@ protected:
 private:
     std::mutex mutex;
     std::condition_variable cv;
-    std::vector<UsbIpResponse::UsbIpRetSubmit> responses;
+    std::vector<TransferCompletion> responses;
     std::vector<std::chrono::steady_clock::time_point> times;
 };
 
@@ -89,7 +89,7 @@ struct TestFixture {
 void submit_iso(TestTransferScheduler &scheduler, TransferResponder &responder, std::uint8_t ep,
                 std::chrono::microseconds interval, int num_packets, std::uint32_t seqnum) {
     scheduler.submit(responder, ep, EndpointAttributes::Isochronous, interval, num_packets,
-                     UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, 10));
+                     TransferCompletion::ok(seqnum, 10));
 }
 
 } // namespace
@@ -126,7 +126,7 @@ TEST(TransferSchedulerTest, DelayedResponse) {
     auto elapsed = std::chrono::steady_clock::now() - t0;
     auto responses = fx.scheduler.take_responses();
     ASSERT_EQ(responses.size(), 1);
-    EXPECT_EQ(responses[0].header.seqnum, 7);
+    EXPECT_EQ(responses[0].id, 7);
     EXPECT_EQ(responses[0].actual_length, 10);
     EXPECT_GE(elapsed, 15ms);
     fx.scheduler.stop();
@@ -150,7 +150,7 @@ TEST(TransferSchedulerTest, DataDurationOverridesInterval) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x81, EndpointAttributes::Isochronous, 10ms, 3,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(9, 10), 60ms);
+                        TransferCompletion::ok(9, 10), 60ms);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 3s));
     EXPECT_GE(std::chrono::steady_clock::now() - t0, 50ms);
     fx.scheduler.stop();
@@ -162,7 +162,7 @@ TEST(TransferSchedulerTest, DataDurationShorterThanIntervalProduct) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x81, EndpointAttributes::Isochronous, 20ms, 2,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(11, 10), 10ms);
+                        TransferCompletion::ok(11, 10), 10ms);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 2s));
     auto elapsed = std::chrono::steady_clock::now() - t0;
     EXPECT_GE(elapsed, 8ms);
@@ -177,10 +177,10 @@ TEST(TransferSchedulerTest, NegativeDataDurationRespondsImmediately) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x81, EndpointAttributes::Isochronous, 20ms, 3,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(12, 10), -500us);
+                        TransferCompletion::ok(12, 10), -500us);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
     EXPECT_LE(std::chrono::steady_clock::now() - t0, 200ms);
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 12);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 12);
     fx.scheduler.stop();
 }
 
@@ -192,12 +192,12 @@ TEST(TransferSchedulerTest, BulkDelayedOneFrame) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x01, EndpointAttributes::Bulk, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(13, 10));
+                        TransferCompletion::ok(13, 10));
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
     auto elapsed = std::chrono::steady_clock::now() - t0;
     EXPECT_GT(elapsed, 0us);
     EXPECT_LT(elapsed, 100ms);
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 13);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 13);
     fx.scheduler.stop();
 }
 
@@ -207,12 +207,12 @@ TEST(TransferSchedulerTest, InterruptDelayedOneFrame) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x82, EndpointAttributes::Interrupt, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(14, 10));
+                        TransferCompletion::ok(14, 10));
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
     auto elapsed = std::chrono::steady_clock::now() - t0;
     EXPECT_GT(elapsed, 0us);
     EXPECT_LT(elapsed, 100ms);
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 14);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 14);
     fx.scheduler.stop();
 }
 
@@ -222,14 +222,14 @@ TEST(TransferSchedulerTest, BulkSerialCompletionSameEndpoint) {
     TestFixture fx;
     fx.start();
     fx.scheduler.submit(fx.responder, 0x01, EndpointAttributes::Bulk, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(16, 10));
+                        TransferCompletion::ok(16, 10));
     fx.scheduler.submit(fx.responder, 0x01, EndpointAttributes::Bulk, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(17, 10));
+                        TransferCompletion::ok(17, 10));
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(2, 2s));
     auto responses = fx.scheduler.take_responses();
     ASSERT_EQ(responses.size(), 2);
-    EXPECT_EQ(responses[0].header.seqnum, 16);
-    EXPECT_EQ(responses[1].header.seqnum, 17);
+    EXPECT_EQ(responses[0].id, 16);
+    EXPECT_EQ(responses[1].id, 17);
     fx.scheduler.stop();
 }
 
@@ -239,10 +239,10 @@ TEST(TransferSchedulerTest, ControlRespondsImmediately) {
     fx.start();
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, 0x00, EndpointAttributes::Control, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(15, 10));
+                        TransferCompletion::ok(15, 10));
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
     EXPECT_LE(std::chrono::steady_clock::now() - t0, 200ms);
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 15);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 15);
     fx.scheduler.stop();
 }
 
@@ -254,7 +254,7 @@ TEST(TransferSchedulerTest, ZeroPacketsRespondImmediately) {
     submit_iso(fx.scheduler, fx.responder,0x81, 20ms, 0, 3);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
     EXPECT_LE(std::chrono::steady_clock::now() - t0, 200ms);
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 3);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 3);
     fx.scheduler.stop();
 }
 
@@ -263,7 +263,7 @@ TEST(TransferSchedulerTest, NegativePacketsRespondImmediately) {
     fx.start();
     submit_iso(fx.scheduler, fx.responder,0x81, 20ms, -1, 4);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 1s));
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 4);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 4);
     fx.scheduler.stop();
 }
 
@@ -284,8 +284,8 @@ TEST(TransferSchedulerTest, SerialCompletionSameEndpoint) {
     EXPECT_GE(times[1] - submit2_at, 55ms) << "第二个 URB 提前完成";
     EXPECT_GT(times[1], times[0]);
     auto responses = fx.scheduler.take_responses();
-    EXPECT_EQ(responses[0].header.seqnum, 1);
-    EXPECT_EQ(responses[1].header.seqnum, 2);
+    EXPECT_EQ(responses[0].id, 1);
+    EXPECT_EQ(responses[1].id, 2);
     fx.scheduler.stop();
 }
 
@@ -324,8 +324,8 @@ TEST(TransferSchedulerTest, DifferentEndpointsRunIndependently) {
     auto responses = fx.scheduler.take_responses();
     ASSERT_EQ(responses.size(), 2);
     // 先完成的应是更快的 A（seqnum 1）
-    EXPECT_EQ(responses[0].header.seqnum, 1);
-    EXPECT_EQ(responses[1].header.seqnum, 2);
+    EXPECT_EQ(responses[0].id, 1);
+    EXPECT_EQ(responses[1].id, 2);
     fx.scheduler.stop();
 }
 
@@ -359,7 +359,7 @@ TEST(TransferSchedulerTest, CanceledUrbKeepsPacingOfFollowers) {
     submit_iso(fx.scheduler, fx.responder,0x81, 60ms, 1, 2); // deadline ≈ t0+120（串行）
     ASSERT_TRUE(fx.scheduler.cancel(1));
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 2s));
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 2);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 2);
     EXPECT_GE(std::chrono::steady_clock::now() - t0, 90ms);
     fx.scheduler.stop();
 }
@@ -385,7 +385,7 @@ TEST(TransferSchedulerTest, StopDropsDirectCompletionUrbs) {
     fx.scheduler.stop();
 
     fx.scheduler.submit(fx.responder, 0x00, EndpointAttributes::Control, 0us, 0,
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(20, 10));
+                        TransferCompletion::ok(20, 10));
     submit_iso(fx.scheduler, fx.responder, 0x81, 20ms, 0, 21);
     submit_iso(fx.scheduler, fx.responder, 0x81, 20ms, -1, 22);
 
@@ -404,7 +404,7 @@ TEST(TransferSchedulerTest, RestartAfterStopWorks) {
     fx.start();
     submit_iso(fx.scheduler, fx.responder,0x81, 20ms, 1, 2);
     ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 2s));
-    EXPECT_EQ(fx.scheduler.take_responses()[0].header.seqnum, 2);
+    EXPECT_EQ(fx.scheduler.take_responses()[0].id, 2);
     fx.scheduler.stop();
 }
 
@@ -428,7 +428,7 @@ TEST(TransferSchedulerTest, ManyUrbsAllRespondInOrder) {
     auto responses = fx.scheduler.take_responses();
     ASSERT_EQ(responses.size(), kCount);
     for (int i = 0; i < kCount; ++i)
-        EXPECT_EQ(responses[i].header.seqnum, static_cast<std::uint32_t>(i + 1));
+        EXPECT_EQ(responses[i].id, static_cast<std::uint32_t>(i + 1));
     fx.scheduler.stop();
 }
 
@@ -464,14 +464,14 @@ TEST(TransferSchedulerTest, IsoProcessorCalledAfterDataDuration) {
     fx.start();
     std::mutex m;
     std::condition_variable cv;
-    std::vector<UsbIpResponse::UsbIpRetSubmit> sent;
+    std::vector<TransferCompletion> sent;
     auto t0 = std::chrono::steady_clock::now();
     fx.scheduler.submit(fx.responder, UsbEndpoint{.address = 0x81, .interval = 4}, EndpointAttributes::Isochronous,
                         30ms, 21, {}, [&](TransferResponder &responder, const UsbEndpoint &ep, std::uint32_t seqnum,
                                            TransferHandle &&) {
                             {
                                 std::lock_guard lock(m);
-                                sent.push_back(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(
+                                sent.push_back(TransferCompletion::ok(
                                         seqnum, 10));
                             }
                             // 处理完上报完成：推进串行点、服务下一个 URB
@@ -480,7 +480,7 @@ TEST(TransferSchedulerTest, IsoProcessorCalledAfterDataDuration) {
     std::unique_lock lock(m);
     ASSERT_TRUE(cv.wait_for(lock, 2s, [&] { return !sent.empty(); }));
     EXPECT_GE(std::chrono::steady_clock::now() - t0, 25ms);
-    EXPECT_EQ(sent[0].header.seqnum, 21);
+    EXPECT_EQ(sent[0].id, 21);
     fx.scheduler.stop();
 }
 

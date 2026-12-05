@@ -213,43 +213,49 @@ inline std::uint32_t import_device(asio::ip::tcp::socket &client, const std::str
 // ---- 虚拟设备数据面测试公共工具 ----
 
 // 记录型 TransferResponder 桩：捕获所有提交的应答，测试直接断言内容。
-// 替换真实 Session 后，handler/通道/调度器的数据面可脱离网络测试
+// 替换真实传输后，handler/通道/调度器的数据面可脱离网络测试
 //
-// 生命周期：submits 里的 RetSubmit 持 TransferHandle（绑定 make_cmd_submit
+// 生命周期：submits 里的完成持 TransferHandle（绑定 make_cmd_submit
 // 的 op），析构本桩时 handle 析构要调用 op 释放。因此 op 必须活得比桩久：
 // 测试里把 op 放在 stub 之前声明，或做成 fixture 成员（fixture 先于 stub
 // 声明、逆序析构时后死）——否则 clang ASan 报 stack-use-after-scope
 class CaptureResponder : public TransferResponder {
 public:
-    void submit_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) override {
+    /// 取消应答（对应 USB/IP RET_UNLINK 的语义部分）
+    struct UnlinkCompletion {
+        std::uint32_t id;
+        std::uint32_t status;
+    };
+
+    void submit(TransferCompletion &&completion) override {
         // 设备 handler 的后台线程和测试线程会同时碰 submits：push 和取数据
         // 都持锁，计数器用释放语义发布，等待方用获取语义读取
         std::lock_guard lock(submits_mutex);
-        submits.push_back(std::move(submit));
+        submits.push_back(std::move(completion));
         submitted_count.store(submits.size(), std::memory_order_release);
     }
-    void submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) override {
-        unlinks.push_back(std::move(unlink));
+    void enqueue(TransferCompletion &&completion) override {
+        enqueued_submits.push_back(std::move(completion));
     }
-    void enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) override {
-        enqueued_submits.push_back(std::move(submit));
+    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+        unlinks.push_back({unlink_cmd_id, status});
     }
-    void enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) override {
-        enqueued_unlinks.push_back(std::move(unlink));
+    void enqueue_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+        enqueued_unlinks.push_back({unlink_cmd_id, status});
     }
-    void wakeup_sender() override {
+    void flush() override {
         ++wakeup_count;
     }
     void stop_transfer() override {
         stopped = true;
     }
 
-    std::vector<UsbIpResponse::UsbIpRetSubmit> submits;
+    std::vector<TransferCompletion> submits;
     std::atomic<std::size_t> submitted_count{0};
     mutable std::mutex submits_mutex; // 后台发送线程可能并发 push，取数据要锁
-    std::vector<UsbIpResponse::UsbIpRetUnlink> unlinks;
-    std::vector<UsbIpResponse::UsbIpRetSubmit> enqueued_submits;
-    std::vector<UsbIpResponse::UsbIpRetUnlink> enqueued_unlinks;
+    std::vector<UnlinkCompletion> unlinks;
+    std::vector<TransferCompletion> enqueued_submits;
+    std::vector<UnlinkCompletion> enqueued_unlinks;
     int wakeup_count = 0;
     bool stopped = false;
 };
@@ -267,8 +273,8 @@ inline bool wait_for_submits(const CaptureResponder &stub, std::size_t count = 1
     return stub.submitted_count.load(std::memory_order_acquire) >= count;
 }
 
-// 从 RET_SUBMIT 取数据阶段（未接管 transfer 时为空，如 OUT 应答）
-inline data_type ret_submit_data(const UsbIpResponse::UsbIpRetSubmit &ret) {
+// 从完成消息取数据阶段（未携带 transfer 时为空，如 OUT 应答）
+inline data_type ret_submit_data(const TransferCompletion &ret) {
     if (auto *trx = GenericTransfer::from_handle(ret.transfer.get())) {
         return trx->data;
     }
@@ -298,7 +304,7 @@ inline std::uint16_t read_le16_at(const data_type &d, std::size_t offset) {
 // 内存版 TransferSource：测试里把命令的 payload 当字节源喂给 handler
 class MemoryTransferSource : public TransferSource {
 public:
-    MemoryTransferSource(data_type payload, std::vector<UsbIpIsoPacketDescriptor> iso = {}) :
+    MemoryTransferSource(data_type payload, std::vector<IsoPacketDescriptor> iso = {}) :
         payload_(std::move(payload)), iso_(std::move(iso)) {
     }
 
@@ -317,7 +323,7 @@ public:
 
     std::size_t read_some(std::span<std::byte> dst, std::error_code &ec) override { return read(dst, ec); }
 
-    void read_iso_descriptors(std::span<UsbIpIsoPacketDescriptor> out, std::error_code &ec) override {
+    void read_iso_descriptors(std::span<IsoPacketDescriptor> out, std::error_code &ec) override {
         (void) ec;
         auto n = std::min(out.size(), iso_.size() - iso_pos_);
         std::copy_n(iso_.begin() + static_cast<std::ptrdiff_t>(iso_pos_), n, out.begin());
@@ -329,14 +335,12 @@ public:
         pos_ = payload_.size();
     }
 
-    [[nodiscard]] asio::ip::tcp::socket *socket() noexcept override { return nullptr; }
-
     void mark_consumed(std::size_t n) noexcept override { pos_ += std::min(n, remaining()); }
 
 private:
     data_type payload_;
     std::size_t pos_ = 0;
-    std::vector<UsbIpIsoPacketDescriptor> iso_;
+    std::vector<IsoPacketDescriptor> iso_;
     std::size_t iso_pos_ = 0;
 };
 
@@ -365,13 +369,53 @@ inline UsbIpCommand::UsbIpCmdSubmit make_cmd_submit(std::uint32_t seqnum, std::u
     return submit;
 }
 
+/// 把测试用的线格式命令转换成设备侧的中性请求
+inline TransferRequest to_request(const UsbIpCommand::UsbIpCmdSubmit &cmd) {
+    TransferRequest request;
+    request.id = cmd.header.seqnum;
+    request.endpoint = static_cast<std::uint8_t>(
+            cmd.header.direction == UsbIpDirection::In ? (cmd.header.ep | 0x80) : cmd.header.ep);
+    request.transfer_flags = cmd.transfer_flags;
+    request.transfer_buffer_length = cmd.transfer_buffer_length;
+    request.start_frame = cmd.start_frame;
+    request.number_of_packets = cmd.number_of_packets;
+    request.interval = cmd.interval;
+    request.setup = cmd.setup;
+    return request;
+}
+
+/// 构造一个指定端点地址（含方向位）的请求
+inline TransferRequest make_request_at(std::uint8_t endpoint, std::uint32_t transfer_buffer_length,
+                                       const SetupPacket &setup = {}, int num_iso = 0) {
+    TransferRequest request;
+    request.endpoint = endpoint;
+    request.transfer_buffer_length = transfer_buffer_length;
+    request.number_of_packets = static_cast<std::uint32_t>(num_iso);
+    request.setup = setup;
+    return request;
+}
+
+/// 构造一个最小请求（直接调 operator 的 alloc 时用）
+inline TransferRequest make_request(std::uint32_t direction, std::uint32_t transfer_buffer_length,
+                                    const SetupPacket &setup = {}, int num_iso = 0) {
+    TransferRequest request;
+    request.endpoint = static_cast<std::uint8_t>(direction == UsbIpDirection::In ? 0x80 : 0x00);
+    request.transfer_buffer_length = transfer_buffer_length;
+    request.number_of_packets = static_cast<std::uint32_t>(num_iso);
+    request.setup = setup;
+    return request;
+}
+
 // 为接口 handler 直接构造 TransferHandle（模拟 receive_urb 里 alloc + 读数据）
 inline TransferHandle make_transfer(GenericTransferOperator &op, std::uint32_t direction,
                                     std::uint32_t transfer_buffer_length, const SetupPacket &setup = {},
                                     const data_type &out_data = {}, int num_iso = 0) {
-    UsbIpHeaderBasic header{};
-    header.direction = direction;
-    auto *trx = GenericTransfer::from_handle(op.alloc_transfer_handle(transfer_buffer_length, num_iso, header, setup));
+    TransferRequest request;
+    request.endpoint = static_cast<std::uint8_t>(direction == UsbIpDirection::In ? 0x80 : 0x00);
+    request.transfer_buffer_length = transfer_buffer_length;
+    request.number_of_packets = static_cast<std::uint32_t>(num_iso);
+    request.setup = setup;
+    auto *trx = GenericTransfer::from_handle(op.alloc_transfer_handle(request));
     if (direction == UsbIpDirection::Out && !out_data.empty()) {
         trx->data = out_data;
     }
@@ -382,8 +426,16 @@ inline TransferHandle make_transfer(GenericTransferOperator &op, std::uint32_t d
 template<typename HandlerPtr>
 void deliver_urb(HandlerPtr handler, UsbIpCommand::UsbIpCmdSubmit cmd, UsbEndpoint ep,
                  std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) {
-    MemoryTransferSource source(cmd.data, cmd.iso_descriptors);
-    handler->receive_urb(std::move(cmd), source, std::move(ep), std::move(interface), ec);
+    std::vector<IsoPacketDescriptor> iso;
+    iso.reserve(cmd.iso_descriptors.size());
+    for (const auto &d: cmd.iso_descriptors) {
+        iso.push_back(IsoPacketDescriptor{.offset = d.offset,
+                                          .length = d.length,
+                                          .actual_length = d.actual_length,
+                                          .status = d.status});
+    }
+    MemoryTransferSource source(cmd.data, std::move(iso));
+    handler->receive_urb(to_request(cmd), source, std::move(ep), std::move(interface), ec);
 }
 
 }

@@ -12,7 +12,10 @@
 #include <asio.hpp>
 
 #include "usbipdcpp/Device.h"
+#include "usbipdcpp/error.h"
 #include "usbipdcpp/network.h"
+#include "usbipdcpp/transfer/TransferHandle.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 // 最大传输缓冲区大小（用于防止恶意大内存分配）
 #ifndef USBIPDCPP_MAX_TRANSFER_BUFFER_SIZE
@@ -49,41 +52,6 @@ enum UsbIpDirection {
     In = 1,
 };
 
-/**
- * @brief 项目内部错误码（与 USB/IP 线协议里的 URB 状态码无关）
- *
- * 主要作为 handler 回给 Session 的 ec：Session 收到任何非 OK 值就停止
- * 收包并关闭当前连接。它描述的是"本会话层面发生了什么"，不是设备状态。
- */
-enum class ErrorType {
-    OK = 0,
-    UNKNOWN_VERSION,
-    UNKNOWN_CMD,
-    PROTOCOL_ERROR,
-    // 本会话必须中止，但不代表设备被物理移除：默认的 DisconnectOnAnyError
-    // 策略下任何 libusb 提交失败都会用它断连（例如客户端构造的非法请求），
-    // 此时设备本身完好，会话结束后仍要放回可用列表。设备是否真的消失由
-    // AbstDeviceHandler::is_device_removed() 单独表达，libusb 后端只在
-    // LIBUSB_ERROR_NO_DEVICE / LIBUSB_TRANSFER_NO_DEVICE 时才置位
-    NO_DEVICE,
-    SOCKET_EOF,
-    SOCKET_ERR,
-    INTERNAL_ERROR,
-    INVALID_ARG,
-    UNIMPLEMENTED,
-    TRANSFER_ERROR,
-    // IAD 覆盖的接口缺失、编号溢出或与已有 IAD 重叠
-    INTERFACE_ASSOCIATION_CONFLICT,
-    // 虚拟设备各功能声明的设备级类信息互相矛盾
-    DEVICE_CLASS_CONFLICT,
-    // 功能要求的设备级能力（如 MS OS 描述符）当前 handler 不支持
-    DEVICE_FEATURE_UNSUPPORTED,
-    // 同一个端点地址被多个接口占用（同一接口的不同 alt 复用合法）
-    ENDPOINT_CONFLICT,
-    // 接口字符串登记时设备字符串池已满
-    STRING_POOL_FULL,
-};
-
 // tools/usbip_common.h
 enum class OperationStatuType {
     // Request Completed Successfully
@@ -99,27 +67,6 @@ enum class OperationStatuType {
     // Unexpected response
     Error
 };
-
-enum class UrbStatusType {
-    StatusOK = -0,
-    StatusECONNRESET = -104,
-    StatusEPIPE = -32,
-    StatusESHUTDOWN = -108,
-    StatusENODEV = -19,
-    StatusENOENT = -2,
-    StatusETIMEDOUT = -110,
-    StatusEEOVERFLOW = -75
-};
-
-class USBIPDCPP_API TransferErrorCategory : public std::error_category {
-public:
-    [[nodiscard]] const char *name() const noexcept override;
-    [[nodiscard]] std::string message(int _Errval) const override;
-};
-
-const TransferErrorCategory g_error_category;
-USBIPDCPP_API std::error_code make_error_code(ErrorType e);
-
 
 struct USBIPDCPP_API UsbIpHeaderBasic {
     /**
@@ -168,147 +115,6 @@ struct USBIPDCPP_API UsbIpIsoPacketDescriptor {
 };
 
 static_assert(Serializable<UsbIpIsoPacketDescriptor>);
-
-/**
- * @brief 传输对象类型约束：能把 handle 指针取回为 TransferType*
- *
- * @tparam TransferType 传输对象类型（TransferHandle 持有的具体类型，
- *          如 GenericTransfer、StorageIoTransfer）
- * @tparam FromHandleProvider 提供静态 from_handle(void *) 返回 TransferType*
- *          的类型。通常与 TransferType 相同（类型自身提供 from_handle），
- *          但也可分离：如第三方 C 类型（libusb_transfer）不能添加成员函数，
- *          from_handle 由包装类型提供。项目约定：所有自定义 transfer 类型
- *          定义后 static_assert 此约束，防止依赖 handle 具体类型的代码
- *          强转取回时 UB
- */
-template <typename TransferType, typename FromHandleProvider>
-concept FromHandleTransfer = requires(void *ptr) {
-    { FromHandleProvider::from_handle(ptr) } -> std::same_as<TransferType *>;
-};
-
-// 通用传输结构，虚拟设备使用
-struct GenericTransfer {
-    std::vector<std::uint8_t> data;
-    std::vector<UsbIpIsoPacketDescriptor> iso_descriptors;
-    std::size_t actual_length = 0;
-    std::size_t data_offset = 0;
-    // 传输方向（CMD_SUBMIT 的 direction，alloc 时确定）：true=IN，数据需要回发
-    bool is_in = true;
-
-    static GenericTransfer *from_handle(void *ptr) {
-        return static_cast<GenericTransfer *>(ptr);
-    }
-};
-
-// 自定义 transfer 类型定义后按项目约定 static_assert（见 FromHandleTransfer 注释）
-static_assert(FromHandleTransfer<GenericTransfer, GenericTransfer>);
-
-/**
- * @brief RAII 包装类，管理 transfer_handle 的生命周期
- *
- * 持有 handle 指针及其所属 TransferOperator，析构时自动调用
- * op_->free_transfer_handle(handle_) 释放资源。可移动不可拷贝。
- *
- * 使用规则：
- * - 构造时接管所有权：TransferHandle handle(ptr, op);
- * - 析构时自动释放，无需手动管理
- * - 可以通过 std::move() 转移所有权给另一个 TransferHandle
- * - 调用 release() 会放弃所有权，调用者必须手动释放
- *
- * 典型用法：
- * @code
- *   void* ptr = op->alloc_transfer_handle(1024, 0, header, setup);
- *   TransferHandle handle(ptr, op);  // 接管所有权
- *   // 数据读写通过 op->send_transfer_data / op->recv_transfer_data
- *   // 函数结束时 handle 析构，自动调用 op->free_transfer_handle(ptr)
- * @endcode
- */
-class USBIPDCPP_API TransferHandle {
-    void *handle_ = nullptr;
-    TransferOperator *op_ = nullptr;
-
-public:
-    TransferHandle() = default;
-
-    /**
-     * @brief 构造并接管所有权
-     * @param handle 由 op->alloc_transfer_handle() 返回的指针
-     * @param op     创建此 handle 的 TransferOperator，用于释放及后续 I/O
-     */
-    TransferHandle(void *handle, TransferOperator *op);
-
-    // 禁止拷贝（所有权唯一）
-    TransferHandle(const TransferHandle &) = delete;
-    TransferHandle &operator=(const TransferHandle &) = delete;
-
-    /**
-     * @brief 移动构造，转移所有权
-     * @param other 源对象，移动后变为空状态
-     */
-    TransferHandle(TransferHandle &&other) noexcept;
-    TransferHandle &operator=(TransferHandle &&other) noexcept;
-
-    /**
-     * @brief 析构时自动释放 handle
-     *
-     * 如果 handle_ 和 op_ 都非空，调用 op_->free_transfer_handle(handle_)
-     */
-    ~TransferHandle();
-
-    /**
-     * @brief 释放当前持有的 handle 并置空
-     *
-     * 调用 op_->free_transfer_handle(handle_)，然后将 handle_ 和 op_ 置空。
-     * 对空对象调用此函数是安全的（无操作）。
-     */
-    void reset();
-
-    /**
-     * @brief 获取原始指针（不转移所有权）
-     * @return 原始指针，可能为 nullptr
-     *
-     * 注意：返回的指针生命周期由 TransferHandle 管理，不要在外部释放。
-     */
-    [[nodiscard]] void *get() const {
-        return handle_;
-    }
-
-    /**
-     * @brief 获取创建此 handle 的 TransferOperator
-     * @return TransferOperator 指针，用于 send / recv 等 I/O 操作
-     *
-     * handler 在 alloc 时把最终的 leaf operator（如 StorageTransferOperator）
-     * 一起交给 TransferHandle，后续 I/O 直接通过此 op 调用，不再经过
-     * VirtualDeviceTransferOperator 的 map 查找。
-     */
-    [[nodiscard]] TransferOperator *get_operator() const {
-        return op_;
-    }
-
-    /**
-     * @brief 检查是否持有有效 handle
-     * @return true 表示持有有效 handle
-     */
-    explicit operator bool() const {
-        return handle_ != nullptr;
-    }
-
-    /**
-     * @brief 释放所有权，返回原始指针
-     * @return 原始指针，调用者必须手动释放
-     *
-     * 警告：调用此函数后，TransferHandle 不再管理该 handle，
-     * 调用者必须确保调用 op->free_transfer_handle() 释放资源，
-     * 否则会导致内存泄漏！
-     *
-     * @code
-     *   void* ptr = handle.release();
-     *   // ... 使用 ptr ...
-     *   handle.get_operator()->free_transfer_handle(ptr);  // 必须手动释放！
-     * @endcode
-     */
-    void *release();
-};
 
 namespace UsbIpCommand {
     struct USBIPDCPP_API OpReqDevlist {

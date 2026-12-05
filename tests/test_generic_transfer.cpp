@@ -1,3 +1,4 @@
+#include "usbipdcpp/DeviceHandler/TransferOperator.h"
 #include <gtest/gtest.h>
 
 #include "usbipdcpp/protocol.h"

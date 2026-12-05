@@ -2,9 +2,11 @@
 
 #include <algorithm>
 
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
 

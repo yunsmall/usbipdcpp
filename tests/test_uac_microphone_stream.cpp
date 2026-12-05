@@ -200,9 +200,9 @@ TEST(TestUacMicrophoneStream, VolumeControlScalesPcm) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     fx.dh->on_disconnection(ec);
 
-    const UsbIpResponse::UsbIpRetSubmit *iso_ret = nullptr;
+    const TransferCompletion *iso_ret = nullptr;
     for (auto &s: stub.submits) {
-        if (s.header.seqnum == 2) {
+        if (s.id == 2) {
             iso_ret = &s;
         }
     }
@@ -230,7 +230,7 @@ namespace {
 class ForeignDeviceHandler : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
+    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
                      usbipdcpp::error_code &) override {
     }
     void handle_unlink_seqnum(std::uint32_t, std::uint32_t) override {

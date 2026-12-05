@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "test_utils.h"
+#include "usbipdcpp/SocketTransferSource.h"
 
 #include "usbipdcpp/TransferSource.h"
 #include "usbipdcpp/protocol.h"
@@ -115,7 +116,7 @@ TEST(TestSocketTransferSource, IsoDescriptorsReadInOrderAndRespectCount) {
     SocketTransferSource source(pair.recv_sock, 0, 2);
     EXPECT_EQ(source.iso_packets_remaining(), 2);
 
-    std::array<UsbIpIsoPacketDescriptor, 1> first{};
+    std::array<IsoPacketDescriptor, 1> first{};
     std::error_code ec;
     source.read_iso_descriptors(std::span(first), ec);
     EXPECT_FALSE(ec);
@@ -125,7 +126,7 @@ TEST(TestSocketTransferSource, IsoDescriptorsReadInOrderAndRespectCount) {
     EXPECT_EQ(first[0].actual_length, expected[0].actual_length);
     EXPECT_EQ(first[0].status, expected[0].status);
 
-    std::array<UsbIpIsoPacketDescriptor, 2> rest{};
+    std::array<IsoPacketDescriptor, 2> rest{};
     source.read_iso_descriptors(std::span(rest), ec);
     EXPECT_FALSE(ec);
     EXPECT_EQ(source.iso_packets_remaining(), 0);
@@ -246,5 +247,5 @@ TEST(TestSocketTransferSource, ReadAndDrainPropagateSocketEof) {
 TEST(TestSocketTransferSource, SocketPointerIsTheUnderlyingSocket) {
     SocketPair pair;
     SocketTransferSource source(pair.recv_sock, 0, 0);
-    EXPECT_EQ(source.socket(), &pair.recv_sock);
+    EXPECT_EQ(source.native_handle(), static_cast<std::intptr_t>(pair.recv_sock.native_handle()));
 }

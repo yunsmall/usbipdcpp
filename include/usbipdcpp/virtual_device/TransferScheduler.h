@@ -13,7 +13,8 @@
 
 #include "usbipdcpp/Endpoint.h"
 #include "usbipdcpp/Export.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
 
@@ -153,10 +154,10 @@ public:
      * @note 连接已断（stop 后）时丢弃，不响应
      */
     void submit(TransferResponder &responder, const UsbEndpoint &ep, EndpointAttributes type, int num_iso_packets,
-                UsbIpResponse::UsbIpRetSubmit &&submit,
+                TransferCompletion &&submit,
                 std::chrono::microseconds data_duration = std::chrono::microseconds::zero());
     void submit(TransferResponder &responder, std::uint8_t ep_address, EndpointAttributes type,
-                std::chrono::microseconds interval, int num_iso_packets, UsbIpResponse::UsbIpRetSubmit &&submit,
+                std::chrono::microseconds interval, int num_iso_packets, TransferCompletion &&submit,
                 std::chrono::microseconds data_duration = std::chrono::microseconds::zero());
 
     /**
@@ -198,7 +199,7 @@ protected:
      * 实现见 TransferScheduler.cpp）。
      * @note 子类可 override 拦截响应（如测试收集）
      */
-    virtual void on_urb_completed(TransferResponder &current_session, UsbIpResponse::UsbIpRetSubmit &&submit);
+    virtual void on_urb_completed(TransferResponder &current_session, TransferCompletion &&submit);
 
 private:
     struct PendingUrb {
@@ -206,7 +207,7 @@ private:
         // 非空 = 待处理：服务时调用处理器（通知语义，handler 自发送 +
         // on_urb_done 上报）。空 = 数据已就绪：服务时直接发送 submit
         UrbProcessCallback processor;
-        UsbIpResponse::UsbIpRetSubmit submit; // 数据已就绪版使用
+        TransferCompletion submit; // 数据已就绪版使用
         UsbEndpoint ep;                       // 处理器参数（处理器版使用）
         EndpointAttributes type;              // 服务时刻计算：等时按 delay，其余帧对齐
         std::uint32_t seqnum = 0;             // 取消匹配 + on_urb_done 校验

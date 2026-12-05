@@ -201,7 +201,7 @@ TEST(VirtualDeviceHandlers, HidInterruptInServedBySendInputReport) {
 
     env.handler.send_input_report(asio::buffer(report));
     ASSERT_EQ(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits[0].header.seqnum, 1u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
     EXPECT_EQ(env.stub.submits[0].status, 0u);
     EXPECT_EQ(env.stub.submits[0].actual_length, report.size());
     EXPECT_EQ(ret_submit_data(env.stub.submits[0]), (data_type(report.begin(), report.end())));
@@ -227,7 +227,7 @@ TEST(VirtualDeviceHandlers, HidSetReportDeliveredToOverride) {
 
     EXPECT_EQ(env.handler.last_output_report, payload);
     ASSERT_EQ(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits[0].header.seqnum, 2u);
+    EXPECT_EQ(env.stub.submits[0].id, 2u);
     EXPECT_EQ(env.stub.submits[0].status, 0u);
 }
 

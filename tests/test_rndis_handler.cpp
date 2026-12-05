@@ -86,9 +86,9 @@ struct RndisTestEnv {
     }
 
     // 找 seqnum 对应的 RET_SUBMIT（找不到返回 nullptr）
-    const UsbIpResponse::UsbIpRetSubmit *find_submit(std::uint32_t seqnum) const {
+    const TransferCompletion *find_submit(std::uint32_t seqnum) const {
         for (auto &s : stub.submits) {
-            if (s.header.seqnum == seqnum) {
+            if (s.id == seqnum) {
                 return &s;
             }
         }
@@ -570,7 +570,7 @@ TEST(TestRndisHandler, UnlinkPendingInRequest) {
 
     env.data.handle_unlink_seqnum(1, 2);
     ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].header.seqnum, 2u);
+    EXPECT_EQ(env.stub.unlinks[0].id, 2u);
     EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
     EXPECT_TRUE(env.stub.submits.empty());
 }

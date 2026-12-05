@@ -15,8 +15,11 @@
 #include <cstring>
 
 #include "usbipdcpp/Device.h"
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "spdlog/spdlog.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 
@@ -121,7 +124,7 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
 
     auto type = static_cast<RequestType>(setup_packet.calc_request_type());
     if (type != RequestType::Class) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -140,12 +143,12 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -157,13 +160,13 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
     // Input/Output Terminal 无控制属性，ACK 空数据防止主机 STALL（同 UVC 对 IT/OT 的做法）
     if (entity == UAC_ENTITY_INPUT_TERMINAL || entity == UAC_ENTITY_OUTPUT_TERMINAL) {
         trx->actual_length = 0;
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+        responder->submit(TransferCompletion::with_status_and_no_iso(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0, std::move(transfer)));
         return;
     }
 
     if (entity != UAC_ENTITY_FEATURE_UNIT) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -171,8 +174,8 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
     switch (control_selector) {
         case FU_MUTE_CONTROL: {
             if (!config.feature_unit_mute) {
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                responder->submit(
+                        TransferCompletion::stalled(seqnum, 0));
                 return;
             }
             switch (request) {
@@ -193,16 +196,16 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
                     trx->actual_length = 0;
                     break;
                 default:
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(
+                            TransferCompletion::stalled(seqnum, 0));
                     return;
             }
             break;
         }
         case FU_VOLUME_CONTROL: {
             if (!config.feature_unit_volume) {
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                responder->submit(
+                        TransferCompletion::stalled(seqnum, 0));
                 return;
             }
             switch (request) {
@@ -258,14 +261,14 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
                     break;
                 }
                 default:
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(
+                            TransferCompletion::stalled(seqnum, 0));
                     return;
             }
             break;
         }
         default:
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
             return;
     }
 
@@ -273,7 +276,7 @@ void UacAudioControlHandler::handle_non_standard_request_type_control_urb(
     SPDLOG_TRACE("[UAC-AC] 提交响应 seq={} actual={} d0=0x{:02x} d1=0x{:02x}", seqnum, trx->actual_length,
                 trx->data.empty() ? 0 : trx->data[0], trx->data.size() < 2 ? 0 : trx->data[1]);
 
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_status_and_no_iso(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
 }
@@ -287,7 +290,7 @@ void UacAudioControlHandler::handle_interrupt_transfer(std::uint32_t seqnum, con
         status_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
     }
     else {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -436,7 +439,7 @@ void UacAudioStreamingSourceHandler::handle_non_standard_request_type_control_ur
 
     auto type = static_cast<RequestType>(setup_packet.calc_request_type());
     if (type != RequestType::Class) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -456,12 +459,12 @@ void UacAudioStreamingSourceHandler::handle_non_standard_request_type_control_ur
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -471,12 +474,12 @@ void UacAudioStreamingSourceHandler::handle_non_standard_request_type_control_ur
     auto request = setup_packet.request;
 
     if (entity != 0 || control_selector != AS_SAMPLING_FREQ_CONTROL) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
     if (!handle_sampling_freq_control(seqnum, request, trx, transfer, transfer_buffer_length)) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -491,7 +494,7 @@ void UacAudioStreamingSourceHandler::handle_non_standard_request_type_control_ur
 
     if (control_selector != AS_SAMPLING_FREQ_CONTROL ||
         !handle_sampling_freq_control(seqnum, request, trx, transfer, transfer_buffer_length)) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -557,7 +560,7 @@ bool UacAudioStreamingSourceHandler::handle_sampling_freq_control(std::uint32_t 
             chunk_size = 0;
             chunk_offset = 0;
             build_class_descriptor();
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+            responder->submit(TransferCompletion::with_status(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
             return true;
         }
@@ -565,7 +568,7 @@ bool UacAudioStreamingSourceHandler::handle_sampling_freq_control(std::uint32_t 
             return false;
     }
 
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_status_and_no_iso(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
     return true;
@@ -623,7 +626,7 @@ void UacAudioStreamingSourceHandler::handle_isochronous_transfer(std::uint32_t s
                                                            TransferHandle transfer, int num_iso_packets,
                                                            std::error_code &ec) {
     if (!streaming) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -705,8 +708,8 @@ void UacAudioStreamingSourceHandler::process_iso_in(TransferResponder &responder
     SPDLOG_TRACE("[ISO] 处理完成 seq={} num_packets={} total={}B", seqnum, num_iso_packets, total_sent);
     // 处理完自行发送（通知语义，与 handler 其他响应路径一致），再上报
     // 完成：调度器推进串行点、服务下一个 URB（同步处理，先发后报）
-    responder.submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_sent, 0,
+    responder.submit(TransferCompletion::with_transfer(
+            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_sent,
             static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
     device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
 }
@@ -834,7 +837,7 @@ void UacAudioStreamingSinkHandler::handle_non_standard_request_type_control_urb(
 
     auto type = static_cast<RequestType>(setup_packet.calc_request_type());
     if (type != RequestType::Class) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -853,12 +856,12 @@ void UacAudioStreamingSinkHandler::handle_non_standard_request_type_control_urb(
             auto act_len = std::min(resp.size(), static_cast<std::size_t>(transfer_buffer_length));
             trx->data.assign(resp.begin(), resp.begin() + act_len);
             trx->actual_length = act_len;
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+            responder->submit(TransferCompletion::with_status_and_no_iso(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                     static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             return;
         }
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -868,12 +871,12 @@ void UacAudioStreamingSinkHandler::handle_non_standard_request_type_control_urb(
     auto request = setup_packet.request;
 
     if (entity != 0 || control_selector != AS_SAMPLING_FREQ_CONTROL) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
     if (!handle_sampling_freq_control(seqnum, request, trx, transfer, transfer_buffer_length)) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -888,7 +891,7 @@ void UacAudioStreamingSinkHandler::handle_non_standard_request_type_control_urb_
 
     if (control_selector != AS_SAMPLING_FREQ_CONTROL ||
         !handle_sampling_freq_control(seqnum, request, trx, transfer, transfer_buffer_length)) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
     }
 }
 
@@ -960,7 +963,7 @@ bool UacAudioStreamingSinkHandler::handle_sampling_freq_control(std::uint32_t se
             }
             SPDLOG_INFO("采样率 SET_CUR: {} → sink 切换成功", rate);
             build_class_descriptor();
-            responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+            responder->submit(TransferCompletion::with_status(
                     seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
             return true;
         }
@@ -968,7 +971,7 @@ bool UacAudioStreamingSinkHandler::handle_sampling_freq_control(std::uint32_t se
             return false;
     }
 
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+    responder->submit(TransferCompletion::with_status_and_no_iso(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), static_cast<std::uint32_t>(trx->actual_length),
             std::move(transfer)));
     return true;
@@ -980,7 +983,7 @@ void UacAudioStreamingSinkHandler::handle_isochronous_transfer(std::uint32_t seq
                                                                TransferHandle transfer, int num_iso_packets,
                                                                std::error_code &ec) {
     if (!streaming) {
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum, 0));
         return;
     }
 
@@ -1104,8 +1107,8 @@ void UacAudioStreamingSinkHandler::process_iso_out(TransferResponder &responder,
     }
     // 处理完自行发送（通知语义，与 handler 其他响应路径一致），再上报
     // 完成：调度器推进串行点、服务下一个 URB（同步处理，先发后报）
-    responder.submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_received, 0,
+    responder.submit(TransferCompletion::with_transfer(
+            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_received,
             static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
     device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
 }

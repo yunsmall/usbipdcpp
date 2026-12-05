@@ -37,14 +37,14 @@ public:
 
     /**
      * @brief 处理 URB 请求的统一入口
-     * @param cmd 命令固定部分（含 seqnum/端点/长度/setup）
-     * @param source 本次 URB 的线上字节源（payload + 等时描述符），按需读取
+     * @param request 传输无关的请求描述（id/端点/长度/setup/等时包数）
+     * @param source 本次 URB 的字节源（payload + 等时描述符），按需读取
      * @param ep 端点信息
      * @param interface 可选的接口信息（非控制传输必须有）
      * @param ec 错误码
-     * @note 返回前必须把需要的字节从 source 读走；未读完的由 Session 收尾丢弃
+     * @note 返回前必须把需要的字节从 source 读走；未读完的由传输适配器收尾丢弃
      */
-    virtual void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source, UsbEndpoint ep,
+    virtual void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                              std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) = 0;
 
     /**

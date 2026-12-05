@@ -14,7 +14,8 @@
 #include "usbipdcpp/LibusbHandler/tools.h"
 #include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/utils/ObjectPool.h"
 
 namespace usbipdcpp {
@@ -69,7 +70,7 @@ public:
     }
 
 public:
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source, UsbEndpoint ep,
+    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override;
 
     int tweak_clear_halt_cmd(const SetupPacket &setup_packet);

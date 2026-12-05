@@ -4,6 +4,7 @@
 
 #include <spdlog/spdlog.h>
 #include "usbipdcpp/TransferSource.h"
+#include "usbipdcpp/transfer/TransferDataSink.h"
 #include "usbipdcpp/virtual_device/devices/MscBulkOnlyHandler.h"
 #include "usbipdcpp/virtual_device/storage_backends/StorageIoTransfer.h"
 
@@ -12,17 +13,16 @@ using namespace usbipdcpp;
 StorageTransferOperator::StorageTransferOperator(MscBulkOnlyHandler *handler) : handler_(handler) {
 }
 
-void *StorageTransferOperator::alloc_transfer_handle(std::size_t buffer_length, int, const UsbIpHeaderBasic &header,
-                                                     const SetupPacket &) {
+void *StorageTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
     auto *trx = pool_.alloc();
     if (!trx)
         trx = new StorageIoTransfer{};
     // 方向记录契约：transfer_is_in 依赖（协议层按方向决定回发长度）
-    trx->is_in = (header.direction == UsbIpDirection::In);
+    trx->is_in = request.is_in();
     SPDLOG_DEBUG("STO::alloc handle={:p} dir={} len={}", static_cast<const void *>(trx),
-                 header.direction == UsbIpDirection::In ? "IN" : "OUT", buffer_length);
-    if (header.direction == UsbIpDirection::Out) {
-        trx->external_buf = handler_->prepare_out_buffer(buffer_length, trx);
+                 trx->is_in ? "IN" : "OUT", request.transfer_buffer_length);
+    if (!trx->is_in) {
+        trx->external_buf = handler_->prepare_out_buffer(request.transfer_buffer_length, trx);
         SPDLOG_DEBUG("STO::alloc OUT external_buf={:p}", static_cast<const void *>(trx->external_buf));
     }
     return trx;
@@ -44,16 +44,16 @@ bool StorageTransferOperator::transfer_is_in(void *handle) {
     return StorageIoTransfer::from_handle(handle)->is_in;
 }
 
-UsbIpIsoPacketDescriptor StorageTransferOperator::get_iso_descriptor(void *, int) {
+IsoPacketDescriptor StorageTransferOperator::get_iso_descriptor(void *, int) {
     // MSC 没有等时传输
     return {};
 }
 
-void StorageTransferOperator::set_iso_descriptor(void *, int, const UsbIpIsoPacketDescriptor &) {
+void StorageTransferOperator::set_iso_descriptor(void *, int, const IsoPacketDescriptor &) {
 }
 
-void StorageTransferOperator::send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                                                 std::error_code &ec) {
+void StorageTransferOperator::write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                                                  std::error_code &ec) {
     auto *trx = StorageIoTransfer::from_handle(handle);
     auto *backend = handler_->get_backend();
 
@@ -61,10 +61,12 @@ void StorageTransferOperator::send_transfer_data(void *handle, asio::ip::tcp::so
                  static_cast<const void *>(handle), length, trx->direct_io, trx->file_lba, trx->file_offset,
                  static_cast<const void *>(trx->external_buf));
 
-    // 仅 mmap READ 走零拷贝 sendfile/TransmitFile，CSW 等 fallback 数据不碰文件
-    if (trx->direct_io && backend &&
-        backend->send_direct(trx->file_lba, trx->file_offset, length, static_cast<intptr_t>(sock.native_handle()),
-                             ec)) {
+    // 仅 mmap READ 走零拷贝 sendfile/TransmitFile，CSW 等 fallback 数据不碰文件。
+    // 只有传输层提供原生句柄（如 USB/IP 的 socket）时才能零拷贝；usbredir/
+    // 回环返回 -1，走下面的普通发送。
+    const auto native = sink.native_handle();
+    if (trx->direct_io && backend && native >= 0 &&
+        backend->send_direct(trx->file_lba, trx->file_offset, length, native, ec)) {
         SPDLOG_DEBUG("STO::send direct OK");
         return;
     }
@@ -78,7 +80,8 @@ void StorageTransferOperator::send_transfer_data(void *handle, asio::ip::tcp::so
     // 回退：从 external_buf / fallback_data 发送
     void *buf = trx->external_buf ? trx->external_buf : trx->fallback_data.data();
     SPDLOG_DEBUG("STO::send fallback buf={:p}", static_cast<const void *>(buf));
-    asio::write(sock, asio::buffer(static_cast<const char *>(buf), length), ec);
+    sink.append({static_cast<const std::byte *>(buf), length}, ec);
+    sink.flush(ec);
 }
 
 void StorageTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {
@@ -90,10 +93,11 @@ void StorageTransferOperator::recv_transfer_data(void *handle, TransferSource &s
                  static_cast<const void *>(handle), length, trx->direct_io, trx->file_lba, trx->file_offset,
                  static_cast<const void *>(trx->external_buf));
 
-    // 仅 mmap WRITE 走零拷贝 splice，CBW/staging 数据不碰文件
-    if (trx->direct_io && trx->external_buf && backend && source.socket() &&
-        backend->recv_direct(trx->file_lba, trx->file_offset, length,
-                             static_cast<intptr_t>(source.socket()->native_handle()), ec)) {
+    // 仅 mmap WRITE 走零拷贝 splice，CBW/staging 数据不碰文件。
+    // 传输层没有原生句柄（usbredir/回环）时走下面普通读取。
+    const auto source_native = source.native_handle();
+    if (trx->direct_io && trx->external_buf && backend && source_native >= 0 &&
+        backend->recv_direct(trx->file_lba, trx->file_offset, length, source_native, ec)) {
         SPDLOG_DEBUG("STO::recv direct OK");
         source.mark_consumed(length);
         handler_->on_out_data_received(trx, length);

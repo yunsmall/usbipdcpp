@@ -11,7 +11,9 @@
 #include <cstring>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/constant.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
@@ -104,7 +106,7 @@ void MscBulkOnlyHandler::handle_non_standard_request_type_control_urb(std::uint3
                                                                       std::uint32_t transfer_buffer_length,
                                                                       const SetupPacket &setup_packet,
                                                                       TransferHandle transfer, std::error_code &ec) {
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 /** 为 OUT 传输提供目标缓冲区，由 StorageTransferOperator::alloc_transfer_handle 调用。
@@ -736,12 +738,12 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
                     }
                     trx->actual_length = len;
                     staging_offset_ += len;
-                    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+                    responder->submit(TransferCompletion::with_status_and_no_iso(
                             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
                             static_cast<std::uint32_t>(len), std::move(transfer)));
                 }
                 else {
-                    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+                    responder->submit(TransferCompletion::with_status(
                             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0));
                 }
                 // 全部发完 → Status，不清 staging/mmap（sender 还在排队发送）
@@ -779,7 +781,7 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
                 std::memcpy(trx->fallback_data.data(), &csw, sizeof(CSW));
                 trx->external_buf = trx->fallback_data.data();
                 trx->actual_length = sizeof(CSW);
-                responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+                responder->submit(TransferCompletion::with_status_and_no_iso(
                         seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), sizeof(CSW), std::move(transfer)));
                 // CSW 入队后切回 Idle，旧 staging 延迟到下一个 CBW 的 Idle 分支清空，
                 // 保证 sender 线程有足够时间消费完外部指针（avoid use-after-free）
@@ -794,11 +796,11 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
     }
     else {
         SPDLOG_DEBUG("MSC::hb OUT drop handle={:p}", static_cast<const void *>(transfer.get()));
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
+        responder->submit(TransferCompletion::with_status(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
     }
 }
 
 void MscBulkOnlyHandler::send_stall(std::uint32_t seqnum) {
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }

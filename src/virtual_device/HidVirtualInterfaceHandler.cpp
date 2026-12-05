@@ -1,8 +1,11 @@
 #include "usbipdcpp/virtual_device/HidVirtualInterfaceHandler.h"
 
-#include "usbipdcpp/Session.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 // ========== 中断传输处理 ==========
 
@@ -27,8 +30,8 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_interrupt_transfer(std::uint3
         on_output_report_received(asio::buffer(trx->data));
 
         // transfer 析构时自动释放
-        responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, received_size));
+        responder->submit(
+                TransferCompletion::ok(seqnum, received_size));
     }
 }
 
@@ -132,7 +135,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_non_standard_request_type_con
                 trx->actual_length = trx->data.size();
                 trx->data_offset = 0;
 
-                responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_iso(
+                responder->submit(TransferCompletion::with_status_and_no_iso(
                         seqnum, status, static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
             }
             else {
@@ -160,8 +163,8 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_non_standard_request_type_con
                     }
                 }
                 // transfer 析构时自动释放
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(seqnum, status, 0));
+                responder->submit(
+                        TransferCompletion::with_status(seqnum, status, 0));
             }
             break;
         }
@@ -216,7 +219,7 @@ void usbipdcpp::HidVirtualInterfaceHandler::handle_non_hid_request_type_control_
         std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags, std::uint32_t transfer_buffer_length,
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     // transfer 析构时自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 // ========== 报告请求默认实现 ==========

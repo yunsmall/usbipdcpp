@@ -1,6 +1,7 @@
 #include "usbipdcpp/virtual_device/RndisFunction.h"
 
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/virtual_device/MsOsDescriptorHost.h"
 #include "usbipdcpp/virtual_device/VirtualDeviceHandler.h"
 

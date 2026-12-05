@@ -7,6 +7,7 @@
 #include <spdlog/spdlog.h>
 #include <variant>
 #include "usbipdcpp/DeviceHandler/DeviceHandler.h"
+#include "usbipdcpp/SocketDataSink.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
 
@@ -31,114 +32,7 @@ void normalize_read_error(usbipdcpp::error_code &ec) {
 
 } // namespace
 
-// ========== TransferHandle 实现 ==========
-
-TransferHandle::TransferHandle(void *handle, TransferOperator *op) : handle_(handle), op_(op) {
-}
-
-TransferHandle::TransferHandle(TransferHandle &&other) noexcept : handle_(other.handle_), op_(other.op_) {
-    other.handle_ = nullptr;
-    other.op_ = nullptr;
-}
-
-TransferHandle &TransferHandle::operator=(TransferHandle &&other) noexcept {
-    if (this != &other) {
-        reset();
-        handle_ = other.handle_;
-        op_ = other.op_;
-        other.handle_ = nullptr;
-        other.op_ = nullptr;
-    }
-    return *this;
-}
-
-TransferHandle::~TransferHandle() {
-    reset();
-}
-
-void TransferHandle::reset() {
-    if (handle_ && op_) {
-        op_->free_transfer_handle(handle_);
-    }
-    handle_ = nullptr;
-    op_ = nullptr;
-}
-
-void *TransferHandle::release() {
-    void *tmp = handle_;
-    handle_ = nullptr;
-    op_ = nullptr;
-    return tmp;
-}
-
-// ========== 其他协议实现 ==========
-
-const usbipdcpp::TransferErrorCategory g_error_category;
-
-const char *usbipdcpp::TransferErrorCategory::name() const noexcept {
-    return "UsbIp Error Category";
-}
-
-std::string usbipdcpp::TransferErrorCategory::message(int _Errval) const {
-    auto e = static_cast<ErrorType>(_Errval);
-    switch (e) {
-        case ErrorType::OK: {
-            return "OK";
-        }
-        case ErrorType::UNKNOWN_VERSION: {
-            return "Unknown UsbIp Version";
-        }
-        case ErrorType::UNKNOWN_CMD: {
-            return "Unknown Command";
-        }
-        case ErrorType::PROTOCOL_ERROR: {
-            return "Protocol Error";
-        }
-        case ErrorType::NO_DEVICE: {
-            return "No Device";
-        }
-        case ErrorType::SOCKET_EOF: {
-            return "Connection closed by peer";
-        }
-        case ErrorType::SOCKET_ERR: {
-            return "Connection err";
-        }
-        case ErrorType::INTERNAL_ERROR: {
-            return "Internal Error";
-        }
-        case ErrorType::INVALID_ARG: {
-            return "Invalid Argument";
-        }
-        case ErrorType::UNIMPLEMENTED: {
-            return "Unimplemented";
-        }
-        case ErrorType::TRANSFER_ERROR: {
-            return "Transfer Error";
-        }
-        case ErrorType::INTERFACE_ASSOCIATION_CONFLICT: {
-            return "Interface Association Conflict";
-        }
-        case ErrorType::DEVICE_CLASS_CONFLICT: {
-            return "Device Class Conflict";
-        }
-        case ErrorType::DEVICE_FEATURE_UNSUPPORTED: {
-            return "Device Feature Unsupported";
-        }
-        case ErrorType::ENDPOINT_CONFLICT: {
-            return "Endpoint Address Conflict";
-        }
-        case ErrorType::STRING_POOL_FULL: {
-            return "String Pool Full";
-        }
-        default:;
-            return "Unknown Error";
-    }
-}
-
-
-std::error_code usbipdcpp::make_error_code(ErrorType e) {
-    return {static_cast<int>(e), g_error_category};
-}
+// ========== 协议实现 ==========
 
 array_data_type<usbipdcpp::calculate_total_size_with_array<
         decltype(UsbIpHeaderBasic::command), decltype(UsbIpHeaderBasic::seqnum), decltype(UsbIpHeaderBasic::devid),
@@ -300,8 +194,10 @@ void UsbIpResponse::UsbIpRetSubmit::to_socket(asio::ip::tcp::socket &sock, error
         void *raw_handle = transfer.get();
 
         asio::write(sock, asio::buffer(data1), ec);
-        if (!ec)
-            op->send_transfer_data(raw_handle, sock, op->transfer_is_in(raw_handle) ? actual_length : 0, ec);
+        if (!ec) {
+            SocketDataSink sink(sock);
+            op->write_transfer_data(raw_handle, sink, op->transfer_is_in(raw_handle) ? actual_length : 0, ec);
+        }
     }
     else {
         asio::write(sock, asio::buffer(data1), ec);

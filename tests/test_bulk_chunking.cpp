@@ -5,6 +5,8 @@
 #include <memory>
 #include <vector>
 
+#include "usbipdcpp/DeviceHandler/TransferOperator.h"
+#include "usbipdcpp/transfer/TransferDataSink.h"
 #include "test_utils.h"
 
 #include "usbipdcpp/Device.h"
@@ -46,9 +48,9 @@ public:
         chunk_bytes_(chunk_bytes), read_limit_(read_limit) {
     }
 
-    void *alloc_transfer_handle(std::size_t, int, const UsbIpHeaderBasic &header, const SetupPacket &) override {
+    void *alloc_transfer_handle(const TransferRequest &request) override {
         auto *trx = new Transfer{};
-        trx->is_in = header.direction == UsbIpDirection::In;
+        trx->is_in = request.is_in();
         return trx;
     }
 
@@ -58,8 +60,8 @@ public:
 
     bool transfer_is_in(void *handle) override { return static_cast<Transfer *>(handle)->is_in; }
 
-    UsbIpIsoPacketDescriptor get_iso_descriptor(void *, int) override { return {}; }
-    void set_iso_descriptor(void *, int, const UsbIpIsoPacketDescriptor &) override {}
+    IsoPacketDescriptor get_iso_descriptor(void *, int) override { return {}; }
+    void set_iso_descriptor(void *, int, const IsoPacketDescriptor &) override {}
 
     std::size_t set_transfer_data(void *handle, const data_type &data, std::size_t max_length) override {
         auto *trx = static_cast<Transfer *>(handle);
@@ -74,12 +76,13 @@ public:
         return 0;
     }
 
-    void send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                            std::error_code &ec) override {
+    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                             std::error_code &ec) override {
         auto *trx = static_cast<Transfer *>(handle);
         if (length > 0) {
-            asio::write(sock, asio::buffer(trx->out_data.data(), length), ec);
+            sink.append({reinterpret_cast<const std::byte *>(trx->out_data.data()), length}, ec);
         }
+        sink.flush(ec);
     }
 
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override {
@@ -126,8 +129,7 @@ public:
     void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t,
                               TransferHandle transfer, std::error_code &) override {
         auto actual = transfer.get_operator()->get_actual_length(transfer.get());
-        responder->submit_ret_submit(
-                UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, actual));
+        responder->submit(TransferCompletion::ok(seqnum, actual));
     }
 };
 
@@ -224,7 +226,7 @@ TEST(TestBulkChunking, ChunkSizesAndContentAreCorrect) {
         fixture.send_out(7, payload);
         ASSERT_FALSE(fixture.ec);
         ASSERT_EQ(fixture.stub.submits.size(), 1u);
-        EXPECT_EQ(fixture.stub.submits[0].header.seqnum, 7u);
+        EXPECT_EQ(fixture.stub.submits[0].id, 7u);
         EXPECT_EQ(fixture.stub.submits[0].actual_length, len);
         EXPECT_EQ(fixture.op->last_record.chunk_sizes, expected_chunks(len, chunk));
     }
@@ -240,8 +242,8 @@ TEST(TestBulkChunking, RecordsMatchExpectedChunkLayout) {
 
     // 直接在字节源上跑一遍，检查操作器记录（应答只验证不丢字节）
     auto cmd = make_cmd_submit(1, 0x02, UsbIpDirection::Out, payload.size(), {}, payload);
-    MemoryTransferSource source(cmd.data, cmd.iso_descriptors);
-    auto *handle = fixture.op->alloc_transfer_handle(0, 0, UsbIpHeaderBasic{.direction = UsbIpDirection::Out}, {});
+    MemoryTransferSource source(cmd.data);
+    auto *handle = fixture.op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::Out, 0));
     fixture.op->recv_transfer_data(handle, source, fixture.ec);
     ASSERT_FALSE(fixture.ec);
 
@@ -258,8 +260,8 @@ TEST(TestBulkChunking, ChunkLargerThanTransferReadsSingleChunk) {
     BulkChunkFixture fixture(4096);
     data_type payload(1000, 0x5A);
     auto cmd = make_cmd_submit(1, 0x02, UsbIpDirection::Out, payload.size(), {}, payload);
-    MemoryTransferSource source(cmd.data, cmd.iso_descriptors);
-    auto *handle = fixture.op->alloc_transfer_handle(0, 0, UsbIpHeaderBasic{.direction = UsbIpDirection::Out}, {});
+    MemoryTransferSource source(cmd.data);
+    auto *handle = fixture.op->alloc_transfer_handle(usbipdcpp::test::make_request(UsbIpDirection::Out, 0));
     fixture.op->recv_transfer_data(handle, source, fixture.ec);
     ASSERT_FALSE(fixture.ec);
     auto *trx = static_cast<ChunkedOperator::Transfer *>(handle);

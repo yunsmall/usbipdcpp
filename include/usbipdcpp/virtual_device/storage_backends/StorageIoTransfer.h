@@ -4,7 +4,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
 

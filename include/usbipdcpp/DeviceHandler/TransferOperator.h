@@ -5,21 +5,21 @@
 #include <span>
 #include <system_error>
 
-#include <asio.hpp>
-
 #include "usbipdcpp/Export.h"
-#include "usbipdcpp/protocol.h"
 #include "usbipdcpp/type.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
 
 class TransferSource;
+class TransferDataSink;
 
 /**
- * @brief 传输操作器抽象基类
+ * @brief 传输操作器抽象基类（传输无关）
  *
  * 封装 transfer_handle 的创建、读写、释放，供 AbstDeviceHandler 委托。
  * 不同场景各自实现：GenericTransferOperator（默认）、libusb、零拷贝存储等。
+ * 数据出口统一为 TransferDataSink，不直接接触任何传输的 socket。
  */
 class USBIPDCPP_API TransferOperator {
 public:
@@ -28,26 +28,21 @@ public:
     /**
      * @brief 创建传输句柄
      *
-     * 实现必须把传输方向记录进返回的 transfer 结构中（按 header.direction
-     * 判断 in/out）：transfer_is_in 查询依赖它——RET_SUBMIT::to_socket 按
-     * 方向决定数据回发长度（OUT 恒为 0，数据不回发），方向不落库则 OUT
-     * 应答可能把已收数据误当回发内容发给客户端。
+     * 实现必须记录该传输的方向（request.is_in()），记录方式不限（transfer
+     * 结构体字段、map 等均可），transfer_is_in 查询依赖它：完成序列化时按
+     * 方向决定是否回发数据（OUT 恒为 0）。
+     * @param request 本次 URB 请求
+     * @return 传输句柄；失败返回 nullptr
      */
-    /**
-     * @brief 创建传输句柄
-     *
-     * 实现必须记录该传输的方向（in/out，来自 header.direction），记录
-     * 方式不限（transfer 结构体字段、map 等均可），transfer_is_in 查询
-     * 依赖它：RET_SUBMIT::to_socket 按方向决定数据回发长度，OUT 恒为 0。
-     */
-    virtual void *alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets, const UsbIpHeaderBasic &header,
-                                        const SetupPacket &setup_packet) = 0;
+    virtual void *alloc_transfer_handle(const TransferRequest &request) = 0;
     virtual void free_transfer_handle(void *handle) = 0;
 
     virtual std::size_t get_actual_length(void *handle) = 0;
 
-    virtual UsbIpIsoPacketDescriptor get_iso_descriptor(void *handle, int index) = 0;
-    virtual void set_iso_descriptor(void *handle, int index, const UsbIpIsoPacketDescriptor &desc) = 0;
+    virtual bool transfer_is_in(void *handle) = 0;
+
+    virtual IsoPacketDescriptor get_iso_descriptor(void *handle, int index) = 0;
+    virtual void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) = 0;
 
     /**
      * @brief 把数据填入 handle（IN 应答数据准备，如虚拟设备的挂起-应答）
@@ -57,9 +52,6 @@ public:
      * 一般等于 min(data.size(), max_length)），并更新 actual_length。
      * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
      *
-     * 实现各自处理 transfer 内部结构（GenericTransfer 填 data vector，
-     * libusb_transfer 填 buffer），组件不假设字段。
-     *
      * 默认空实现返回 0：仅 libusb 等不参与挂起-应答的 op 使用（它们的数据
      * 路径不经过 InEndpointChannel）；需要真实填充的 op（如
      * GenericTransferOperator）必须 override
@@ -67,6 +59,9 @@ public:
      * @return 实际填入字节数（默认实现 0）
      */
     virtual std::size_t set_transfer_data(void *handle, const data_type &data, std::size_t max_length) {
+        (void) handle;
+        (void) data;
+        (void) max_length;
         return 0;
     }
 
@@ -85,43 +80,23 @@ public:
      * @return 追加的字节数
      */
     virtual std::size_t get_transfer_data(void *handle, data_type &out, bool &supported) {
+        (void) handle;
+        (void) out;
         supported = false;
         return 0;
     }
 
     /**
-     * @brief 查询 handle 对应的传输是否为 IN 方向（数据回发方向）
+     * @brief 把 IN 数据写入传输无关的数据出口
      *
-     * 由 RET_SUBMIT::to_socket() 计算 send_transfer_data 的 length 时调用：
-     * IN 传 actual_length（数据要回发），OUT 传 0（无数据回发）。
-     * 方向在 alloc_transfer_handle 时由 CMD_SUBMIT 的 direction 确定，
-     * 各实现从自己的 transfer 结构取（Generic 存字段、libusb 看 endpoint）。
+     * 由传输适配器在发送完成消息时调用。实现按自己的缓冲布局追加数据段；
+     * 等时传输还要按包追加描述符（数据在前、描述符在后的线序由 sink 保证）。
+     * @param handle alloc_transfer_handle 创建的句柄
+     * @param sink 数据出口（USB/IP socket、usbredir 包等）
+     * @param length 要发送的字节数；OUT 方向由调用方传 0
      */
-    virtual bool transfer_is_in(void *handle) = 0;
-
-    /**
-     * @brief 发送传输数据（IN 方向：server → client）
-     *
-     * 由 RET_SUBMIT::to_socket() 在写完 USBIP header 后调用。
-     * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
-     *
-     * 实现必须严格按以下步骤操作，不得额外读写 sock，防止协议错位：
-     *
-     * 1. 若 length > 0，从私有 transfer 中发送 length 字节数据到 sock。
-     *    length 由调用方（RET_SUBMIT::to_socket）按 transfer_is_in 计算：
-     *    IN 为 actual_length，OUT 恒为 0（OUT 无数据回发），跳过此步。
-     *
-     * 2. 发送 N = alloc_transfer_handle 时传入的 num_iso_packets 个
-     *    UsbIpIsoPacketDescriptor。在 for 循环中对每个描述符调用 to_bytes()
-     *    得到网络字节序后写入 sock。
-     *    非等时传输 N 为 0 或 0xFFFFFFFF，跳过此步。
-     *
-     * 所有 iso 数据包在线上紧凑排列，不得在描述符描述的字节区间之间插入空隙。
-     *
-     * 具体实现参考 GenericTransferOperator 和 LibusbTransferOperator。
-     */
-    virtual void send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                                    std::error_code &ec) = 0;
+    virtual void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                                     std::error_code &ec) = 0;
 
     /**
      * @brief 从字节源读取本次传输的数据（OUT 方向 payload + 等时描述符）
@@ -133,10 +108,10 @@ public:
      *
      * 读取顺序由协议固定：payload（IN 方向为 0 字节）在前，等时描述符在后；
      * 描述符必须通过 source.read_iso_descriptors() 读取。实现返回前应把
-     * 需要的字节读完，剩余字节由 Session 收尾丢弃。
+     * 需要的字节读完，剩余字节由传输适配器收尾丢弃。
      *
      * @param handle alloc_transfer_handle 创建的句柄
-     * @param source 本次 URB 的线上字节源
+     * @param source 本次 URB 的字节源
      * @param ec 错误码
      */
     virtual void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) = 0;
@@ -144,39 +119,74 @@ public:
     /**
      * @brief 返回指定端点的 leaf TransferOperator
      *
-     * 用于 from_socket 中的端点路由：路由层 op（如 VirtualDeviceTransferOperator）通过此方法
-     * 按 ep 返回最终的 leaf op，然后 caller 直接在 leaf op 上 alloc / I/O，不再需要 map 查找。
-     * 非路由层的 op 直接返回 this。
+     * 用于端点路由：路由层 op（如 VirtualDeviceTransferOperator）通过此方法
+     * 按 ep 返回最终的 leaf op，然后 caller 直接在 leaf op 上 alloc / I/O，
+     * 不再需要 map 查找。非路由层的 op 直接返回 this。
      */
     virtual TransferOperator *get_operator_for_ep(std::uint8_t ep) {
+        (void) ep;
         return this;
     }
 };
 
 /**
+ * @brief 传输对象类型约束：能把 handle 指针取回为 TransferType*
+ *
+ * @tparam TransferType 传输对象类型（TransferHandle 持有的具体类型，
+ *          如 GenericTransfer、StorageIoTransfer）
+ * @tparam FromHandleProvider 提供静态 from_handle(void *) 返回 TransferType*
+ *          的类型。通常与 TransferType 相同（类型自身提供 from_handle），
+ *          但也可分离：如第三方 C 类型（libusb_transfer）不能添加成员函数，
+ *          from_handle 由包装类型提供。项目约定：所有自定义 transfer 类型
+ *          定义后 static_assert 此约束，防止依赖 handle 具体类型的代码
+ *          强转取回时 UB
+ */
+template <typename TransferType, typename FromHandleProvider>
+concept FromHandleTransfer = requires(void *ptr) {
+    { FromHandleProvider::from_handle(ptr) } -> std::same_as<TransferType *>;
+};
+
+/**
+ * @brief 通用传输结构，虚拟设备使用
+ */
+struct GenericTransfer {
+    std::vector<std::uint8_t> data;
+    std::vector<IsoPacketDescriptor> iso_descriptors;
+    std::size_t actual_length = 0;
+    std::size_t data_offset = 0;
+    /// 传输方向（alloc 时确定）：true=IN，数据需要回发
+    bool is_in = true;
+
+    static GenericTransfer *from_handle(void *ptr) {
+        return static_cast<GenericTransfer *>(ptr);
+    }
+};
+
+static_assert(FromHandleTransfer<GenericTransfer, GenericTransfer>);
+
+/**
  * @brief 基于 GenericTransfer 的默认传输操作器
  *
- * 与 AbstDeviceHandler 原有默认实现完全一致：创建 GenericTransfer，
- * 数据存储在 vector 中，send/recv 使用 asio 一次性读写。
+ * 创建 GenericTransfer，数据存储在 vector 中，完成时经 TransferDataSink
+ * 写出数据与等时描述符。
  */
 class USBIPDCPP_API GenericTransferOperator : public TransferOperator {
 public:
-    void *alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets, const UsbIpHeaderBasic &header,
-                                const SetupPacket &setup_packet) override;
+    void *alloc_transfer_handle(const TransferRequest &request) override;
     void free_transfer_handle(void *handle) override;
 
     std::size_t get_actual_length(void *handle) override;
 
     bool transfer_is_in(void *handle) override;
 
-    UsbIpIsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
-    void set_iso_descriptor(void *handle, int index, const UsbIpIsoPacketDescriptor &desc) override;
+    IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
+    void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
     std::size_t set_transfer_data(void *handle, const data_type &data, std::size_t max_length) override;
     std::size_t get_transfer_data(void *handle, data_type &out, bool &supported) override;
 
-    void send_transfer_data(void *handle, asio::ip::tcp::socket &sock, std::size_t length,
-                            std::error_code &ec) override;
+    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
+                             std::error_code &ec) override;
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
 };
 

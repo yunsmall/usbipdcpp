@@ -8,8 +8,10 @@
 #include <unordered_map>
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
+#include "usbipdcpp/Endpoint.h"
+#include "usbipdcpp/Interface.h"
 #include "usbipdcpp/InterfaceHandler/InterfaceHandler.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/virtual_device/InEndpointChannel.h"
 
 namespace usbipdcpp {

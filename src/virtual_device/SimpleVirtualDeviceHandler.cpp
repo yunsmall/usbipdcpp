@@ -2,8 +2,11 @@
 
 #include <algorithm>
 
-#include "usbipdcpp/Session.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/virtual_device/UsbClassConstants.h"
 #include "usbipdcpp/virtual_device/VirtualInterfaceHandler.h"
 
@@ -49,7 +52,7 @@ void usbipdcpp::SimpleVirtualDeviceHandler::handle_non_standard_request_type_con
         const SetupPacket &setup_packet, TransferHandle transfer, std::error_code &ec) {
     SPDLOG_ERROR("Unimplement non standard control transfer request to simple device");
     // TransferHandle 析构时会自动释放
-    responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum, 0));
 }
 
 

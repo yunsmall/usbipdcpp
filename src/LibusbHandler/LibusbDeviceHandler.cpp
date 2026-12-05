@@ -12,11 +12,11 @@
 
 #include "usbipdcpp/Endpoint.h"
 #include "usbipdcpp/LibusbHandler/LibusbTransferOperator.h"
-#include "usbipdcpp/Session.h"
 #include "usbipdcpp/SetupPacket.h"
 #include "usbipdcpp/TransferSource.h"
 #include "usbipdcpp/constant.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
+#include "usbipdcpp/virtual_device/TransferResponder.h"
 
 using namespace usbipdcpp;
 
@@ -154,8 +154,7 @@ void usbipdcpp::LibusbDeviceHandler::reject_unsubmitted_transfer(std::uint32_t s
     if (!callback_args_pool_.free(callback_args)) {
         delete callback_args;
     }
-    responder->submit_ret_submit(
-            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+    responder->submit(TransferCompletion::stalled(seqnum));
 }
 
 bool usbipdcpp::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqnum,
@@ -175,29 +174,27 @@ bool usbipdcpp::LibusbDeviceHandler::track_transfer_or_reject(std::uint32_t seqn
     return false;
 }
 
-void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cmd, TransferSource &source,
+void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source,
                                                  UsbEndpoint ep, std::optional<UsbInterface> interface,
                                                  usbipdcpp::error_code &ec) {
 
     if (device_removed) [[unlikely]] {
-        // 设备已被物理移除，之后的提交没有意义：返回 NO_DEVICE 让 Session
-        // 停止本会话。这里只结束会话，设备已经从可用列表摘除（由
-        // Server::release_device 按 is_device_removed() 丢弃）
+        // 设备已被物理移除，之后的提交没有意义：返回 NO_DEVICE 让会话停止。
+        // 这里只结束会话，设备已经从可用列表摘除（由 Server::release_device
+        // 按 is_device_removed() 丢弃）
         ec = make_error_code(ErrorType::NO_DEVICE);
         return;
     }
 
-    auto seqnum = cmd.header.seqnum;
-    auto transfer_flags = cmd.transfer_flags;
-    auto transfer_buffer_length = cmd.transfer_buffer_length;
-    const auto &setup_packet = cmd.setup;
+    auto seqnum = request.id;
+    auto transfer_flags = request.transfer_flags;
+    auto transfer_buffer_length = request.transfer_buffer_length;
+    const auto &setup_packet = request.setup;
 
     // 直接在 libusb 缓冲上读取 payload（libusb 要求连续缓冲）
-    const int num_iso = (cmd.number_of_packets != 0 && cmd.number_of_packets != 0xFFFFFFFF)
-                                ? static_cast<int>(cmd.number_of_packets)
-                                : 0;
+    const int num_iso = request.iso_packet_count();
     auto *leaf_op = get_transfer_operator()->get_operator_for_ep(ep.address);
-    auto *raw_handle = leaf_op->alloc_transfer_handle(transfer_buffer_length, num_iso, cmd.header, setup_packet);
+    auto *raw_handle = leaf_op->alloc_transfer_handle(request);
     if (!raw_handle) [[unlikely]] {
         ec = std::make_error_code(std::errc::no_buffer_space);
         return;
@@ -232,8 +229,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
                 SPDLOG_ERROR("控制传输 wLength({}) 大于 transfer_buffer_length({})，拒绝传输",
                              setup_packet.length, transfer_buffer_length);
                 // cmd 析构时 transfer 自动释放（TransferHandle RAII）
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                responder->submit(TransferCompletion::stalled(seqnum));
                 return;
             }
 
@@ -307,8 +303,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
                 else {
                     // 非致命策略下会话继续，必须回 EPIPE，否则这个 URB
                     // 永远等不到应答
-                    responder->submit_ret_submit(
-                            UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                    responder->submit(TransferCompletion::stalled(seqnum));
                 }
             }
         }
@@ -321,8 +316,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
             // 内核 stub 成功后走 stub_complete，urb->actual_length 保持
             // usb_alloc_urb 的初值 0（stub_rx.c），不能把
             // transfer_buffer_length 当作实际传输长度上报
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, 0));
+            responder->submit(TransferCompletion::ok(seqnum));
         }
     }
     else if (interface.has_value()) [[likely]] {
@@ -360,9 +354,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
             // 对 number_of_packets <= 0 返回 -EINVAL 一致，统一走下面的
             // submit 失败路径回 EPIPE；默认策略下同时断开会话，与内核 stub
             // 把 submit 失败当作 SDEV_EVENT_ERROR_SUBMIT 丢弃连接的行为一致
-            int num_iso_packets = (cmd.number_of_packets != 0 && cmd.number_of_packets != 0xFFFFFFFF)
-                                          ? static_cast<int>(cmd.number_of_packets)
-                                          : 0;
+            int num_iso_packets = request.iso_packet_count();
             SPDLOG_DEBUG("同步传输 {}，ep addr: {:02x}", ep.direction() == UsbEndpoint::Direction::Out ? "Out" : "In",
                          ep.address);
 
@@ -409,14 +401,13 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(UsbIpCommand::UsbIpCmdSubmit cm
                 ec = make_error_code(ErrorType::NO_DEVICE);
             }
             else {
-                responder->submit_ret_submit(
-                        UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+                responder->submit(TransferCompletion::stalled(seqnum));
             }
         }
     }
     else [[unlikely]] {
         SPDLOG_ERROR("非控制传输却不存在目标接口");
-        responder->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
+        responder->submit(TransferCompletion::stalled(seqnum));
     }
 }
 
@@ -473,7 +464,7 @@ void usbipdcpp::LibusbDeviceHandler::handle_unlink_seqnum(std::uint32_t unlink_s
             // 用 submit_ret_unlink（入队+唤醒）立即发出：回调的唤醒可能已经发生过
             // （sender 消费完队列重新睡眠后本响应才入队），若依赖"下一次唤醒顺带
             // 发出"，空闲连接上的 RET_UNLINK 会滞留到连接关闭，客户端可能超时等待
-            responder->submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(cmd_seqnum, 0));
+            responder->submit_unlink(cmd_seqnum, 0);
             lock.unlock();
         }
     }
@@ -810,58 +801,29 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
         handler->transfers_.erase(callback_arg.seqnum);
 
         if (unlinking) [[unlikely]] {
-            // URB 被 unlink 取消，入队 RET_UNLINK（带实际传输状态码）
-            callback_arg.handler->responder->enqueue_ret_unlink(
-                    UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(unlink_cmd_seqnum, trxstat2error(trx->status)));
+            // URB 被 unlink 取消，入队取消应答（带实际传输状态码）
+            callback_arg.handler->responder->enqueue_unlink(unlink_cmd_seqnum, trxstat2error(trx->status));
             // unlink 情况：释放 transfer
             callback_arg.transfer.reset();
         }
         else {
-            // 发送 ret_submit
-            // OUT 传输不需要发送数据回客户端，只发送 header（无数据阶段）
-            // IN 传输需要发送 header + 数据
-            // ISO 传输（不分方向）协议要求返回 iso 描述符数组：内核 stub 对
-            // ISO 传输总是发送 number_of_packets 个描述符（stub_tx.c 的
-            // iso_packet_descriptor 分支不判断方向），vhci 侧按 header 的
-            // number_of_packets 读取（usbip_recv_iso，np==0 时跳过不报错）。
-            // 若不带描述符返回，客户端 URB 的 number_of_packets 被覆盖为 0、
-            // 每包状态/实际长度缺失，依赖 per-packet 结果的驱动（audio 等）
-            // 会行为异常。注意描述符 actual_length 之和必须等于 header 的
-            // actual_length，否则 vhci 校验失败会断开连接——上面已经按包累加
-            // 计算 actual_length，两者同源，天然一致
-            UsbIpResponse::UsbIpRetSubmit ret;
-            if (callback_arg.is_out) {
-                if (trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) [[unlikely]] {
-                    // ISO OUT：转移所有权给响应，由 send_transfer_data 发送
-                    // 描述符（OUT 方向不发送数据，见其注释）。
-                    // start_frame 恒 0（同 IN 分支的注释：libusb 无帧号概念，
-                    // 与 usbipd-libusb 一致）
-                    ret = UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
-                            callback_arg.seqnum, trxstat2error(trx->status), actual_length,
-                            0, trx->num_iso_packets, std::move(callback_arg.transfer));
-                }
-                else {
-                    // 非 ISO OUT 传输：无数据阶段
-                    ret = UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
-                            callback_arg.seqnum, trxstat2error(trx->status), actual_length);
-                    // OUT 传输：释放 transfer
-                    callback_arg.transfer.reset();
-                }
+            // 构造传输无关的完成。IN 传输与等时传输需要携带数据载体：
+            // IN 要回发数据，等时 OUT 要回发描述符（非等时 OUT 没有数据阶段）。
+            // 描述符 actual_length 之和必须等于 actual_length，否则 vhci 校验
+            // 失败会断开连接——上面已经按包累加计算 actual_length，两者同源
+            TransferCompletion completion;
+            completion.id = callback_arg.seqnum;
+            completion.status = static_cast<std::uint32_t>(trxstat2error(trx->status));
+            completion.actual_length = actual_length;
+            completion.number_of_packets = static_cast<std::uint32_t>(trx->num_iso_packets);
+            completion.error_count = error_count;
+            if (!callback_arg.is_out || trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) {
+                completion.transfer = std::move(callback_arg.transfer);
             }
             else {
-                // IN 传输：有数据，转移所有权。
-                // start_frame 恒 0：libusb 传输没有帧号概念（usbfs 的
-                // ISO 即 ASAP 调度），与参考项目 usbipd-libusb 一致
-                // （stub_common.c 的 ret_submit 打包同样填 0）
-                ret = UsbIpResponse::UsbIpRetSubmit::create_ret_submit(callback_arg.seqnum, trxstat2error(trx->status),
-                                                                       actual_length,
-                                                                       0, // start_frame
-                                                                       trx->num_iso_packets,
-                                                                       std::move(callback_arg.transfer) // 转移所有权
-                );
+                callback_arg.transfer.reset();
             }
-            ret.error_count = error_count;
-            callback_arg.handler->responder->enqueue_ret_submit(std::move(ret));
+            callback_arg.handler->responder->enqueue(std::move(completion));
         }
     }
 
@@ -871,7 +833,7 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
                   "LibusbDeviceHandler::transfer_callback submit_ret_submit");
 
     // 入队完成，唤醒 sender 线程统一发送
-    callback_arg.handler->responder->wakeup_sender();
+    callback_arg.handler->responder->flush();
 
     // 释放 libusb_transfer 后归还 callback_arg（值字段由 Reset 在 alloc 时清零）
     auto *handler = callback_arg.handler;

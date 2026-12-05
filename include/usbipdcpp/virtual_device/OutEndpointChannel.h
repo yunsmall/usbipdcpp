@@ -9,7 +9,8 @@
 
 #include "usbipdcpp/DeviceHandler/TransferOperator.h"
 #include "usbipdcpp/SetupPacket.h"
-#include "usbipdcpp/protocol.h"
+#include "usbipdcpp/error.h"
+#include "usbipdcpp/transfer/TransferTypes.h"
 #include "usbipdcpp/type.h"
 #include "usbipdcpp/virtual_device/TransferResponder.h"
 
@@ -241,13 +242,11 @@ public:
      */
     void reply(std::uint32_t seqnum, std::uint32_t length, std::uint32_t status = 0) {
         if (status == 0) {
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, length));
+            responder->submit(TransferCompletion::ok(seqnum, length));
         }
         else {
             // 错误状态应答：actual_length 填 0（协议上错误传输不带有效数据）
-            responder->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(seqnum, status, 0));
+            responder->submit(TransferCompletion::with_status(seqnum, status, 0));
         }
     }
 };

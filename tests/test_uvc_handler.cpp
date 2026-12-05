@@ -119,7 +119,7 @@ struct UvcTestEnv {
                 1, UsbEndpoint::get_ep0_in(UsbSpeed::High), 0, 26, setup,
                 make_transfer(op, UsbIpDirection::Out, 26, setup, commit), ec);
         EXPECT_FALSE(ec);
-        EXPECT_EQ(stub.submits.back().header.seqnum, 1u); // commit ack
+        EXPECT_EQ(stub.submits.back().id, 1u); // commit ack
 
         handler.request_set_interface(1, &status);
         EXPECT_EQ(status, 0u);
@@ -151,7 +151,7 @@ TEST(TestUvcHandler, IsoInBeforeCommitStalls) {
     env.deliver_iso_in(2);
 
     ASSERT_GE(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits.back().header.seqnum, 2u);
+    EXPECT_EQ(env.stub.submits.back().id, 2u);
     EXPECT_EQ(env.stub.submits.back().status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
     EXPECT_EQ(env.stub.submits.back().actual_length, 0u);
 }
@@ -187,7 +187,7 @@ TEST(TestUvcHandler, IsoInServesFrameWithHeaders) {
 
     // 应答：seqnum 2，总发送 = 2 字节 header + 64 字节帧
     const auto *ret = &env.stub.submits.back();
-    ASSERT_EQ(ret->header.seqnum, 2u);
+    ASSERT_EQ(ret->id, 2u);
     EXPECT_EQ(ret->status, 0u);
     EXPECT_EQ(ret->actual_length, 66u);
     EXPECT_EQ(ret->number_of_packets, 4u);
@@ -234,7 +234,7 @@ TEST(TestUvcHandler, IsoPacketOutsideTransferBufferIsSkipped) {
     ASSERT_FALSE(env.ec);
 
     const auto *ret = &env.stub.submits.back();
-    ASSERT_EQ(ret->header.seqnum, 6u);
+    ASSERT_EQ(ret->id, 6u);
     auto *resp = GenericTransfer::from_handle(ret->transfer.get());
     ASSERT_EQ(resp->iso_descriptors.size(), static_cast<std::size_t>(num_packets));
     EXPECT_EQ(resp->iso_descriptors[0].actual_length, 0u);
@@ -251,12 +251,12 @@ TEST(TestUvcHandler, CommitRejectedFormatStalls) {
     // start_streaming 的最后一个提交是 COMMIT 应答（seqnum 1）
     ASSERT_FALSE(env.stub.submits.empty());
     const auto &ack = env.stub.submits.back();
-    EXPECT_EQ(ack.header.seqnum, 1u);
+    EXPECT_EQ(ack.id, 1u);
     EXPECT_EQ(ack.status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
 
     // 未提交成功：iso IN 继续 STALL
     env.deliver_iso_in(3);
-    EXPECT_EQ(env.stub.submits.back().header.seqnum, 3u);
+    EXPECT_EQ(env.stub.submits.back().id, 3u);
     EXPECT_EQ(env.stub.submits.back().status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
 }
 
@@ -271,7 +271,7 @@ TEST(TestUvcHandler, FrameIntervalGateEmitsEmptyPacket) {
 
     ASSERT_GE(env.stub.submits.size(), 2u);
     const auto *ret = &env.stub.submits.back();
-    ASSERT_EQ(ret->header.seqnum, 3u);
+    ASSERT_EQ(ret->id, 3u);
     EXPECT_EQ(ret->status, 0u);
     EXPECT_EQ(ret->actual_length, 0u); // 空包
 }
@@ -293,7 +293,7 @@ TEST(TestUvcHandler, LargeFrameSpansMultipleUrbs) {
     std::size_t eof_found_at = 0;
     for (std::uint32_t seq : {2u, 3u, 4u}) {
         const auto *ret = &env.stub.submits[seq - 1]; // submits[0] 是 commit ack
-        ASSERT_EQ(ret->header.seqnum, seq);
+        ASSERT_EQ(ret->id, seq);
         EXPECT_EQ(ret->status, 0u);
         auto *trx = GenericTransfer::from_handle(ret->transfer.get());
         // 两包各 2 字节头 + 数据
@@ -327,7 +327,7 @@ TEST(TestUvcHandler, GetFrameFailureStalls) {
     env.deliver_iso_in(2);
 
     ASSERT_GE(env.stub.submits.size(), 1u);
-    EXPECT_EQ(env.stub.submits.back().header.seqnum, 2u);
+    EXPECT_EQ(env.stub.submits.back().id, 2u);
     EXPECT_EQ(env.stub.submits.back().status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
 }
 
@@ -359,7 +359,7 @@ TEST(TestUvcHandler, ShortCommitFallsBackToDefaults) {
 
     // 流正常取帧（默认格式）
     ASSERT_GE(env.stub.submits.size(), 2u);
-    EXPECT_EQ(env.stub.submits.back().header.seqnum, 2u);
+    EXPECT_EQ(env.stub.submits.back().id, 2u);
     EXPECT_EQ(env.stub.submits.back().status, 0u);
     EXPECT_GT(env.stub.submits.back().actual_length, 0u);
 }
@@ -443,7 +443,7 @@ namespace {
 class ForeignDeviceHandler : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
-    void receive_urb(UsbIpCommand::UsbIpCmdSubmit, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
+    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
                      usbipdcpp::error_code &) override {
     }
     void handle_unlink_seqnum(std::uint32_t, std::uint32_t) override {
