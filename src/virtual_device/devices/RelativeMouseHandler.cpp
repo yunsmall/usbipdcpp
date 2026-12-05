@@ -97,8 +97,12 @@ void RelativeMouseHandler::on_new_connection(TransferResponder &current_session,
     connect_cv.notify_all();
 
     should_stop = false;
-    current = State{};
-    last = State{};
+    {
+        std::lock_guard lock(state_mutex);
+        // 相对位移/滚轮是事件增量，断连期间累计的不能在新连接后一次性补发；
+        // 按钮是设备状态，保留。last 不重置：断连期间按钮变化会在连接后上报
+        current.relative_data.reset();
+    }
 
     // 启动发送线程，等待状态变化后发送报告
     send_thread = std::thread([this]() {

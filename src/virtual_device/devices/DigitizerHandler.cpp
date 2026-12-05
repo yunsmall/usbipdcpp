@@ -144,11 +144,9 @@ void DigitizerHandler::on_new_connection(TransferResponder &current_session, err
     client_connect_cv_.notify_all();
 
     should_stop_ = false;
-    {
-        std::lock_guard lock(state_mutex_);
-        current_state_ = TouchState{};
-        last_state_ = TouchState{};
-    }
+    // 不复位 current_state_/last_state_：触摸位置、按下状态属于设备状态，
+    // 客户端连接/断开不改变设备本身（与 VirtualInterfaceHandler 的连接
+    // 生命周期约定一致）。断连期间的状态变化会在连接后由发送线程上报
 
     send_thread_ = std::thread([this]() {
         while (!should_stop_) {

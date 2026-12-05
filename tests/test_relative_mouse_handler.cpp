@@ -57,3 +57,34 @@ TEST(TestRelativeMouseHandler, MoveButtonsAndWheelReport) {
 
     handler.on_disconnection(ec);
 }
+
+TEST(TestRelativeMouseHandler, NewConnectionKeepsButtonsButDropsPendingMotion) {
+    auto intf = RelativeMouseHandler::make_interface(IN_EP);
+    RelativeMouseHandler handler{intf};
+
+    // 按钮是设备状态，连接不能清；断连期间累计的位移是事件增量，
+    // 不能在重连后一次性补发
+    handler.set_left_button(true);
+    handler.move(10, -5);
+
+    GenericTransferOperator op;
+    CaptureResponder stub;
+    error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(handler.get_button_state().left);
+    EXPECT_TRUE(handler.get_relative_data_state().all_zeros());
+
+    // 按钮与上一次发送的快照不同，发送线程应上报一帧（位移为 0）
+    handler.handle_interrupt_transfer(1, intf.endpoints[0][0], 0, 6,
+                                      make_transfer(op, UsbIpDirection::In, 6), ec);
+    ASSERT_FALSE(ec);
+    ASSERT_TRUE(wait_for_submits(stub));
+    auto report = submit_data_locked(stub, 0);
+    ASSERT_EQ(report.size(), 6u);
+    EXPECT_EQ(report[0] & 0x01, 0x01);
+    EXPECT_EQ(report[1] | (report[2] << 8), 0);
+    EXPECT_EQ(report[3] | (report[4] << 8), 0);
+
+    handler.on_disconnection(ec);
+}

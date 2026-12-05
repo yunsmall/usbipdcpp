@@ -69,3 +69,32 @@ TEST(TestDigitizerHandler, TouchAndReleaseReports) {
 
     handler.on_disconnection(ec);
 }
+
+TEST(TestDigitizerHandler, NewConnectionKeepsTouchState) {
+    auto intf = DigitizerHandler::make_interface(IN_EP);
+    DigitizerHandler handler{intf, 1000, 2000};
+
+    // 触摸位置/按下状态是设备状态，新客户端连接不能清掉
+    handler.touch(123, 456, 200);
+
+    GenericTransferOperator op;
+    CaptureResponder stub;
+    error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(handler.is_touching());
+    EXPECT_EQ(handler.get_position(), (std::pair<std::uint16_t, std::uint16_t>{123, 456}));
+
+    handler.handle_interrupt_transfer(1, intf.endpoints[0][0], 0, 6,
+                                      make_transfer(op, UsbIpDirection::In, 6), ec);
+    ASSERT_FALSE(ec);
+    ASSERT_TRUE(wait_for_submits(stub));
+    auto report = submit_data_locked(stub, 0);
+    ASSERT_EQ(report.size(), 6u);
+    EXPECT_EQ(report[0], 0x03);
+    EXPECT_EQ(report[1] | (report[2] << 8), 123);
+    EXPECT_EQ(report[3] | (report[4] << 8), 456);
+    EXPECT_EQ(report[5], 200);
+
+    handler.on_disconnection(ec);
+}
