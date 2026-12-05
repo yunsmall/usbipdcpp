@@ -274,14 +274,12 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request,
                         // callback_args/session
                         pending_count_.fetch_sub(1, std::memory_order_release);
                     }
-                    // 无需检查 unlinking：receive_urb 与 handle_unlink_seqnum
-                    // 同在 receiver 线程串行执行，submit 失败时 handle_unlink
-                    // 不可能已置位（线程模型见 handle_unlink_seqnum 注释）。
-                    // 内核 stub_recv_cmd_submit 对提交失败是
-                    // usbip_event_add(SDEV_EVENT_ERROR_SUBMIT) 丢弃连接、不回
-                    // RET_SUBMIT；若主机仍发来 CMD_UNLINK，entry 已 erase 会走
-                    // handle_unlink_seqnum 的 else 分支回 RET_UNLINK(0)，
-                    // vhci 对已完成的 URB 丢弃该响应
+                    // 无需处理取消：receive_urb 与 cancel_transfer 同在收包
+                    // 线程串行执行，submit 失败时取消不可能已介入（线程模型
+                    // 见 cancel_transfer 注释）。内核 stub_recv_cmd_submit 对
+                    // 提交失败是丢弃连接、不回 RET_SUBMIT；若主机仍发来
+                    // CMD_UNLINK，在途表已 erase，cancel_transfer 返回
+                    // NotFound，适配器按"已完成"回取消应答
                 }
                 callback_args->transfer.reset();
                 if (!callback_args_pool_.free(callback_args)) {
@@ -385,7 +383,7 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request,
                     // 递减先于等待的谓词检查，谓词直接满足，无需 notify）
                     pending_count_.fetch_sub(1, std::memory_order_release);
                 }
-                // 无需检查 unlinking：与 handle_unlink_seqnum 同线程串行，
+                // 无需处理取消：与 cancel_transfer 同线程串行，
                 // 理由见控制传输分支的注释，对齐内核 stub_recv_cmd_submit
             }
             callback_args->transfer.reset();
@@ -412,62 +410,55 @@ void usbipdcpp::LibusbDeviceHandler::receive_urb(const TransferRequest &request,
 }
 
 
-void usbipdcpp::LibusbDeviceHandler::handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) {
-    if (device_removed) [[unlikely]]
-        // 设备已物理拔出，连接即将断开，vhci 端会强制结束所有 URB。
-        // 有意不回复 RET_UNLINK：缺失对即将断开的连接无实际影响
-        return;
+CancelResult usbipdcpp::LibusbDeviceHandler::cancel_transfer(std::uint32_t transfer_id,
+                                                             std::uint32_t cancel_token) {
+    if (device_removed) [[unlikely]] {
+        // 设备已物理拔出，连接即将断开；在途传输会以 NO_DEVICE 完成，
+        // 适配器不需要为一个已经消失的设备补取消应答
+        return CancelResult::NotFound;
+    }
 
     {
-        // 在共享锁下写 cb->unlinking / cb->unlink_cmd_seqnum 是安全的（非数据竞争）：
-        // 1) 本函数只由 Session::receiver 单线程调用（同一 Session 只有一个收包
-        //    循环，receiver 退出后的 on_disconnection 也在这个线程，不会并发）
-        // 2) 唯一读这两个字段的地方——transfer_callback（libusb 事件线程）和
-        //    receive_urb 的 submit 失败路径——都持排他锁，与这里的写者互斥，
-        //    不存在"共享锁下读 unlinking"的路径
-        // 3) 能与本函数并发持共享锁的 on_disconnection 只读 cb->transfer（get()
-        //    只读）并调用 libusb_cancel_transfer（libusb 承诺线程安全），不触碰
-        //    unlinking 字段；C++ 内存模型只对同一内存位置上的冲突访问定义数据
-        //    竞争，对同一对象不同成员的并发访问不构成竞争
+        // 在共享锁下写 cb->cancel_token 是安全的（非数据竞争）：
+        // 1) 本函数只由传输适配器的收包线程调用（同一连接只有一个收包
+        //    循环，收尾后的 on_disconnection 也在这个线程，不会并发）
+        // 2) 唯一读这个字段的地方——transfer_callback（libusb 事件线程）和
+        //    receive_urb 的 submit 失败路径——都持排他锁，与这里的写者互斥
+        // 3) 能与本函数并发持共享锁的 on_disconnection 只读 cb->transfer
+        //    （get() 只读）并调用 libusb_cancel_transfer（libusb 承诺线程
+        //    安全），不触碰 cancel_token；C++ 内存模型只对同一内存位置上的
+        //    冲突访问定义数据竞争，同一对象不同成员的并发访问不构成竞争
         std::shared_lock lock(transfers_mutex_);
 
-        auto it = transfers_.find(unlink_seqnum);
-        if (it != transfers_.end()) {
-            auto *cb = it->second;
-            // transfer 仍在 tracker 中，在锁内标记 unlinking 并 cancel。
-            // 回调执行时会看到 unlinking==true，走 RET_UNLINK 分支，并负责唤醒 sender。
-            cb->unlinking = true;
-            cb->unlink_cmd_seqnum = cmd_seqnum;
-
-            // 不在此处释放共享锁：libusb_cancel_transfer 仅设置标志位不调用回调，
-            // 在锁内调用可防止 transfer_callback 拿到排他锁后释放 cb，导致下面 cb 悬空。
-            int err = libusb_cancel_transfer(static_cast<libusb_transfer *>(cb->transfer.get()));
-            if (err == LIBUSB_ERROR_NOT_FOUND) [[unlikely]] {
-                // transfer 在 libusb 层已完成但回调尚未执行。unlinking 已置位，
-                // 回调会走 unlink 分支入队 RET_UNLINK（带实际状态码）并唤醒 sender。
-            }
-            else if (err) [[unlikely]] {
-                // libusb 契约：已提交的传输最终必触发回调（cancel 成功或
-                // NOT_FOUND=已完成待派发，回调都以取消/完成状态触发），
-                // 回调因 unlinking 已置位会入队 RET_UNLINK，此处无需立即
-                // 回复。与参考项目 usbipd-libusb 的 stub_recv_cmd_unlink
-                // 一致（只打日志）；若在错误分支立即入队 RET_UNLINK 而
-                // 回调后来也触发，会发两个 RET_UNLINK（协议违规）
-                SPDLOG_ERROR("libusb_cancel_transfer failed: {}", libusb_strerror(err));
-            }
+        auto it = transfers_.find(transfer_id);
+        if (it == transfers_.end()) {
+            // 传输出已被 transfer_callback 从 map 移除：完成消息已经（或
+            // 正在）入队。取消来晚了，按"已完成"返回；若完成消息比本条
+            // 取消应答晚入队，传输适配器仍会保证完成在前、取消在后。
+            return CancelResult::NotFound;
         }
-        else {
-            SPDLOG_DEBUG("handle_unlink: transfer NOT found, enqueue RET_UNLINK({})", cmd_seqnum);
-            // transfer 已被 transfer_callback 从 map 移除，说明回调已决定发送 RET_SUBMIT
-            // 还是 RET_UNLINK 并已入队。此时主机即将收到（或已经收到）该传输的完成通知，
-            // 这个 CMD_UNLINK 已经无关紧要——传输已经完成了，unlink 天然晚了。
-            // 用 submit_ret_unlink（入队+唤醒）立即发出：回调的唤醒可能已经发生过
-            // （sender 消费完队列重新睡眠后本响应才入队），若依赖"下一次唤醒顺带
-            // 发出"，空闲连接上的 RET_UNLINK 会滞留到连接关闭，客户端可能超时等待
-            responder->submit_unlink(cmd_seqnum, 0);
-            lock.unlock();
+
+        auto *cb = it->second;
+        // 标记这笔传输被取消：回调把令牌带回完成消息，传输适配器据此把
+        // 它翻译成自己的取消应答（如 RET_UNLINK），而不是正常完成应答。
+        cb->cancel_token = cancel_token;
+
+        // 不在此处释放共享锁：libusb_cancel_transfer 仅设置标志位不调用回调，
+        // 在锁内调用可防止 transfer_callback 拿到排他锁后释放 cb，导致下面 cb 悬空。
+        int err = libusb_cancel_transfer(static_cast<libusb_transfer *>(cb->transfer.get()));
+        if (err == LIBUSB_ERROR_NOT_FOUND) [[unlikely]] {
+            // transfer 在 libusb 层已完成但回调尚未执行。cancel_token 已置位，
+            // 回调会带着它入队完成消息，适配器届时回取消应答。
+        }
+        else if (err) [[unlikely]] {
+            // libusb 契约：已提交的传输最终必触发回调（cancel 成功，或
+            // NOT_FOUND=已完成待派发，回调都以取消/完成状态触发）。这里
+            // 不能自行回取消应答，否则回调随后又产生一个，同一个取消命令
+            // 回两次；仍然返回 CancelPending，让回调负责。
+            SPDLOG_ERROR("libusb_cancel_transfer failed: {}", libusb_strerror(err));
         }
     }
+    return CancelResult::CancelPending;
 }
 
 int usbipdcpp::LibusbDeviceHandler::tweak_clear_halt_cmd(const SetupPacket &setup_packet) {
@@ -784,47 +775,36 @@ void LIBUSB_CALL usbipdcpp::LibusbDeviceHandler::transfer_callback(libusb_transf
         }
     }
 
-    // 在锁内检查 unlinking、入队响应、移除追踪——三个操作原子完成。
-    // handle_unlink_seqnum 若在此之前执行，会看到 map 中有此 entry 并设置 unlinking；
-    // 若在此之后，则看不到，自行入队 RET_UNLINK(0)。
-    bool unlinking = false;
-    std::uint32_t unlink_cmd_seqnum = 0;
-
+    // 在锁内移除追踪并入队响应——两个操作原子完成。cancel_transfer 依赖
+    // 「find 不到 ⇒ 完成消息已入队」：若把入队挪出锁外，完成消息与取消应答
+    // 的发送顺序将无法保证。
     {
         auto *handler = callback_arg.handler;
         std::unique_lock lock(handler->transfers_mutex_);
-        // 约定：erase、检查 unlinking、入队响应必须在同一 unique_lock 内完成。
-        // handle_unlink_seqnum 的 else 分支依赖「find 不到 ⇒ RET_SUBMIT 已入队」，
-        // 若把入队挪出锁外，RET_SUBMIT 与 RET_UNLINK 的发送顺序将无法保证
-        unlinking = callback_arg.unlinking;
-        unlink_cmd_seqnum = callback_arg.unlink_cmd_seqnum;
         handler->transfers_.erase(callback_arg.seqnum);
 
-        if (unlinking) [[unlikely]] {
-            // URB 被 unlink 取消，入队取消应答（带实际传输状态码）
-            callback_arg.handler->responder->submit_unlink(unlink_cmd_seqnum, trxstat2error(trx->status));
-            // unlink 情况：释放 transfer
+        // 构造传输无关的完成。IN 传输与等时传输需要携带数据载体：
+        // IN 要回发数据，等时 OUT 要回发描述符（非等时 OUT 没有数据阶段）。
+        // 描述符 actual_length 之和必须等于 actual_length，否则 vhci 校验
+        // 失败会断开连接——上面已经按包累加计算 actual_length，两者同源。
+        // 被取消的传输不需要数据阶段：适配器会把它翻译成取消应答。
+        TransferCompletion completion;
+        completion.id = callback_arg.seqnum;
+        completion.status = static_cast<std::uint32_t>(trxstat2error(trx->status));
+        completion.actual_length = actual_length;
+        completion.number_of_packets = static_cast<std::uint32_t>(trx->num_iso_packets);
+        completion.error_count = error_count;
+        completion.cancel_token = callback_arg.cancel_token;
+        if (completion.cancel_token != 0) {
             callback_arg.transfer.reset();
         }
-        else {
-            // 构造传输无关的完成。IN 传输与等时传输需要携带数据载体：
-            // IN 要回发数据，等时 OUT 要回发描述符（非等时 OUT 没有数据阶段）。
-            // 描述符 actual_length 之和必须等于 actual_length，否则 vhci 校验
-            // 失败会断开连接——上面已经按包累加计算 actual_length，两者同源
-            TransferCompletion completion;
-            completion.id = callback_arg.seqnum;
-            completion.status = static_cast<std::uint32_t>(trxstat2error(trx->status));
-            completion.actual_length = actual_length;
-            completion.number_of_packets = static_cast<std::uint32_t>(trx->num_iso_packets);
-            completion.error_count = error_count;
-            if (!callback_arg.is_out || trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) {
-                completion.transfer = std::move(callback_arg.transfer);
-            }
-            else {
-                callback_arg.transfer.reset();
-            }
-            callback_arg.handler->responder->submit(std::move(completion));
+        else if (!callback_arg.is_out || trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) {
+            completion.transfer = std::move(callback_arg.transfer);
         }
+        else {
+            callback_arg.transfer.reset();
+        }
+        callback_arg.handler->responder->submit(std::move(completion));
     }
 
     SPDLOG_DEBUG("libusb传输actual_length为{}个字节", actual_length);

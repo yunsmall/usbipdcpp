@@ -739,8 +739,8 @@ void UacAudioStreamingSourceHandler::request_set_interface(std::uint16_t alterna
     if (alternate_setting == 0) {
         streaming = false;
         *p_status = 0;
-        // 调度器里已排期的 URB 不在这里主动取消：主机停流时会自己 UNLINK
-        // （handle_unlink_seqnum → TransferScheduler::cancel）。取消到达前
+        // 调度器里已排期的 URB 不在这里主动取消：主机停流时会自己取消
+        // （cancel_transfer → TransferScheduler::cancel）。取消到达前
         // 若服务了一个，只是按原数据应答，重开流时 chunk/残差都会重置，
         // 不会污染新流；主动丢弃反而会漏应答
     }

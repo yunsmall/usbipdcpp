@@ -40,6 +40,13 @@ usbipdcpp::UsbIpResponse::UsbIpRetSubmit to_ret_submit(usbipdcpp::TransferComple
 } // namespace
 
 void usbipdcpp::Session::submit_completion(TransferCompletion &&completion) {
+    if (completion.cancel_token != 0) {
+        // 被取消的传输：用取消应答替代正常完成应答。cancel_token 是
+        // 取消命令自己的 seqnum，原样回填到 RET_UNLINK。
+        submit_ret_unlink(
+                UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(completion.cancel_token, completion.status));
+        return;
+    }
     submit_ret_submit(to_ret_submit(std::move(completion)));
 }
 
@@ -632,7 +639,34 @@ void usbipdcpp::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         UsbIpCommand::UsbIpCmdUnlink &cmd2 = cmd;
                         SPDLOG_TRACE("收到 UsbIpCmdUnlink 包，序列号: {}", cmd2.header.seqnum);
 
-                        current_handler->handle_unlink_seqnum(cmd2.unlink_seqnum, cmd2.header.seqnum);
+                        // USB/IP 的取消语义（对齐内核 stub/vudc）：
+                        // - 每个 CMD_UNLINK 必须对应一个 RET_UNLINK，status 为
+                        //   USBIP 错误码；目标已完成时 status 为 0。
+                        // - 目标正在取消中：取消完成时回 RET_UNLINK(-ECONNRESET)，
+                        //   并且不再回该 URB 的 RET_SUBMIT。
+                        // - 目标已完成但 RET_SUBMIT 尚未发送：回
+                        //   RET_UNLINK(实际完成状态)，不再回 RET_SUBMIT。
+                        // - RET_SUBMIT 已发送：直接回 RET_UNLINK(0)。顺序必须
+                        //   是 RET_SUBMIT 在前。
+                        // 设备/执行器只回答"能不能同步取消"；上面的应答配对和
+                        // 时机全部由本适配器负责。
+                        auto cancel_result = current_handler->cancel_transfer(
+                                cmd2.unlink_seqnum, cmd2.header.seqnum);
+                        if (cancel_result == CancelResult::Cancelled) {
+                            // 同步取消成功：不会再产生完成，直接回取消应答
+                            submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(
+                                    cmd2.header.seqnum,
+                                    static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET)));
+                        }
+                        else if (cancel_result == CancelResult::NotFound) {
+                            // 传输已完成/不存在。完成消息与"从在途表移除"在同一
+                            // 把锁内完成，所以这里看不到它时，RET_SUBMIT 必然
+                            // 已经入队（排在本条 RET_UNLINK 之前），顺序正确
+                            submit_ret_unlink(
+                                    UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(cmd2.header.seqnum, 0));
+                        }
+                        // CancelPending：完成消息会带回 cancel_token，
+                        // submit_completion 会把它翻译成 RET_UNLINK
                     }
                     else if constexpr (std::is_same_v<std::monostate, T>) {
                         SPDLOG_ERROR("收到未知包");
@@ -687,8 +721,8 @@ void usbipdcpp::Session::sender(usbipdcpp::error_code &ec) {
     // 队列无法分辨先后，必须手动先发 SUBMIT 再发 UNLINK。
     //
     // 以 libusb 后端为例：transfer_callback 在 transfers_mutex_ 锁内同时完成
-    // 「从 map 移除 → 入队 RET_SUBMIT」，handle_unlink_seqnum 想介入必须等锁释放。
-    // 等它拿到锁时 map 里已无此传输，此时入队的 RET_UNLINK 天然排在 RET_SUBMIT
+    // 「从 map 移除 → 入队完成消息」，cancel_transfer 的查找必须等锁释放。
+    // 等它拿到锁时 map 里已无此传输，此时入队的取消应答天然排在完成消息
     // 之后，顺序正确。
     //
     // 退出时丢弃队列中残留的响应是正确行为：循环只在 receiver 退出（socket

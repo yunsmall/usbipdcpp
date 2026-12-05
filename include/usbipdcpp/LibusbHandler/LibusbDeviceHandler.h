@@ -59,7 +59,7 @@ public:
     ~LibusbDeviceHandler() override;
     void on_new_connection(TransferResponder &responder, error_code &ec) override;
     void on_disconnection(error_code &ec) override;
-    void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override;
+    CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
 
     bool is_device_removed() const override {
         return device_removed;
@@ -116,16 +116,16 @@ public:
         std::uint32_t seqnum; // CMD_SUBMIT 的 seqnum
         bool is_out;
         TransferHandle transfer; // 拥有 libusb_transfer* 的所有权
-        bool unlinking = false; // unlink 正在取消中
-        std::uint32_t unlink_cmd_seqnum = 0; // 对应的 CMD_UNLINK seqnum
+        // 取消令牌：0 = 正常完成；非 0 = 这笔传输被 cancel_transfer 取消，
+        // 完成时原样带回，由传输适配器翻译成自己的取消应答
+        std::uint32_t cancel_token = 0;
 
         void reset() {
             handler = nullptr;
             seqnum = 0;
             is_out = false;
             transfer.reset();
-            unlinking = false;
-            unlink_cmd_seqnum = 0;
+            cancel_token = 0;
         }
     };
 

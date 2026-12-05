@@ -981,26 +981,24 @@ void VirtualDeviceHandler::handle_isochronous_transfer(std::uint32_t seqnum, con
     }
 }
 
-void VirtualDeviceHandler::handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) {
-    // 一条 UNLINK 只应答一条 RET_UNLINK（对齐内核 vudc v_recv_cmd_unlink：
-    // 命中挂起的 URB → status=-ECONNRESET 且不再发 RET_SUBMIT；未命中
-    // （已完成/不存在）→ status=0）。多接口设备不能让每个接口 handler 各自
-    // 应答，否则主机收到多条同 cmd_seqnum 的应答。
-    // 等时 URB 先驻留在调度器队列里，优先在那里取消。
-    bool cancelled = false;
-    if (use_transfer_scheduler) {
-        cancelled = transfer_scheduler.cancel(unlink_seqnum);
+CancelResult VirtualDeviceHandler::cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) {
+    // 取消是要汇总多个来源的：等时 URB 先驻留在调度器队列里，优先在那里
+    // 取消；其余由各接口自己的挂起队列处理。多接口设备必须在这里汇总成
+    // 一个结果，不能让每个接口各自应答——否则主机会收到多条同一取消命令
+    // 的应答，传输适配器无法把它们对应回一条取消操作。
+    // 同步取消成功时不会再产生完成消息，适配器直接回取消应答。
+    (void) cancel_token; // 同步取消没有完成消息，令牌无需回传
+    if (use_transfer_scheduler && transfer_scheduler.cancel(transfer_id)) {
+        return CancelResult::Cancelled;
     }
-    if (!cancelled) {
-        for (auto &interface: handle_device.interfaces) {
-            if (interface.handler && interface.handler->cancel_pending_urb(unlink_seqnum)) {
-                cancelled = true;
-                break;
-            }
+    for (auto &interface: handle_device.interfaces) {
+        if (interface.handler && interface.handler->cancel_pending_urb(transfer_id)) {
+            return CancelResult::Cancelled;
         }
     }
-    responder->submit_unlink(cmd_seqnum,
-                             cancelled ? static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET) : 0);
+    // 已完成、正在处理中或根本不存在：不会再被本函数取消。处理中的那笔会
+    // 照常产生完成消息，适配器收到后才回取消应答（顺序与内核一致）。
+    return CancelResult::NotFound;
 }
 
 std::uint8_t VirtualDeviceHandler::request_get_configuration(std::uint32_t *p_status) {

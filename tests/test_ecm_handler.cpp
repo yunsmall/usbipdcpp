@@ -157,10 +157,8 @@ TEST(TestEcmDataHandler, UnlinkPendingInRequest) {
     ASSERT_FALSE(env.ec);
     EXPECT_TRUE(env.stub.submits.empty());
 
-    env.handler.handle_unlink_seqnum(1, 2);
-    ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].id, 2u);
-    EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
+    EXPECT_TRUE(env.handler.cancel_pending_urb(1));
+    // 同步取消不再产生完成；取消应答由传输适配器负责
     EXPECT_TRUE(env.stub.submits.empty());
 }
 
@@ -181,10 +179,8 @@ TEST(TestEcmDataHandler, UnlinkPendingOutRequest) {
     ASSERT_FALSE(ec);
     EXPECT_TRUE(stub.submits.empty()); // 挂起未应答
 
-    handler.handle_unlink_seqnum(1, 2);
-    ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].id, 2u);
-    EXPECT_EQ(stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
+    EXPECT_TRUE(handler.cancel_pending_urb(1));
+    // 同步取消不再产生完成；取消应答由传输适配器负责
     EXPECT_TRUE(stub.submits.empty());
 }
 

@@ -490,12 +490,8 @@ TEST(TestPipeDeviceHandler, UnlinkPendingRequest) {
     deliver_urb(fixture.pipe, make_cmd_submit(1, 0x01, UsbIpDirection::In, 8), ep_in, intf, ec);
     ASSERT_FALSE(ec);
     // 取消该请求
-    fixture.pipe->handle_unlink_seqnum(1, 2);
-
-    ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].id, 2u); // RET_UNLINK 回的是 unlink 命令自身的 seqnum
-    EXPECT_EQ(stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
-    EXPECT_TRUE(stub.submits.empty()); // 已取消的请求不再发 RET_SUBMIT
+    EXPECT_EQ(fixture.pipe->cancel_transfer(1, 2), CancelResult::Cancelled);
+    EXPECT_TRUE(stub.submits.empty()); // 已取消的请求不再发完成
 
     fixture.pipe->on_disconnection(ec);
 }
@@ -521,9 +517,7 @@ TEST(TestPipeDeviceHandler, UnlinkControlInAlsoClearsSetupNotification) {
                               fixture.device->ep0_in, std::nullopt, ec);
     ASSERT_FALSE(ec);
 
-    fixture.pipe->handle_unlink_seqnum(1, 2);
-    ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
+    EXPECT_EQ(fixture.pipe->cancel_transfer(1, 2), CancelResult::Cancelled);
     EXPECT_TRUE(stub.submits.empty());
 
     // setup 通知不能在取消后仍被 read() 取到
@@ -553,11 +547,8 @@ TEST(TestPipeDeviceHandler, UnlinkCompletedRequestReportsSuccess) {
     EXPECT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 2000), payload.size());
     ASSERT_EQ(stub.submits.size(), 1u); // RET_SUBMIT 已发出
 
-    // 取消已完成的目标：回 0
-    fixture.pipe->handle_unlink_seqnum(1, 2);
-    ASSERT_EQ(stub.unlinks.size(), 1u);
-    EXPECT_EQ(stub.unlinks[0].id, 2u);
-    EXPECT_EQ(stub.unlinks[0].status, 0u);
+    // 取消已完成的目标：设备侧 NotFound，适配器按协议回 0
+    EXPECT_EQ(fixture.pipe->cancel_transfer(1, 2), CancelResult::NotFound);
 
     fixture.pipe->on_disconnection(ec);
 }

@@ -233,8 +233,7 @@ public:
     void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, std::optional<UsbInterface>,
                      usbipdcpp::error_code &) override {
     }
-    void handle_unlink_seqnum(std::uint32_t, std::uint32_t) override {
-    }
+    CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 };
 
 } // namespace

@@ -27,6 +27,18 @@ enum class UrbStatusType {
 };
 
 /**
+ * @brief 取消一笔待处理传输的结果（传输无关）
+ */
+enum class CancelResult {
+    /// 没有该 id 的待处理传输（已完成或不存在）
+    NotFound,
+    /// 已同步取消，不会再产生完成消息
+    Cancelled,
+    /// 取消请求已提交，稍后会以完成消息返回（完成里带回 cancel_token）
+    CancelPending
+};
+
+/**
  * @brief 等时包描述符（传输无关表示）
  *
  * 字段语义：offset 是包数据在本次请求缓冲中的槽位起始位置，length 是槽位
@@ -100,6 +112,9 @@ struct USBIPDCPP_API TransferCompletion {
     std::uint32_t number_of_packets = 0;
     /// 等时传输中失败的包数
     std::uint32_t error_count = 0;
+    /// 取消令牌：0 = 正常完成；非 0 = 这笔传输被 cancel_transfer 取消，
+    /// 值是取消方传入的令牌（USB/IP 适配器用 CMD_UNLINK 的 seqnum）
+    std::uint32_t cancel_token = 0;
     /// IN 数据载体；OUT 或无数据阶段时为空
     TransferHandle transfer;
 

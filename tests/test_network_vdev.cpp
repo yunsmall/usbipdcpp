@@ -452,3 +452,74 @@ TEST(TestNetworkVdev, ClientReconnectLoop) {
     server.stop();
 }
 
+// ---------------------------------------------------------------------------
+// 取消（UNLINK）：设备同步取消 + USB/IP 适配器应答配对
+// ---------------------------------------------------------------------------
+
+TEST(TestNetworkVdev, UnlinkHangingRequestReportsCancelled) {
+    // 键盘没有待发报告，IN 请求挂在通道里：cancel_transfer 同步成功，
+    // 适配器应直接回 RET_UNLINK(-ECONNRESET)，且不再回 RET_SUBMIT
+    asio::io_context io;
+    usbipdcpp::Server server;
+    server.add_device(make_mock_keyboard());
+    ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
+
+    asio::ip::tcp::socket client(io);
+    ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
+    ASSERT_EQ(import_device(client, "1-1"), 0u);
+
+    usbipdcpp::error_code ec;
+    UsbIpCommand::UsbIpCmdSubmit submit{};
+    submit.header.command = USBIP_CMD_SUBMIT;
+    submit.header.seqnum = 1;
+    submit.header.devid = 1;
+    submit.header.direction = UsbIpDirection::In;
+    submit.header.ep = 0x01;
+    submit.transfer_buffer_length = 16;
+    submit.to_socket(client, ec);
+    ASSERT_FALSE(ec);
+
+    UsbIpCommand::UsbIpCmdUnlink unlink{};
+    unlink.header.command = USBIP_CMD_UNLINK;
+    unlink.header.seqnum = 2;
+    unlink.header.devid = 1;
+    unlink.unlink_seqnum = 1;
+    unlink.to_socket(client, ec);
+    ASSERT_FALSE(ec);
+
+    auto hdr = read_n(client, 48);
+    EXPECT_EQ(be32(hdr, 0), USBIP_RET_UNLINK);
+    EXPECT_EQ(be32(hdr, 4), 2u); // RET_UNLINK 回的是取消命令自己的 seqnum
+    EXPECT_EQ(be32(hdr, 20), static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
+
+    server.stop();
+}
+
+TEST(TestNetworkVdev, UnlinkUnknownRequestReportsSuccess) {
+    // 取消一个不存在的 id：设备返回 NotFound，协议上回 RET_UNLINK(0)
+    asio::io_context io;
+    usbipdcpp::Server server;
+    server.add_device(make_mock_keyboard());
+    ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
+
+    asio::ip::tcp::socket client(io);
+    ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
+    ASSERT_EQ(import_device(client, "1-1"), 0u);
+
+    usbipdcpp::error_code ec;
+    UsbIpCommand::UsbIpCmdUnlink unlink{};
+    unlink.header.command = USBIP_CMD_UNLINK;
+    unlink.header.seqnum = 3;
+    unlink.header.devid = 1;
+    unlink.unlink_seqnum = 99;
+    unlink.to_socket(client, ec);
+    ASSERT_FALSE(ec);
+
+    auto hdr = read_n(client, 48);
+    EXPECT_EQ(be32(hdr, 0), USBIP_RET_UNLINK);
+    EXPECT_EQ(be32(hdr, 4), 3u);
+    EXPECT_EQ(be32(hdr, 20), 0u);
+
+    server.stop();
+}
+

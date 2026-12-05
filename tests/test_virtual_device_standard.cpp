@@ -611,12 +611,9 @@ TEST(VirtualDeviceStandard, UnlinkOnMultiInterfaceDeviceRespondsOnce) {
     ASSERT_FALSE(env.ec);
     env.first->cancel_result = true;
 
-    env.handler->handle_unlink_seqnum(7, 9);
-
-    ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].id, 9u);
-    EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
-    // 第一个接口命中后不再查询后续接口（seqnum 全局唯一，不可能被两个接口挂起）
+    EXPECT_EQ(env.handler->cancel_transfer(7, 9), CancelResult::Cancelled);
+    // 取消应答由传输适配器负责；设备侧只汇总结果
+    // 第一个接口命中后不再查询后续接口（id 全局唯一，不可能被两个接口挂起）
     EXPECT_EQ(env.first->cancel_queries, 1);
     EXPECT_EQ(env.second->cancel_queries, 0);
 }
@@ -626,10 +623,7 @@ TEST(VirtualDeviceStandard, UnlinkQueriesAllInterfacesOnMiss) {
     UnlinkEnv env;
     ASSERT_FALSE(env.ec);
 
-    env.handler->handle_unlink_seqnum(7, 9);
-
-    ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].status, 0u);
+    EXPECT_EQ(env.handler->cancel_transfer(7, 9), CancelResult::NotFound);
     EXPECT_EQ(env.first->cancel_queries, 1);
     EXPECT_EQ(env.second->cancel_queries, 1);
 }
@@ -639,10 +633,7 @@ TEST(VirtualDeviceStandard, UnlinkFindsLaterInterface) {
     ASSERT_FALSE(env.ec);
     env.second->cancel_result = true;
 
-    env.handler->handle_unlink_seqnum(7, 9);
-
-    ASSERT_EQ(env.stub.unlinks.size(), 1u);
-    EXPECT_EQ(env.stub.unlinks[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusECONNRESET));
+    EXPECT_EQ(env.handler->cancel_transfer(7, 9), CancelResult::Cancelled);
     EXPECT_EQ(env.first->cancel_queries, 1);
     EXPECT_EQ(env.second->cancel_queries, 1);
 }

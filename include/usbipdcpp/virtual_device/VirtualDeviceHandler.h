@@ -48,7 +48,7 @@ public:
      */
     void on_disconnection(error_code &ec) override;
 
-    void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override;
+    CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
 
     /// 访问设备级传输调度器（vudc 等价物，见 TransferScheduler）。
     /// 等时等需要按帧节奏响应的传输由 handler 提交给它调度

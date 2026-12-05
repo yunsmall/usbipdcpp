@@ -232,31 +232,21 @@ public:
     virtual void request_endpoint_set_feature(std::uint16_t feature_selector, std::uint8_t ep_address,
                                               std::uint32_t *p_status);
 
-    // ========== UNLINK ==========
+    // ========== 取消 ==========
 
     /**
-     * @brief 尝试取消本接口挂起的 URB（不发应答）
-     * @param unlink_seqnum 要取消的 URB seqnum
-     * @return 是否真的取消了挂起的 URB（false 表示已完成或不在本接口）
-     * @note 设备级 UNLINK 遍历所有接口汇总结果后只提交一条 RET_UNLINK；
-     *       多接口设备（CDC/ECM/RNDIS 等）若每个接口各自应答，主机会收到
-     *       多条相同 cmd_seqnum 的 RET_UNLINK，协议错乱。
+     * @brief 尝试取消本接口挂起的传输（不发应答）
+     * @param transfer_id 要取消的传输 id
+     * @return 是否真的取消了挂起的传输（false 表示已完成或不在本接口）
+     * @note 设备级 cancel_transfer 遍历所有接口汇总结果；具体应答由传输
+     *       适配器负责，多接口设备不需要每个接口各自应答。
      *       只有会挂起主机 URB 的接口（使用 In/Out 通道或自己的挂起队列）
      *       才需要重写；不挂起 URB 的接口保持默认返回 false 即可。
      */
-    virtual bool cancel_pending_urb(std::uint32_t unlink_seqnum) {
-        (void) unlink_seqnum;
+    virtual bool cancel_pending_urb(std::uint32_t transfer_id) {
+        (void) transfer_id;
         return false;
     }
-
-    /**
-     * @brief 取消挂起 URB 并提交 RET_UNLINK
-     * @param unlink_seqnum 要取消的 URB seqnum
-     * @param cmd_seqnum UNLINK 命令自身的 seqnum（应答里回填）
-     * @note 设备级路径用 cancel_pending_urb 汇总后统一应答；直接调用本函数
-     *       （单接口场景）时由接口自己应答
-     */
-    void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override;
 
     /**
      * @brief Only use for isochronous transfer, so give a default empty implement.

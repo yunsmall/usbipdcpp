@@ -20,8 +20,7 @@ public:
     void on_disconnection(error_code &ec) override {
     }
 
-    void handle_unlink_seqnum(std::uint32_t unlink_seqnum, std::uint32_t cmd_seqnum) override {
-    }
+    CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 
     void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                      std::optional<UsbInterface> interface, usbipdcpp::error_code &ec) override {
