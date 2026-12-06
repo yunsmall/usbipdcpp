@@ -129,7 +129,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | Build the in-process loopback transport |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux with `raw_gadget.h`) | Build the raw-gadget transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build libusb-based server components (requires `USBIPDCPP_BUILD_USBIP`) |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is also on) |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | Build as shared library (recommended for LGPL compliance); OFF builds static libraries |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (top-level) | Build all example applications |
@@ -137,9 +137,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
 
 `asio` is only required when USB/IP, usbredir or the virtual-device component is
-built. Disabling those and the libusb components (`USBIPDCPP_BUILD_USBIP=OFF`,
-`USBIPDCPP_BUILD_USBREDIR=OFF`, `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`,
-`USBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF`) lets core, loopback and raw-gadget
+built. With those disabled, core, loopback, raw-gadget and the libusb executor
 build without asio.
 
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
@@ -376,26 +374,30 @@ If you encounter an error:
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
 target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
 
-# Or if want to use libusb server
-
-find_package(usbipdcpp CONFIG REQUIRED COMPONENTS libusb)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
+# Physical device over USB/IP (LibusbServer)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
+target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::usbip_libusb)
 ```
 
 The library is split by dependency direction: `usbipdcpp::core` (device model and
 transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links core),
-`usbipdcpp::virtual_device` (software devices, links only core) and
-`usbipdcpp::libusb` (libusb executor over USB/IP). Optional transports are
-`usbipdcpp::loopback` (in-process URB submission), `usbipdcpp::raw_gadget`
-(Linux userspace UDC) and `usbipdcpp::usbredir` (device side for SPICE / QEMU
-usb-redir; requires the system `usbredirparser` and is skipped when it is not
-found). Virtual-device applications link `usbipdcpp::virtual_device` plus the
-transport they use.
+`usbipdcpp::virtual_device` (software devices, links only core),
+`usbipdcpp::libusb` (transport-independent libusb executor: `LibusbDeviceHandler`
+plus the physical-device factory `make_host_device`; links core + libusb) and
+`usbipdcpp::usbip_libusb` (USB/IP's `LibusbServer`, links USB/IP + the executor).
+Optional transports are `usbipdcpp::loopback` (in-process URB submission),
+`usbipdcpp::raw_gadget` (Linux userspace UDC) and `usbipdcpp::usbredir` (device
+side for SPICE / QEMU usb-redir; requires the system `usbredirparser` and is
+skipped when it is not found). Virtual-device applications link
+`usbipdcpp::virtual_device` plus the transport they use.
 
 Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnostic,
-`usbipdcpp/usbipdcpp_device.h` adds the virtual device models, and
-`usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server. Transport headers live under
-`usbipdcpp/transport/<transport>/`.
+`usbipdcpp/usbipdcpp_device.h` adds the virtual device models,
+`usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server, and
+`usbipdcpp/usbipdcpp_libusb.h` adds the transport-independent libusb executor
+(`make_host_device`, `LibusbDeviceHandler`). `LibusbServer.h` lives under
+`transport/usbip/` and belongs to the `usbip_libusb` target. Transport headers
+live under `usbipdcpp/transport/<transport>/`.
 
 ### 🌐 Transports
 
@@ -553,6 +555,30 @@ Both kinds are then reachable on the same TCP port. Keep busids unique: clients
 attach by busid, and a virtual device's default busid (often `"1-1"`) can collide
 with a real device's bus path. Give virtual devices a distinct busid before
 mixing.
+
+### 🔀 Exporting a physical device over other transports
+
+`make_host_device()` is transport-independent, so the same physical device can
+also go through usbredir, raw-gadget or loopback:
+
+```cpp
+auto *native = usbipdcpp::libusb::find_by_busid("1-2"); // returns a referenced device
+usbipdcpp::libusb::HostDeviceError err;
+auto device = usbipdcpp::libusb::make_host_device(native, {}, err); // takes ownership
+if (!device) {
+    // err: InvalidDevice / DescriptorFailed / ConfigFailed / HubFiltered / Filtered
+}
+
+usbipdcpp::usbredir::Server server;
+server.set_device(device);
+server.start({asio::ip::tcp::v4(), 4000});
+```
+
+For raw-gadget pass the same `device` to `raw_gadget::Gadget`, for loopback to
+`loopback::Connection`. See `examples/usbredir_libusb`.
+
+`find_by_busid()` is only a local device selector (the `lsusb` bus path);
+usbredir has no busid concept — the protocol and the QEMU side never see it.
 
 ### 🖥️ Platform-specific notes
 

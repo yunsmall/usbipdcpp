@@ -125,17 +125,15 @@ int main() {
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | 编译进程内回环传输 |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON（Linux 且存在 `raw_gadget.h`） | 编译 raw-gadget 传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译基于libusb的服务器组件（依赖 `USBIPDCPP_BUILD_USBIP`） |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 的 `LibusbServer` 在 USB/IP 组件也开启时作为 `usbip_libusb` 构建） |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | 编译为动态库（符合 LGPL 合规要求，推荐）；设为 OFF 编译静态库 |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (顶级项目) | 编译所有示例程序 |
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
 
-`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。把这些和 libusb 组件
-一起关闭（`USBIPDCPP_BUILD_USBIP=OFF`、`USBIPDCPP_BUILD_USBREDIR=OFF`、
-`USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`、`USBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF`）
-时，core、loopback、raw-gadget 可以在没有 asio 的环境下编译。
+`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。这些关掉后，
+core、loopback、raw-gadget 和 libusb 执行器都可以在没有 asio 的环境下编译。
 
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
@@ -365,23 +363,27 @@ Python 绑定正在**积极开发中**，可能存在 bug 或崩溃问题。
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
 target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
 
-# 或者想使用libusb功能
-
-find_package(usbipdcpp CONFIG REQUIRED COMPONENTS libusb)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
+# 物理设备走 USB/IP（LibusbServer）
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
+target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::usbip_libusb)
 ```
 
-库按依赖方向拆成四个目标：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
+库按依赖方向拆分：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
 `usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::virtual_device`
-（纯软件设备，只依赖 core）和 `usbipdcpp::libusb`（libusb 执行器 + USB/IP）。
-另有可选传输：`usbipdcpp::loopback`（进程内提交 URB）、`usbipdcpp::raw_gadget`
-（Linux 用户态 UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，
-依赖系统 `usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
-`usbipdcpp::virtual_device` 和实际用到的传输。
+（纯软件设备，只依赖 core）、`usbipdcpp::libusb`（传输无关的 libusb 执行器：
+`LibusbDeviceHandler` + 物理设备工厂 `make_host_device`，只依赖 core + libusb）
+和 `usbipdcpp::usbip_libusb`（USB/IP 自带的 `LibusbServer`，依赖 USB/IP +
+执行器）。另有可选传输：`usbipdcpp::loopback`（进程内提交 URB）、
+`usbipdcpp::raw_gadget`（Linux 用户态 UDC）和 `usbipdcpp::usbredir`（SPICE /
+QEMU usb-redir 的设备侧，依赖系统 `usbredirparser`，找不到时默认不构建）。
+虚拟设备程序链接 `usbipdcpp::virtual_device` 和实际用到的传输。
 
 头文件按同样的方式拆分：`usbipdcpp/usbipdcpp_core.h` 传输无关，
 `usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
-增加 USB/IP 服务器。各传输的头文件位于 `usbipdcpp/transport/<传输>/`。
+增加 USB/IP 服务器，`usbipdcpp/usbipdcpp_libusb.h` 增加传输无关的 libusb
+执行器（`make_host_device`、`LibusbDeviceHandler`）。`LibusbServer.h` 位于
+`transport/usbip/` 下，属于 `usbip_libusb` 目标。各传输的头文件位于
+`usbipdcpp/transport/<传输>/`。
 
 ### 🌐 传输
 
@@ -525,6 +527,30 @@ server.get_server().add_device(virtual_device);
 两类设备就都能在同一个 TCP 端口上被导入。注意 busid 必须唯一：客户端按
 busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设备的总线路径
 冲突，混用前给虚拟设备指定一个不冲突的 busid。
+
+### 🔀 物理设备走其他传输
+
+`make_host_device()` 与传输无关，同一个物理设备也可以走 usbredir、raw-gadget
+或 loopback：
+
+```cpp
+auto *native = usbipdcpp::libusb::find_by_busid("1-2"); // 返回持有引用的设备
+usbipdcpp::libusb::HostDeviceError err;
+auto device = usbipdcpp::libusb::make_host_device(native, {}, err); // 接管引用
+if (!device) {
+    // err: InvalidDevice / DescriptorFailed / ConfigFailed / HubFiltered / Filtered
+}
+
+usbipdcpp::usbredir::Server server;
+server.set_device(device);
+server.start({asio::ip::tcp::v4(), 4000});
+```
+
+raw-gadget 就把同一个 `device` 交给 `raw_gadget::Gadget`，loopback 交给
+`loopback::Connection`。示例见 `examples/usbredir_libusb`。
+
+`find_by_busid()` 只是本机选择设备用的（`lsusb` 的总线路径）；usbredir 本身
+没有 busid 概念，协议和 QEMU 侧都看不到它。
 
 ### 🖥️ 各平台说明
 
