@@ -1,11 +1,15 @@
 # usbipdcpp
 
-完整的用户态 C++ USB 设备栈：建模 USB 设备，由库处理标准/类请求，再通过
-USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
+**完整的用户态 C++ USB 设备栈** —— 建模 USB 设备，由库处理标准/类请求，
+再通过 USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
+
+| 🧠 设备侧 | 🔌 传输 | 🧪 现成设备 | 🖥️ 物理设备 |
+|---|---|---|---|
+| EP0、标准请求、描述符、BOS/MS OS、类请求 | USB/IP · usbredir · raw-gadget · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb 转发——不需要 root 和内核模块 |
 
 > [English Documentation](README.md)
 
-## 功能特性
+## ✨ 功能特性
 
 - ✅ **完整的设备侧协议栈**: 描述符、USB 2.0/3.0 标准请求状态机、字符串/BOS/MS OS 描述符与类请求全部由库处理——不依赖内核或 MCU 的 USB 栈
 - ✅ **传输无关的设备栈**: 同一套 `UsbDevice` + handler 可运行在任意传输上；换传输不需要改设备代码
@@ -23,7 +27,7 @@ USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
 
 ---
 
-## 演示视频
+## 🎬 演示视频
 
 [![Bilibili 演示视频](https://img.shields.io/badge/Bilibili-观看演示视频-00A1D6?logo=bilibili&logoColor=white&style=for-the-badge)](https://www.bilibili.com/video/BV1EuosBkEdW)
 
@@ -31,7 +35,7 @@ USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
 
 ---
 
-## 快速开始
+## 🚀 快速开始
 
 > ⚠️ **版本提示**：本库仍在初期阶段，不同小版本之间 API 可能发生变化（暂不保证严格的语义化版本兼容）。
 > 建议在项目中锁定一个具体版本使用（例如开始使用时的最新发布版），升级前先查看提交记录了解改动。
@@ -90,7 +94,7 @@ int main() {
 
 ---
 
-## 编译安装
+## 📦 编译安装
 
 ### 预编译二进制
 
@@ -139,7 +143,7 @@ usbredir 开发包后自行构建）。
 
 更多选项详见 `CMakeLists.txt`
 
-### 完整编译命令：
+### 完整编译命令
 
 #### Linux (Ubuntu/Debian) — 不使用 vcpkg
 
@@ -352,7 +356,7 @@ Python 绑定正在**积极开发中**，可能存在 bug 或崩溃问题。
 
 ---
 
-## 使用
+## 🧩 使用
 
 ```cmake
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
@@ -376,7 +380,7 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 `usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
 增加 USB/IP 服务器。各传输的头文件位于 `usbipdcpp/transport/<传输>/`。
 
-### 传输
+### 🌐 传输
 
 | 传输 | 设备出现在哪里 | 平台 | 入口 | 额外依赖 |
 |------|----------------|------|------|----------|
@@ -389,7 +393,7 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 调用方先用 `query_endpoints()` 查端点、用返回的地址创建设备；loopback 没有
 连接概念（`start()` 即接入，`stop()` 即断开）。
 
-### 扩展功能
+### 🧩 扩展功能
 
 实现自定义设备完整指南（含两种实现方法与完整代码示例）见 [docs/custom-device.md](docs/custom-device.md)。
 
@@ -410,7 +414,7 @@ handler 创建后（接口入 `device->interfaces`、地址稳定）用
 
 > ⚠️ **重要提示**：重写 `VirtualInterfaceHandler::on_new_connection()` 和 `on_disconnection()` 时，**必须**调用父类实现。父类会设置/清除 `session` 指针，该指针用于提交响应数据。
 
-### 自定义 USB 字符串
+### 🔤 自定义 USB 字符串
 
 在把设备导出给服务器**之前**（`setup_interface_handlers()` 之前）调用 `change_string_*`
 修改设备字符串；接口名没有 `change_string_*`，重写 `interface_string_to_register()` 即可：
@@ -435,7 +439,7 @@ public:
 
 ---
 
-## 物理 USB 设备转发（libusb）
+## 🔌 物理 USB 设备转发（libusb）
 
 除了虚拟设备，本库也能把**本机真实插入的 USB 设备**导出出去。libusb 后端是
 设备模型的主机侧对应物：它不自己生成描述符和类响应，而是打开真实设备、
@@ -450,7 +454,7 @@ public:
 它接入同一个 `Server`，因此物理设备和虚拟设备可以共用同一个监听端口和
 设备表。
 
-### 最小示例
+### 🚀 最小示例
 
 ```cpp
 #include <asio.hpp>
@@ -488,7 +492,7 @@ int main() {
 设备、`b <busid>` / `u <busid>` 绑定/解绑、`s` 查看会话数、`q` 停止服务器；
 `--daemon` 启动时绑定全部设备并等待 SIGINT/SIGTERM。
 
-### 行为说明
+### ⚙️ 行为说明
 
 - **延迟打开**：`bind_host_device()` 只读描述符并把设备加入可用列表；客户端
   import 时才真正打开设备、声明接口。描述符读取失败在绑定阶段报告，
@@ -506,7 +510,7 @@ int main() {
   会话）；系统通知设备拔出时可用 `notify_device_removed(busid)`。
   `AbstDeviceHandler::is_device_removed()` 会把设备标记为永久移除。
 
-### 物理设备与虚拟设备混用
+### 🔀 物理设备与虚拟设备混用
 
 `LibusbServer::get_server()` 返回内部的 `Server`，直接把虚拟设备加进去：
 
@@ -518,7 +522,7 @@ server.get_server().add_device(virtual_device);
 busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设备的总线路径
 冲突，混用前给虚拟设备指定一个不冲突的 busid。
 
-### 平台说明
+### 🖥️ 平台说明
 
 - **Linux / macOS**：安装 libusb 开发包；Linux 还需要 `/dev/bus/usb/...` 的
   读写权限（通常配一条 udev 规则，测试时可直接用 root）。
@@ -540,6 +544,8 @@ busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设
 
 第 1–22 个示例通过 USB/IP 导出设备；第 23–26 个示例用同一套设备模型演示
 raw-gadget、loopback、usbredir 传输。
+
+### 🧪 虚拟设备与 libusb（USB/IP）
 
 **1. libevdev_mouse**
 
@@ -742,6 +748,8 @@ raw-gadget、loopback、usbredir 传输。
    用法：`mock_webcam --width 640 --height 480 --fps 30 --rates 48000`（mock_uvc 的
    `--width/--height/--fps` 与 mock_audio 的 `--freq/--rates/--channels/--amp/--harmonics/--audio` 合并）。
 
+### 🔀 其他传输
+
 **23. raw_gadget_keyboard**
 
    通过 Linux **raw-gadget** 传输导出键盘：设备直接枚举到本机 UDC（dummy_hcd 或真实
@@ -767,11 +775,36 @@ raw-gadget、loopback、usbredir 传输。
 
 ---
 
-## 架构设计
+## 🏗️ 架构设计
 
 设备栈（设备模型、传输契约、虚拟设备处理器）与传输无关：它从不包含 USB/IP
 代码。传输适配器实现 `TransferResponder`，把每条请求送进 `receive_urb`；
 因此同一台设备可以通过 USB/IP、usbredir、raw-gadget 或 loopback 导出。
+
+```mermaid
+flowchart LR
+    subgraph devices["设备"]
+        V["虚拟设备<br/>（HID / MSC / CDC / UAC / UVC）"]
+        P["物理设备<br/>（libusb）"]
+    end
+    subgraph core["传输无关核心"]
+        D["UsbDevice + handlers<br/>EP0 与标准请求"]
+        C["传输契约<br/>URB 进 → 完成出"]
+    end
+    subgraph transports["传输"]
+        IP["USB/IP"]
+        RD["usbredir"]
+        RG["raw-gadget"]
+        LP["loopback"]
+    end
+    V --> D
+    P --> D
+    D --> C
+    C --> IP
+    C --> RD
+    C --> RG
+    C --> LP
+```
 
 USB 通信和网络通信都是 I/O 密集型任务。以 USB/IP 传输为例，架构组合如下：
 
@@ -779,7 +812,7 @@ USB 通信和网络通信都是 I/O 密集型任务。以 USB/IP 传输为例，
 - 每个 session 线程内使用**同步阻塞 socket I/O**——编写简单、易于推理
 - 使用 libusb 异步接口处理 USB 通信（物理设备）
 
-### 为什么 USB/IP Session I/O 采用同步
+### 🔄 为什么 USB/IP Session I/O 采用同步
 
 USB/IP 传输早期版本曾使用 C++20 协程处理 session 数据，但后来改成了同步阻塞 socket I/O，原因如下：
 
@@ -795,7 +828,7 @@ USB/IP 传输早期版本曾使用 C++20 协程处理 session 数据，但后来
 
 如果未来需要支持大量并发连接（数百/数千），可以考虑重构为单 `io_context` + 协程模型，届时协程优势才能真正体现。
 
-### 为什么 USB/IP 不做 bulk OUT 分块
+### 📦 为什么 USB/IP 不做 bulk OUT 分块
 
 libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），现已全部删除：bulk OUT 一律整笔读入、一次 `libusb_submit_transfer`。原因：
 
@@ -806,7 +839,7 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 
 嵌入式后端如果需要小缓冲，应在自己的 `TransferOperator` 里按块拉取 `TransferSource`（虚拟设备路径已经这样工作），而不是在 USB/IP 层拆 URB。
 
-### 依赖项
+### 🧱 依赖项
 
 | 依赖 | 是否必需 | 说明 |
 |------|----------|------|
@@ -822,7 +855,7 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 raw-gadget 和 loopback 不依赖任何第三方库；raw-gadget 只使用 Linux 内核
 UAPI（`/dev/raw-gadget`）。
 
-### 平台支持
+### 🖥️ 平台支持
 
 | 平台 | 虚拟设备 | 物理设备 (libusb) | 传输 | 备注 |
 |------|----------|-------------------|------|------|
@@ -832,7 +865,7 @@ UAPI（`/dev/raw-gadget`）。
 | Android (Termux) | ✅ | ✅ 通过termux-usb | USB/IP、usbredir、loopback | 支持非root访问 |
 | ESP32 | ✅ | ✅ | USB/IP（网络） | 使用ESP-IDF和asio组件 |
 
-### 核心类
+### 🧬 核心类
 
 | 类 | 说明 |
 |----|------|
@@ -846,7 +879,7 @@ UAPI（`/dev/raw-gadget`）。
 | `usbip::LibusbServer` | 物理USB设备转发服务器封装（基于libusb） |
 | `StringPool` | 每台虚拟设备内部的 USB 字符串描述符表（由设备 handler 自己持有） |
 
-### 设备被移除后的释放语义（USB/IP）
+### 🗑️ 设备被移除后的释放语义（USB/IP）
 
 设备被物理移除（`AbstDeviceHandler::is_device_removed()` 返回 true；后端收到系统拔出通知后通过 `on_device_removed()` 等途径告知 handler，何时置位由 handler 自行决定）后：
 
@@ -854,17 +887,17 @@ UAPI（`/dev/raw-gadget`）。
 - **导入必然失败**：仍残留在列表里的已移除设备被导入时打不开，失败后同样被丢弃
 - 因此不需要后台扫描或会话退出时的兜底清理，僵尸从源头就不会产生
 
-### 传输数据载体
+### 🚚 传输数据载体
 
 传输数据通过 [`TransferHandle`](include/protocol.h) 类管理，这是一个 RAII 包装类，析构时自动释放传输句柄。支持移动语义转移所有权，注意 `release()` 方法会放弃所有权，需手动释放。
 
-### 工具类
+### 🧰 工具类
 
 | 类 | 说明 |
 |----|------|
 | `ObjectPool<T, Storage, ThreadSafe, LifeManager, Reset>` | 对象池，存储策略可插拔：`StaticObjectPool<T, N, ...>`（容量编译期固定、无堆分配）与 `DynamicObjectPool<T, ...>`（构造时指定运行时容量）。支持自定义创建/销毁/重置策略。alloc O(1)，free O(log n)。 |
 
-### 虚拟设备类
+### 🎛️ 虚拟设备类
 
 | 类 | 说明 |
 |----|------|
@@ -903,7 +936,7 @@ UAPI（`/dev/raw-gadget`）。
 | `RndisCommunicationInterfaceHandler` | CDC RNDIS 通信接口（封装命令通道、RNDIS 状态机与 OID 表） |
 | `RndisDataInterfaceHandler` | CDC RNDIS 数据接口（RNDIS_MSG_PACKET 封装/解封装，帧收发） |
 
-### 类继承关系
+### 🧭 类继承关系
 
 ```
 AbstDeviceHandler
@@ -912,7 +945,7 @@ AbstDeviceHandler
     └── SimpleVirtualDeviceHandler
 ```
 
-### USB/IP 传输的线程模型
+### 🧵 USB/IP 传输的线程模型
 
 一个 USB/IP 服务器实例使用到的线程：
 
@@ -934,7 +967,7 @@ AbstDeviceHandler
 
 该架构通过最小化线程竞争实现高 CPU 效率。
 
-### 虚拟设备实现
+### 🛠️ 虚拟设备实现
 
 开发虚拟设备时需注意：
 
@@ -980,7 +1013,7 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 
 ## 平台说明
 
-### Windows：libusb 需要替换驱动
+### 🪟 Windows：libusb 需要替换驱动
 
 在 Windows 使用 libusb 服务器需要替换驱动：
 
@@ -994,7 +1027,7 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 该项目使用VBoxUSB从驱动层面实现上述功能
 本项目更适合在 Windows 实现**虚拟 USB 设备**
 
-### USB/IP 连接资源限制
+### 📉 USB/IP 连接资源限制
 
 服务端不做空闲超时，也没有最大会话数限制：USB/IP 协议没有 keep-alive，连接可以长时间
 空闲。客户端建连后不再发送数据时，它的接收/发送线程会一直保留到 TCP 连接关闭。暴露在
@@ -1003,7 +1036,7 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 
 ---
 
-## 背景
+## 📖 背景
 
 项目最初只解决一个很窄的需求：把本机 USB 设备通过网络转发给另一台机器，
 而且**没有 root、也没有内核 USB/IP 模块**（`usbip_host` / `vhci_hcd`）。
@@ -1019,7 +1052,7 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 设备的 USB/IP 服务器”，而是一套完整的用户态 USB 设备栈，USB/IP 只是其中
 一种传输。usbredir、raw-gadget、loopback 都是在这之后补上的。
 
-## 贡献指南
+## 🤝 贡献指南
 
 ### 代码说明
 
@@ -1055,7 +1088,7 @@ usbipdcpp 是我业余时间一个人用爱发电维护的项目。对这样的�
 
 ---
 
-## 谁在使用 usbipdcpp
+## 🌟 谁在使用 usbipdcpp
 
 - [moonlight-qt](https://github.com/qiin2333/moonlight-qt) —— macOS 端 USB 转发 helper
   （`moonlight-usbd`，随 macOS 版一起打包）
@@ -1066,7 +1099,7 @@ usbipdcpp 是我业余时间一个人用爱发电维护的项目。对这样的�
 
 ---
 
-## 致谢
+## 🙏 致谢
 
 本项目受益于以下开源项目：
 

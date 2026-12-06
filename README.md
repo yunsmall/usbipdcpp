@@ -1,12 +1,16 @@
 # usbipdcpp
 
-A complete C++ USB device stack for user space. Model USB devices, let the
-library handle standard and class requests, and export them over USB/IP,
+**A complete C++ USB device stack for user space** — model USB devices, let the
+library answer standard and class requests, and export them over USB/IP,
 usbredir, Linux raw-gadget, or an in-process loopback connection.
+
+| 🧠 Device side | 🔌 Transports | 🧪 Ready-made devices | 🖥️ Physical devices |
+|---|---|---|---|
+| EP0, standard requests, descriptors, BOS/MS OS, class requests | USB/IP · usbredir · raw-gadget · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb passthrough — no root, no kernel module |
 
 > [中文文档](README.zh.md)
 
-## Features
+## ✨ Features
 
 - ✅ **Complete device-side stack**: descriptors, the USB 2.0/3.0 standard-request state machine, string/BOS/MS OS descriptors and class requests are all handled by the library — no kernel or MCU USB stack required
 - ✅ **Transport-agnostic device stack**: the same `UsbDevice` + handler works over every transport; switching transports does not touch device code
@@ -24,7 +28,7 @@ Contributions welcome! 🚀
 
 ---
 
-## Demo Video
+## 🎬 Demo Video
 
 [![Bilibili Demo Video](https://img.shields.io/badge/Bilibili-Watch%20the%20Demo-00A1D6?logo=bilibili&logoColor=white&style=for-the-badge)](https://www.bilibili.com/video/BV1EuosBkEdW)
 
@@ -32,7 +36,7 @@ Contributions welcome! 🚀
 
 ---
 
-## Quick Start
+## 🚀 Quick Start
 
 > ⚠️ **Versioning notice**: this library is still in an early stage, and APIs may change between minor releases (strict semantic versioning compatibility is not guaranteed yet).
 > Pin a specific version in your project — e.g. the latest release when you start using it — and check the commit history before upgrading.
@@ -94,7 +98,7 @@ The library ships two kinds of devices: **virtual devices** (pure software, as a
 
 ---
 
-## Building
+## 📦 Building
 
 ### Pre-built Binaries
 
@@ -143,7 +147,7 @@ source (or install the system usbredir development package) to use usbredir.
 
 See `CMakeLists.txt` for more options and details.
 
-### Full compile commands:
+### Full compile commands
 
 #### Linux (Ubuntu/Debian) — without vcpkg
 
@@ -362,7 +366,7 @@ If you encounter an error:
 
 ---
 
-## Usage
+## 🧩 Usage
 
 ```cmake
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
@@ -389,7 +393,7 @@ Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnosti
 `usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server. Transport headers live under
 `usbipdcpp/transport/<transport>/`.
 
-### Transports
+### 🌐 Transports
 
 | Transport | Where the device appears | Platform | Entry point | Extra dependency |
 |-----------|--------------------------|----------|-------------|------------------|
@@ -403,7 +407,7 @@ changes. raw-gadget requires the caller to choose endpoint addresses from
 `query_endpoints()` before building the device; loopback has no connection
 concept at all (`start()` = attach, `stop()` = detach).
 
-### Extending Functionality
+### 🧩 Extending Functionality
 
 For a complete guide with both implementation approaches and full code examples, see
 [docs/custom-device.md](docs/custom-device.md).
@@ -426,7 +430,7 @@ For simple devices, use `SimpleVirtualDeviceHandler` - it provides no-op impleme
 
 > ⚠️ **Important**: When overriding `VirtualInterfaceHandler::on_new_connection()` and `on_disconnection()`, you **must** call the parent class implementation. The parent class sets/clears the `session` pointer which is required for submitting responses.
 
-### Customizing USB Strings
+### 🔤 Customizing USB Strings
 
 Call `change_string_*` on your device handler (for the interface name, override
 `interface_string_to_register()` instead) **before** exporting the device, i.e. before
@@ -452,7 +456,7 @@ Device-level `change_string_*` methods delegate to the device's internal `String
 
 ---
 
-## Physical USB device forwarding (libusb)
+## 🔌 Physical USB device forwarding (libusb)
 
 Besides virtual devices, the library can export **real USB devices attached to
 this machine**. The libusb backend is the host-side counterpart of the device
@@ -470,7 +474,7 @@ which ships no USB/IP kernel modules (use the termux-usb fd path).
 It plugs into the same `Server`, so physical and virtual devices can share one
 listening port and one device table.
 
-### Minimal example
+### 🚀 Minimal example
 
 ```cpp
 #include <asio.hpp>
@@ -509,7 +513,7 @@ int main() {
 bind/unbind, `s` shows the session count, `q` stops the server.
 `--daemon` binds everything at startup and waits for SIGINT/SIGTERM.
 
-### Behavior details
+### ⚙️ Behavior details
 
 - **Lazy open**: `bind_host_device()` only reads descriptors and adds the
   device to the available list; the device is opened (and its interfaces
@@ -531,7 +535,7 @@ bind/unbind, `s` shows the session count, `q` stops the server.
   the same when the OS tells you about the removal.
   `AbstDeviceHandler::is_device_removed()` marks the device as permanently gone.
 
-### Mixing physical and virtual devices
+### 🔀 Mixing physical and virtual devices
 
 `LibusbServer::get_server()` returns the underlying `Server`; add virtual
 devices to it directly:
@@ -545,7 +549,7 @@ attach by busid, and a virtual device's default busid (often `"1-1"`) can collid
 with a real device's bus path. Give virtual devices a distinct busid before
 mixing.
 
-### Platform notes
+### 🖥️ Platform notes
 
 - **Linux / macOS**: install the libusb development package (Linux also needs
   read/write access to `/dev/bus/usb/...` — usually a udev rule, or run as
@@ -570,6 +574,8 @@ mixing.
 
 Examples 1–22 export their devices over USB/IP. Examples 23–26 demonstrate the
 other transports (raw-gadget, loopback, usbredir) with the same device model.
+
+### 🧪 Virtual devices and libusb (USB/IP)
 
 **1. libevdev_mouse**
 
@@ -783,6 +789,8 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
    Usage: `mock_webcam --width 640 --height 480 --fps 30 --rates 48000` (mock_uvc options
    `--width/--height/--fps` combined with mock_audio options `--freq/--rates/--channels/--amp/--harmonics/--audio`).
 
+### 🔀 Other transports
+
 **23. raw_gadget_keyboard**
 
    Exports the keyboard over the Linux **raw-gadget** transport: the device is enumerated on the
@@ -810,12 +818,37 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
 
 ---
 
-## Architecture Overview
+## 🏗️ Architecture Overview
 
 The device stack (device model, transfer contracts, virtual-device handlers) is
 transport-agnostic: it never includes USB/IP code. A transport adapter implements
 `TransferResponder` and pushes each request into `receive_urb`; the same device
 can therefore be exported over USB/IP, usbredir, raw-gadget or loopback.
+
+```mermaid
+flowchart LR
+    subgraph devices["Devices"]
+        V["Virtual devices<br/>(HID / MSC / CDC / UAC / UVC)"]
+        P["Physical devices<br/>(libusb)"]
+    end
+    subgraph core["Transport-agnostic core"]
+        D["UsbDevice + handlers<br/>EP0 and standard requests"]
+        C["Transfer contract<br/>URB in → completion out"]
+    end
+    subgraph transports["Transports"]
+        IP["USB/IP"]
+        RD["usbredir"]
+        RG["raw-gadget"]
+        LP["loopback"]
+    end
+    V --> D
+    P --> D
+    D --> C
+    C --> IP
+    C --> RD
+    C --> RG
+    C --> LP
+```
 
 USB communication and network I/O are both resource-intensive operations. For the
 USB/IP transport the architecture combines:
@@ -824,7 +857,7 @@ USB/IP transport the architecture combines:
 - **synchronous blocking socket I/O** inside each session thread — simple to write and easy to reason about
 - **libusb**'s async API for USB communications (physical devices)
 
-### Why USB/IP Session I/O Is Synchronous
+### 🔄 Why USB/IP Session I/O Is Synchronous
 
 In the USB/IP transport, an earlier version used C++20 coroutines for session data processing, but they were later replaced with synchronous blocking socket I/O for the following reasons:
 
@@ -840,7 +873,7 @@ The accept loop on the network thread (`Server::do_accept`) still uses a single 
 
 If future requirements demand supporting hundreds or thousands of concurrent connections, refactoring to a single `io_context` + coroutine model could be considered, where coroutine benefits would truly shine.
 
-### Why USB/IP Bulk OUT Is Not Chunked
+### 📦 Why USB/IP Bulk OUT Is Not Chunked
 
 The libusb backend used to support bulk OUT chunking (both pipeline and bounded modes); both have been removed. Bulk OUT is always read in full and submitted as a single `libusb_submit_transfer`. Reasons:
 
@@ -851,7 +884,7 @@ The libusb backend used to support bulk OUT chunking (both pipeline and bounded 
 
 Embedded backends that need small buffers should pull the `TransferSource` in chunks from their own `TransferOperator` (the virtual-device path already works this way) instead of splitting URBs in the USB/IP layer.
 
-### Dependencies
+### 🧱 Dependencies
 
 | Dependency | Required | Description |
 |------------|----------|-------------|
@@ -867,7 +900,7 @@ Embedded backends that need small buffers should pull the `TransferSource` in ch
 raw-gadget and loopback require no third-party dependency; raw-gadget only uses
 the Linux kernel UAPI (`/dev/raw-gadget`).
 
-### Platform Support
+### 🖥️ Platform Support
 
 | Platform | Virtual Devices | Physical Devices (libusb) | Transports | Notes |
 |----------|-----------------|---------------------------|------------|-------|
@@ -877,7 +910,7 @@ the Linux kernel UAPI (`/dev/raw-gadget`).
 | Android (Termux) | ✅ | ✅ via termux-usb | USB/IP, usbredir, loopback | Non-root access supported |
 | ESP32 | ✅ | ✅ | USB/IP (network) | Use ESP-IDF with asio component |
 
-### Core Classes
+### 🧬 Core Classes
 
 | Class | Description |
 |-------|-------------|
@@ -891,7 +924,7 @@ the Linux kernel UAPI (`/dev/raw-gadget`).
 | `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via libusb |
 | `StringPool` | Per-device USB string descriptor table (owned internally by virtual device handlers) |
 
-### USB/IP Device Removal Semantics
+### 🗑️ USB/IP Device Removal Semantics
 
 Once a device is physically removed (`AbstDeviceHandler::is_device_removed()` returns true; a backend notifies the handler via `on_device_removed()` when it receives a system removal event—when to flip the flag is up to the handler):
 
@@ -899,17 +932,17 @@ Once a device is physically removed (`AbstDeviceHandler::is_device_removed()` re
 - **Imports always fail**: an already-removed device still lingering in the list fails to open on import and is discarded afterwards.
 - No background sweeping or session-exit fallback cleanup is therefore needed—zombies never arise in the first place.
 
-### Transfer Data Carrier
+### 🚚 Transfer Data Carrier
 
 Transfer data is managed via [`TransferHandle`](include/protocol.h), an RAII wrapper that automatically frees the transfer handle on destruction. Supports move semantics for ownership transfer. Note that `release()` gives up ownership and requires manual cleanup.
 
-### Utility Classes
+### 🧰 Utility Classes
 
 | Class | Description |
 |-------|-------------|
 | `ObjectPool<T, Storage, ThreadSafe, LifeManager, Reset>` | Object pool with pluggable storage: `StaticObjectPool<T, N, ...>` (fixed capacity, no heap allocation) and `DynamicObjectPool<T, ...>` (capacity set at runtime via constructor). Supports custom create/destroy/reset policies. alloc O(1), free O(log n). |
 
-### Virtual Device Classes
+### 🎛️ Virtual Device Classes
 
 | Class | Description |
 |-------|-------------|
@@ -948,7 +981,7 @@ Transfer data is managed via [`TransferHandle`](include/protocol.h), an RAII wra
 | `RndisCommunicationInterfaceHandler` | CDC RNDIS communication interface (encapsulated command channel, RNDIS state machine + OID table) |
 | `RndisDataInterfaceHandler` | CDC RNDIS data interface (RNDIS_MSG_PACKET encapsulation/decapsulation, frame I/O) |
 
-### Class Hierarchy
+### 🧭 Class Hierarchy
 
 ```
 AbstDeviceHandler
@@ -957,7 +990,7 @@ AbstDeviceHandler
     └── SimpleVirtualDeviceHandler
 ```
 
-### USB/IP Transport Threading Model
+### 🧵 USB/IP Transport Threading Model
 
 Threads used by a USB/IP server instance:
 
@@ -981,7 +1014,7 @@ Client → session thread (read URB) → device handler → sender thread (write
 
 This architecture achieves high CPU efficiency by minimizing thread contention.
 
-### Virtual Device Implementation
+### 🛠️ Virtual Device Implementation
 
 Virtual device handlers should:
 
@@ -1031,7 +1064,7 @@ Remaining limits:
 
 ## Platform Notes
 
-### Windows: libusb requires driver replacement
+### 🪟 Windows: libusb requires driver replacement
 
 Using libusb servers on Windows requires driver replacement:
 
@@ -1045,7 +1078,7 @@ Due to this complexity, we recommend [usbipd-win](https://github.com/dorssel/usb
 Windows.  
 This project is ideal for implementing **virtual USB devices** on Windows.
 
-### USB/IP connection resource limits
+### 📉 USB/IP connection resource limits
 
 The server applies no idle timeout and has no maximum session count: the USB/IP protocol has
 no keep-alive, so a connection may legitimately stay idle for a long time. A client that
@@ -1055,7 +1088,7 @@ the accept/firewall layer; `set_connection_filter()` can be used for source filt
 
 ---
 
-## Background
+## 📖 Background
 
 The project started with a narrow need: forward a local USB device to another
 machine over the network **without root and without kernel USB/IP modules**
@@ -1075,7 +1108,7 @@ the real scope clear: it is not a USB/IP server that happens to have virtual
 devices, but a user-space USB device stack, with USB/IP as one transport among
 several. usbredir, raw-gadget and loopback followed from that.
 
-## Contributing
+## 🤝 Contributing
 
 ### Code Note
 
@@ -1113,7 +1146,7 @@ If you modify this library and wish to distribute it closed-source, please conta
 
 ---
 
-## Who uses usbipdcpp
+## 🌟 Who uses usbipdcpp
 
 - [moonlight-qt](https://github.com/qiin2333/moonlight-qt) — macOS USB forwarding helper
   (`moonlight-usbd`), bundled in the macOS builds
@@ -1125,7 +1158,7 @@ make sure you've displayed the attribution described under [License](#license).
 
 ---
 
-## Acknowledgements
+## 🙏 Acknowledgements
 
 This project builds upon these foundational works:
 
