@@ -11,12 +11,26 @@ Linux raw-gadget 或进程内回环把设备导出。
 
 > [English Documentation](README.md)
 
+## 为什么会有这个库
+
+最初只是为了解决一个很窄的需求：把本机 USB 设备通过网络转发给另一台机器，
+而且**既没有 root、也没有内核 USB/IP 模块**（`usbip_host` / `vhci_hcd`）。
+安卓系统根本不带 USB/IP 内核模块，内核方案在那里完全不可用；基于 libusb 的
+用户态服务器在导出端既不需要 root，也不需要任何 USB/IP 内核模块。当时找不到
+现成好用的库，于是自己写了一个。
+
+数据面既然已经走网络，把软件定义的设备也导出就很自然了。虚拟设备越写越多，
+最后库里长出了一整套设备侧协议栈——EP0、标准请求、描述符、字符串、BOS/MS OS
+和类请求。后来有人拿它做只有设备栈才能做的事，这才让定位真正清晰：它不是
+“附带虚拟设备的 USB/IP 服务器”，而是一套完整的用户态 USB 设备栈，USB/IP 只是
+其中一种传输。usbredir、raw-gadget、loopback 都是在这之后补上的。
+
 ## 功能特性
 
 - ✅ **完整的设备侧协议栈**: 描述符、USB 2.0/3.0 标准请求状态机、字符串/BOS/MS OS 描述符与类请求全部由库处理——不依赖内核或 MCU 的 USB 栈
 - ✅ **传输无关的设备栈**: 同一套 `UsbDevice` + handler 可运行在任意传输上；换传输不需要改设备代码
 - ✅ **多种传输**: USB/IP（Linux vhci / usbip-win2）、usbredir（QEMU / SPICE usb-redir 设备侧）、raw-gadget（Linux 用户态 UDC，直接枚举到本机总线）、loopback（进程内提交 URB，用于测试/嵌入式）
-- ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 导出（libusb 能用的平台都支持）
+- ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 导出，导出端不需要 root，也不需要 USB/IP 内核模块（安卓/Termux 可用）
 - ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端测试
 - ✅ **虚拟设备**: HID（鼠标、键盘、手柄、触摸屏）、MSC（U盘）、CDC ACM（串口）、CDC ECM/RNDIS（网卡）、UVC（摄像头）、UAC（麦克风、扬声器）、webcam（UVC 摄像头 + UAC 麦克风复合设备）—— 无需 libusb
 - 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`mock_msc`、`mock_cdc_acm`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`，以及传输示例 `raw_gadget_keyboard`、`raw_gadget_pipe`、`loopback_keyboard`、`usbredir_pipe`（详见[例子](#例子)）
@@ -443,6 +457,11 @@ public:
 设备模型的主机侧对应物：它不自己生成描述符和类响应，而是打开真实设备、
 声明接口，把每条 URB 原样转发给它。客户端看到的是真实设备（VID/PID/描述符/
 序列号），使用方式与本地插入完全一致。
+
+与内核的 USB/IP 服务器（`usbip_host` / `vhci_hcd`）不同，这套实现完全运行在
+用户态：导出端不需要任何 USB/IP 内核模块，Linux 下只需要给 `/dev/bus/usb`
+配 udev 规则（或把用户加入 `plugdev` 组），**不需要 root**。这也正是它能在
+安卓上工作的原因——安卓没有 USB/IP 内核模块，走 termux-usb 的 fd 路径即可。
 
 它接入同一个 `Server`，因此物理设备和虚拟设备可以共用同一个监听端口和
 设备表。

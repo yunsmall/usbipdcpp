@@ -14,12 +14,31 @@ optional layers.
 
 > [中文文档](README.zh.md)
 
+## Why this library exists
+
+It started with a narrow need: forward a local USB device to another machine over
+the network **without root and, more importantly, without the kernel USB/IP
+modules** (`usbip_host` / `vhci_hcd`). Android in particular ships no USB/IP
+kernel modules, so the kernel USB/IP server is simply not an option there; a
+libusb-based user-space server needs neither root nor any USB/IP kernel module on
+the exporting machine. No ready-to-use library existed, so this project
+implemented one.
+
+Once the data path went over a network, exporting software-defined devices was
+the natural next step. Virtual devices kept growing until the library contained a
+complete device-side stack — EP0, the standard requests, descriptors, strings,
+BOS/MS OS and class requests. People then started using it for work that only a
+device stack can do, which made the real scope clear: it is not a USB/IP server
+that happens to have virtual devices, but a user-space USB device stack for which
+USB/IP is one transport among several. usbredir, raw-gadget and loopback followed
+from that.
+
 ## Features
 
 - ✅ **Complete device-side stack**: descriptors, the USB 2.0/3.0 standard-request state machine, string/BOS/MS OS descriptors and class requests are all handled by the library — no kernel or MCU USB stack required
 - ✅ **Transport-agnostic device stack**: the same `UsbDevice` + handler works over every transport; switching transports does not touch device code
 - ✅ **Multiple transports**: USB/IP (Linux vhci / usbip-win2), usbredir (QEMU / SPICE usb-redir, device side), raw-gadget (Linux userspace UDC, enumerated on the local bus), and loopback (in-process URB submission for tests/embedded)
-- ✅ **Physical USB device forwarding**: export local devices over USB/IP via libusb (works wherever libusb is supported)
+- ✅ **Physical USB device forwarding**: export local devices over USB/IP via libusb — no root and no USB/IP kernel module on the exporting machine (works on Android / Termux)
 - ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working via libusb backend
 - ✅ **Virtual devices**: HID (mouse, keyboard, gamepad, digitizer), MSC (USB flash drive), CDC ACM (serial port), CDC ECM/RNDIS (ethernet), UVC (camera), UAC (microphone, speaker), webcam (UVC camera + UAC microphone composite) — no libusb dependency
 - 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `mock_msc`, `mock_cdc_acm`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, plus transport examples `raw_gadget_keyboard`, `raw_gadget_pipe`, `loopback_keyboard`, `usbredir_pipe` (details in [Examples](#examples))
@@ -464,6 +483,12 @@ model: instead of generating descriptors and class responses itself, it opens
 the physical device, claims its interfaces and forwards every URB to it. The
 client sees the real device (VID/PID/descriptors/serial) and talks to it exactly
 as if it were plugged in locally.
+
+Unlike the kernel USB/IP server (`usbip_host` / `vhci_hcd`), this runs entirely
+in user space: the exporting machine needs no USB/IP kernel module at all, and on
+Linux a udev rule (or membership in the `plugdev` group) for `/dev/bus/usb` is
+enough — no root is required. This is what makes forwarding possible on Android,
+which ships no USB/IP kernel modules (use the termux-usb fd path).
 
 It plugs into the same `Server`, so physical and virtual devices can share one
 listening port and one device table.
