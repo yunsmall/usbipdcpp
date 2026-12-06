@@ -456,6 +456,114 @@ Device-level `change_string_*` methods delegate to the device's internal `String
 
 ---
 
+## Physical USB device forwarding (libusb)
+
+Besides virtual devices, the library can export **real USB devices attached to
+this machine**. The libusb backend is the host-side counterpart of the device
+model: instead of generating descriptors and class responses itself, it opens
+the physical device, claims its interfaces and forwards every URB to it. The
+client sees the real device (VID/PID/descriptors/serial) and talks to it exactly
+as if it were plugged in locally.
+
+It plugs into the same `Server`, so physical and virtual devices can share one
+listening port and one device table.
+
+### Minimal example
+
+```cpp
+#include <asio.hpp>
+#include <libusb-1.0/libusb.h>
+
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
+
+using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
+
+int main() {
+    libusb_init(nullptr);
+
+    LibusbServerConfig config;
+    config.auto_bind_hotplug = true; // bind devices inserted while the server runs
+    LibusbServer server(config);
+
+    asio::ip::tcp::endpoint ep{asio::ip::tcp::v4(), 53240};
+    if (auto ec = server.start(ep); ec) {
+        return 1;
+    }
+
+    server.bind_existing_devices();   // export every device already plugged in
+    // Or bind one device by busid:
+    // auto dev = LibusbServer::find_by_busid("1-2");
+    // if (dev) server.bind_host_device(dev); // takes ownership of the reference
+
+    // On the client: usbip attach -r <this-host> -b 1-2
+    std::cin.get();
+    server.stop();
+}
+```
+
+`examples/libusb_server` is a ready-made interactive program around this:
+`l` lists host devices, `d` shows bound devices, `b <busid>` / `u <busid>`
+bind/unbind, `s` shows the session count, `q` stops the server.
+`--daemon` binds everything at startup and waits for SIGINT/SIGTERM.
+
+### Behavior details
+
+- **Lazy open**: `bind_host_device()` only reads descriptors and adds the
+  device to the available list; the device is opened (and its interfaces
+  claimed) when a client imports it. Descriptor failures are reported at bind
+  time, interface-claim failures at import time.
+- **Hot-plug**: with `config.auto_bind_hotplug = true`, devices inserted while
+  the server runs are bound automatically. `set_hotplug_enabled(false)` must be
+  called before `start()` on platforms without hot-plug support (Android
+  without root).
+- **Filtering**: `config.skip_hub` skips hubs (default true);
+  `config.device_bind_filter(libusb_device*, descriptor)` adds custom
+  VID/PID/class exclusion rules (return true = skip). Both apply to
+  hot-plug and `bind_existing_devices()`.
+- **Unbind / cleanup**: `unbind_host_device()` releases interfaces, reattaches
+  the kernel driver and closes the handle. `stop()` does the same for all
+  bound devices, so the host gets its devices back.
+- **Removal**: `try_remove_dead_device(busid)` drops a device that disappeared
+  (or stops its session if it is in use); `notify_device_removed(busid)` does
+  the same when the OS tells you about the removal.
+  `AbstDeviceHandler::is_device_removed()` marks the device as permanently gone.
+
+### Mixing physical and virtual devices
+
+`LibusbServer::get_server()` returns the underlying `Server`; add virtual
+devices to it directly:
+
+```cpp
+server.get_server().add_device(virtual_device);
+```
+
+Both kinds are then reachable on the same TCP port. Keep busids unique: clients
+attach by busid, and a virtual device's default busid (often `"1-1"`) can collide
+with a real device's bus path. Give virtual devices a distinct busid before
+mixing.
+
+### Platform notes
+
+- **Linux / macOS**: install the libusb development package (Linux also needs
+  read/write access to `/dev/bus/usb/...` — usually a udev rule, or run as
+  root for testing).
+- **Windows**: the device needs the WinUSB driver (e.g. via Zadig) before
+  libusb can open it; see [Platform Notes](#platform-notes). For forwarding
+  physical devices on Windows, [usbipd-win](https://github.com/dorssel/usbipd-win)
+  is usually the better choice — this library's strength on Windows is virtual
+  devices.
+- **Android / Termux**: use the fd-based API
+  `bind_host_device_with_wrapped_fd(fd)` (the fd comes from `termux-usb`), and
+  disable hot-plug. See `examples/termux_libusb_server`.
+- **ISO transfers**: `LibusbServerConfig::device_handler_config` selects the
+  transfer-failure policy; the default disconnects the session on any
+  `libusb_submit_transfer` failure (matching the Linux stub driver's pessimistic
+  behavior). Devices that occasionally fail ISO submission (some Android
+  devices) can switch to the gentler policy.
+
+---
+
 ## Examples
 
 Examples 1–22 export their devices over USB/IP. Examples 23–26 demonstrate the

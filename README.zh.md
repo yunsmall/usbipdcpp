@@ -437,6 +437,102 @@ public:
 
 ---
 
+## 物理 USB 设备转发（libusb）
+
+除了虚拟设备，本库也能把**本机真实插入的 USB 设备**导出出去。libusb 后端是
+设备模型的主机侧对应物：它不自己生成描述符和类响应，而是打开真实设备、
+声明接口，把每条 URB 原样转发给它。客户端看到的是真实设备（VID/PID/描述符/
+序列号），使用方式与本地插入完全一致。
+
+它接入同一个 `Server`，因此物理设备和虚拟设备可以共用同一个监听端口和
+设备表。
+
+### 最小示例
+
+```cpp
+#include <asio.hpp>
+#include <libusb-1.0/libusb.h>
+
+#include "usbipdcpp/transport/usbip/LibusbServer.h"
+
+using namespace usbipdcpp;
+using namespace usbipdcpp::usbip;
+
+int main() {
+    libusb_init(nullptr);
+
+    LibusbServerConfig config;
+    config.auto_bind_hotplug = true; // 运行期间插入的设备自动绑定
+    LibusbServer server(config);
+
+    asio::ip::tcp::endpoint ep{asio::ip::tcp::v4(), 53240};
+    if (auto ec = server.start(ep); ec) {
+        return 1;
+    }
+
+    server.bind_existing_devices();   // 导出当前已插入的所有设备
+    // 或者按 busid 只绑定一个：
+    // auto dev = LibusbServer::find_by_busid("1-2");
+    // if (dev) server.bind_host_device(dev); // 接管该引用的所有权
+
+    // 客户端：usbip attach -r <本机> -b 1-2
+    std::cin.get();
+    server.stop();
+}
+```
+
+`examples/libusb_server` 是现成的交互式程序：`l` 列出主机设备、`d` 显示已绑定
+设备、`b <busid>` / `u <busid>` 绑定/解绑、`s` 查看会话数、`q` 停止服务器；
+`--daemon` 启动时绑定全部设备并等待 SIGINT/SIGTERM。
+
+### 行为说明
+
+- **延迟打开**：`bind_host_device()` 只读描述符并把设备加入可用列表；客户端
+  import 时才真正打开设备、声明接口。描述符读取失败在绑定阶段报告，
+  接口声明失败在导入阶段报告。
+- **热插拔**：`config.auto_bind_hotplug = true` 时，服务器运行期间插入的设备
+  会自动绑定。不支持热插拔的平台（如无 root 的 Android）必须在 `start()`
+  之前调用 `set_hotplug_enabled(false)`。
+- **过滤**：`config.skip_hub` 跳过 hub（默认开启）；
+  `config.device_bind_filter(libusb_device*, 描述符)` 可按 VID/PID/类自定义
+  排除规则（返回 true 表示跳过）。两者对热插拔和 `bind_existing_devices()`
+  同时生效。
+- **解绑/清理**：`unbind_host_device()` 释放接口、重新挂回内核驱动并关闭句柄；
+  `stop()` 对所有已绑定设备做同样的事，把设备还给主机。
+- **移除**：`try_remove_dead_device(busid)` 清理已经消失的设备（使用中则先停止
+  会话）；系统通知设备拔出时可用 `notify_device_removed(busid)`。
+  `AbstDeviceHandler::is_device_removed()` 会把设备标记为永久移除。
+
+### 物理设备与虚拟设备混用
+
+`LibusbServer::get_server()` 返回内部的 `Server`，直接把虚拟设备加进去：
+
+```cpp
+server.get_server().add_device(virtual_device);
+```
+
+两类设备就都能在同一个 TCP 端口上被导入。注意 busid 必须唯一：客户端按
+busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设备的总线路径
+冲突，混用前给虚拟设备指定一个不冲突的 busid。
+
+### 平台说明
+
+- **Linux / macOS**：安装 libusb 开发包；Linux 还需要 `/dev/bus/usb/...` 的
+  读写权限（通常配一条 udev 规则，测试时可直接用 root）。
+- **Windows**：设备需要先装 WinUSB 驱动（如 Zadig）libusb 才能打开，见
+  [平台说明](#平台说明)。在 Windows 上转发物理设备通常更推荐
+  [usbipd-win](https://github.com/dorssel/usbipd-win)；本库在 Windows 上的
+  强项是虚拟设备。
+- **Android / Termux**：用 fd 接口
+  `bind_host_device_with_wrapped_fd(fd)`（fd 由 `termux-usb` 提供），并关闭
+  热插拔。参考 `examples/termux_libusb_server`。
+- **等时传输**：`LibusbServerConfig::device_handler_config` 选择传输失败策略；
+  默认任何 `libusb_submit_transfer` 失败都断开会话（与 Linux stub 驱动的悲观
+  处理一致）。偶尔在 ISO 提交上失败的设备（部分 Android 设备）可以换成更
+  宽松的策略。
+
+---
+
 ## 例子
 
 第 1–22 个示例通过 USB/IP 导出设备；第 23–26 个示例用同一套设备模型演示
