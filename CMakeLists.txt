@@ -47,6 +47,17 @@ option(
         ${USBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_SERVER_DEFAULT}
 )
 
+if (IS_TOP_LEVEL AND ANDROID)
+    set(USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR_DEFAULT ON)
+else ()
+    set(USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR_DEFAULT OFF)
+endif ()
+option(
+        USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR
+        "Build example usbredir applications that can be run in termux by termux-usb"
+        ${USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR_DEFAULT}
+)
+
 option(USBIPDCPP_BUILD_EXAMPLE_MOCK_MOUSE "Build example mock mouse applications" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_EXAMPLE_MOCK_KEYBOARD "Build example mock keyboard applications" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_EXAMPLE_MOCK_GAMEPAD "Build example mock gamepad applications" ${IS_TOP_LEVEL})

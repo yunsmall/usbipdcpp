@@ -103,6 +103,11 @@ if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_
     add_subdirectory(termux_libusb_server)
 endif ()
 
+# termux 里通过 usbredir 导出物理设备（同样由 termux-usb 传 fd）
+if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR AND TARGET usbipdcpp_usbredir)
+    add_subdirectory(termux_usbredir)
+endif ()
+
 # 安装示例可执行文件（默认关闭，发布包时开启）
 if(USBIPDCPP_INSTALL_EXAMPLES)
     if(TARGET mock_mouse)
@@ -185,5 +190,8 @@ if(USBIPDCPP_INSTALL_EXAMPLES)
     endif()
     if(TARGET usbredir_libusb)
         install(TARGETS usbredir_libusb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+    if(TARGET termux_usbredir)
+        install(TARGETS termux_usbredir RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 endif()
