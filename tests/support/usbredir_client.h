@@ -66,6 +66,9 @@ public:
     /// 等设备信息（device_connect 与 ep_info 都到齐）
     bool wait_device_info(int timeout_ms = 5000);
 
+    /// 等主机侧收到 device_disconnect（设备被物理移除）
+    bool wait_disconnected(int timeout_ms = 3000);
+
     [[nodiscard]] const DeviceInfo &device_info() const {
         return device_info_;
     }

@@ -205,6 +205,27 @@ TEST(Usbredir, InterruptInputStream) {
     server.stop();
 }
 
+TEST(Usbredir, DeviceRemovalSendsDeviceDisconnect) {
+    // 标准设备侧行为：物理设备消失时先给主机发 device_disconnect，
+    // 主机（QEMU usb-redir）收到后 detach 虚拟设备
+    auto device = make_pipe_device(nullptr);
+
+    usbredir::Server server;
+    const auto port = start_server(server, device);
+    ASSERT_NE(port, 0);
+
+    usbredir_test::Client client;
+    std::string connect_error;
+    ASSERT_TRUE(client.connect("127.0.0.1", port, &connect_error)) << connect_error;
+    ASSERT_TRUE(client.wait_device_info());
+
+    server.notify_device_removed();
+    EXPECT_TRUE(client.wait_disconnected(3000)) << "host did not receive device_disconnect";
+
+    client.close();
+    server.stop();
+}
+
 TEST(Usbredir, RejectsUnknownEndpoint) {
     std::shared_ptr<PipeDeviceHandler> pipe;
     auto device = make_pipe_device(&pipe);

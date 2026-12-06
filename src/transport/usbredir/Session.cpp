@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <iterator>
 #include <utility>
 
@@ -131,6 +132,10 @@ void Session::run() {
     std::uint32_t caps[USB_REDIR_CAPS_SIZE] = {0};
     usbredirparser_caps_set_cap(caps, usb_redir_cap_ep_info_max_packet_size);
     usbredirparser_caps_set_cap(caps, usb_redir_cap_64bits_ids);
+    // QEMU 用 XHCI 连接 usb-redir 时要求这三个能力同时存在
+    // （hw/usb/redirect.c usbredir_do_attach 的 SUPER 端口检查），
+    // 少了任何一个都会报 "usb-redir-host lacks capabilities needed for use with XHCI"
+    usbredirparser_caps_set_cap(caps, usb_redir_cap_32bits_bulk_length);
     usbredirparser_caps_set_cap(caps, usb_redir_cap_connect_device_version);
     usbredirparser_caps_set_cap(caps, usb_redir_cap_device_disconnect_ack);
     // 本端是"拥有 USB 设备的 host 侧"（usbredir 的命名），由它向 guest 发
@@ -142,8 +147,11 @@ void Session::run() {
         SPDLOG_ERROR("usbredir: 设备或 handler 为空");
         asio::error_code close_ec;
         socket_.close(close_ec);
-        usbredirparser_destroy(parser_);
-        parser_ = nullptr;
+        {
+            std::lock_guard lock(parser_mutex_);
+            usbredirparser_destroy(parser_);
+            parser_ = nullptr;
+        }
         return;
     }
 
@@ -153,8 +161,11 @@ void Session::run() {
         SPDLOG_ERROR("usbredir: 设备会话建立失败：{}", connect_ec.message());
         asio::error_code close_ec;
         socket_.close(close_ec);
-        usbredirparser_destroy(parser_);
-        parser_ = nullptr;
+        {
+            std::lock_guard lock(parser_mutex_);
+            usbredirparser_destroy(parser_);
+            parser_ = nullptr;
+        }
         return;
     }
 
@@ -180,8 +191,11 @@ void Session::run() {
         device_->handler->on_disconnection(disconnect_ec);
     }
 
-    usbredirparser_destroy(parser_);
-    parser_ = nullptr;
+    {
+        std::lock_guard lock(parser_mutex_);
+        usbredirparser_destroy(parser_);
+        parser_ = nullptr;
+    }
 }
 
 void Session::stop() {
@@ -190,6 +204,18 @@ void Session::stop() {
     asio::error_code ec;
     // 唤醒阻塞在 read_some/write 上的线程；socket 本身由 run() 收尾关闭
     socket_.shutdown(asio::socket_base::shutdown_both, ec);
+}
+
+void Session::request_device_disconnect() {
+    // parser_mutex_ 同时保护 run() 末尾的 usbredirparser_destroy：
+    // 这里通过 running_ 判断 parser 仍然有效，持锁发送避免销毁后 use-after-free
+    std::lock_guard lock(parser_mutex_);
+    if (!running_.load(std::memory_order_acquire) || !connected_.load(std::memory_order_acquire) ||
+        disconnect_requested_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    usbredirparser_send_device_disconnect(parser_);
+    wake_writer();
 }
 
 void Session::reader_loop() {
@@ -221,6 +247,25 @@ void Session::writer_loop() {
         if (usbredirparser_do_write(parser_) < 0) {
             running_.store(false, std::memory_order_release);
             break;
+        }
+
+        // 设备拔出：disconnect 包可能在本轮 do_write 之后才入队，再刷一次
+        // 确保它先于 socket 关闭写出（上游 usbredirhost 也是先 send 再
+        // 由主循环 flush）
+        if (disconnect_requested_.load(std::memory_order_acquire)) {
+            if (usbredirparser_do_write(parser_) < 0) {
+                running_.store(false, std::memory_order_release);
+                break;
+            }
+            // 标准行为：只有对端声明 device_disconnect_ack 能力才等 ack。
+            // QEMU 不声明该能力，发完直接关闭
+            if (usbredirparser_peer_has_cap(parser_, usb_redir_cap_device_disconnect_ack)) {
+                std::unique_lock ack_lock(disconnect_mutex_);
+                disconnect_cv_.wait_for(ack_lock, std::chrono::milliseconds(500), [this] {
+                    return disconnect_ack_received_.load(std::memory_order_acquire);
+                });
+            }
+            stop();
         }
     }
 }
@@ -451,7 +496,14 @@ void Session::filter_filter_cb(void *, usbredirfilter_rule *rules, int) {
     usbredirfilter_free(rules);
 }
 
-void Session::device_disconnect_ack_cb(void *) {
+void Session::device_disconnect_ack_cb(void *priv) {
+    auto *self = static_cast<Session *>(priv);
+    if (!self->disconnect_requested_.load(std::memory_order_acquire)) {
+        SPDLOG_ERROR("usbredir: 未发送 device_disconnect 却收到 ack");
+        return;
+    }
+    self->disconnect_ack_received_.store(true, std::memory_order_release);
+    self->disconnect_cv_.notify_all();
 }
 
 void Session::control_packet_cb(void *priv, std::uint64_t id,
@@ -573,6 +625,14 @@ void Session::send_ep_info() {
     std::fill(std::begin(header.type), std::end(header.type),
               static_cast<std::uint8_t>(usb_redir_type_invalid));
 
+    // 与上游 usbredirhost_parse_config 一致：低 4 位为 0 的槽位是控制端点
+    // （0x00、0x10 ... 0x70），即使设备描述符里没有对应端点也要标成 control
+    for (std::size_t i = 0; i < usbredir_max_endpoints; ++i) {
+        if ((i & 0x0f) == 0) {
+            header.type[i] = static_cast<std::uint8_t>(usb_redir_type_control);
+        }
+    }
+
     for (const auto &intf: device_->interfaces) {
         for (const auto &endpoint: intf.current_endpoints()) {
             if (endpoint.is_ep0()) {
@@ -631,7 +691,8 @@ bool Session::submit_transfer(const std::shared_ptr<TransferContext> &context,
     error_code ec;
     device_->handler->receive_urb(request, source, endpoint, ec);
     if (ec) {
-        if (take_context(context->transfer_id)) {
+        if (take_context(context->transfer_id) &&
+            !disconnect_requested_.load(std::memory_order_acquire)) {
             send_error_response(*context, usb_redir_ioerror);
         }
         if (context->is_stream) {
@@ -778,6 +839,13 @@ void Session::submit(TransferCompletion &&completion) {
     if (!context) {
         return;
     }
+    // 已发送 device_disconnect：协议上设备已经不在，后续完成包不再发给主机
+    if (disconnect_requested_.load(std::memory_order_acquire)) {
+        if (context->is_stream) {
+            stream_finished(context->stream);
+        }
+        return;
+    }
     if (context->cancelled || context->silent) {
         if (context->is_stream) {
             stream_finished(context->stream);
@@ -834,6 +902,13 @@ void Session::submit(TransferCompletion &&completion) {
 }
 
 void Session::stop_transfer() {
+    // 已经请求发送 device_disconnect 且会话仍活着时，由写线程刷出
+    // （必要时等 ack）后关闭；这里立刻 stop 会把还没写出的包丢掉。
+    // 写线程已退出（running_ 为 false）时没有 flush 机会，照常停止
+    if (disconnect_requested_.load(std::memory_order_acquire) &&
+        running_.load(std::memory_order_acquire)) {
+        return;
+    }
     stop();
 }
 
@@ -851,6 +926,8 @@ std::uint8_t Session::to_redir_status(std::uint32_t urb_status) {
             return usb_redir_babble;
         case -ECONNRESET:
             return usb_redir_cancelled;
+        case -EINVAL:
+            return usb_redir_inval;
         default:
             return usb_redir_ioerror;
     }

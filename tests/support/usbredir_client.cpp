@@ -130,6 +130,11 @@ bool Client::wait_device_info(int timeout_ms) {
            got_device_info_ && got_ep_info_;
 }
 
+bool Client::wait_disconnected(int timeout_ms) {
+    std::unique_lock lock(mutex_);
+    return cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return disconnected_; });
+}
+
 std::optional<Response> Client::control(std::uint8_t endpoint, std::uint8_t request,
                                         std::uint8_t requesttype, std::uint16_t value,
                                         std::uint16_t index, std::uint16_t length,

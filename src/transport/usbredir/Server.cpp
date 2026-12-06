@@ -36,10 +36,12 @@ public:
 
     void notify_device_removed() {
         std::shared_ptr<UsbDevice> device;
+        std::shared_ptr<detail::Session> session;
         DeviceRemovedCallback callback;
         {
             std::lock_guard lock(mutex_);
             device = device_;
+            session = session_;
             callback = removed_callback_;
         }
         if (!device || !device->handler) {
@@ -50,6 +52,12 @@ public:
             return;
         }
 
+        // 标准设备侧行为（usbredirhost）：先向主机发 device_disconnect，
+        // 由写线程刷出（对端支持 ack 才等）后再关闭会话。这里先请求，再停
+        // handler，避免 stop_transfer 抢在 disconnect 包写出之前关 socket
+        if (session) {
+            session->request_device_disconnect();
+        }
         device->handler->on_device_removed();
         device->handler->trigger_session_stop();
 

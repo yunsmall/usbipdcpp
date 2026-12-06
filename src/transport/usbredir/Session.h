@@ -36,6 +36,14 @@ public:
     /// 线程安全地停止会话（关闭 socket、唤醒读写线程）
     void stop();
 
+    /**
+     * @brief 物理设备已拔出：向主机发送 device_disconnect，由写线程刷出后关闭会话
+     *
+     * 对端声明了 device_disconnect_ack 能力时，写线程会等 ack（带超时）；
+     * QEMU 当前不声明该能力，发完即关。重复调用只发一次。
+     */
+    void request_device_disconnect();
+
     // ========== TransferResponder ==========
     void submit(TransferCompletion &&completion) override;
     void stop_transfer() override;
@@ -138,6 +146,13 @@ private:
     std::atomic<bool> running_{true};
     std::atomic<bool> connected_{false};
     std::atomic<bool> write_pending_{false};
+
+    /// 保护 parser_ 的销毁与"发送 device_disconnect"的并发
+    std::mutex parser_mutex_;
+    std::atomic<bool> disconnect_requested_{false};
+    std::atomic<bool> disconnect_ack_received_{false};
+    std::mutex disconnect_mutex_;
+    std::condition_variable disconnect_cv_;
 
     std::thread writer_thread_;
     std::mutex write_mutex_;
