@@ -112,7 +112,7 @@ public:
 
 ```cpp
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/Device.h"
+#include "usbipdcpp/core/Device.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -571,7 +571,7 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 `EchoInterfaceHandler::make_interface`；数据面在接口 handler 内部，设备不需要业务线程）：
 
 ```cpp
-#include "usbipdcpp/Device.h"
+#include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/Session.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"

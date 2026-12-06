@@ -2,8 +2,7 @@
 
 This document describes the code as it exists today: how the device stack is
 decoupled from USB/IP, how one URB travels through the stack, and who owns
-cancellation and zero-copy. The directory reorganization has not been executed
-yet; modules and their current paths are listed separately.
+cancellation and zero-copy. Modules and their current paths are listed together.
 
 ## 1. Layers
 
@@ -147,10 +146,10 @@ sequenceDiagram
     Session->>Handler: cancel_transfer(unlink_seqnum, cmd_seqnum)
     alt synchronous cancel (virtual device queues/scheduler)
         Handler-->>Session: Cancelled
-        Session->>Resp: submit_unlink(cmd_seqnum, -ECONNRESET)
+        Session->>Resp: cancellation response RET_UNLINK(cmd_seqnum, -ECONNRESET)
     else already completed or unknown
         Handler-->>Session: NotFound
-        Session->>Resp: submit_unlink(cmd_seqnum, 0)
+        Session->>Resp: cancellation response RET_UNLINK(cmd_seqnum, 0)
     else asynchronous cancel (libusb)
         Handler-->>Session: CancelPending
         Note right of Handler: stores cmd_seqnum as the token<br/>on the in-flight record
@@ -211,7 +210,8 @@ returns.
 ## 6. Adding a transport
 
 1. Implement `TransferResponder`: translate a `TransferCompletion` into your
-   own wire response and `submit_unlink` into your own cancellation response.
+   own wire response, and the completion's `cancel_token` into your own
+   cancellation response (RET_UNLINK for USB/IP);
 2. Implement `TransferSource` (payload + iso descriptors); override
    `direct_io()` if the transport can do zero-copy.
 3. Call `handler->on_new_connection(responder, ec)` when a connection is
@@ -249,3 +249,5 @@ transfers, bulk streams, buffered bulk receiving and host-side filtering are
 not supported yet.
 
 They are siblings of USB/IP in the same layer; the device stack does not care.
+USB/IP itself can be disabled with `USBIPDCPP_BUILD_USBIP=OFF`; asio is only
+looked up when USB/IP, usbredir or the virtual-device component is enabled.

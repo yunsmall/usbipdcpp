@@ -1,8 +1,7 @@
 # 传输无关的设备栈架构
 
 本文描述当前代码的实际结构：设备栈如何与 USB/IP 解耦、一次 URB 怎么走完、
-取消和零拷贝分别由谁负责。文件目录重排尚未执行，文中“模块”与“当前路径”
-分开标注。
+取消和零拷贝分别由谁负责。模块与当前路径一并标注。
 
 ## 1. 分层
 
@@ -142,10 +141,10 @@ sequenceDiagram
     Session->>Handler: cancel_transfer(unlink_seqnum, cmd_seqnum)
     alt 同步取消（虚拟设备的通道/调度器队列）
         Handler-->>Session: Cancelled
-        Session->>Resp: submit_unlink(cmd_seqnum, -ECONNRESET)
+        Session->>Resp: 取消应答 RET_UNLINK(cmd_seqnum, -ECONNRESET)
     else 已完成或不存在
         Handler-->>Session: NotFound
-        Session->>Resp: submit_unlink(cmd_seqnum, 0)
+        Session->>Resp: 取消应答 RET_UNLINK(cmd_seqnum, 0)
     else 异步取消（libusb）
         Handler-->>Session: CancelPending
         Note right of Handler: 把 cmd_seqnum 作为令牌写进<br/>该笔在途记录
@@ -203,7 +202,7 @@ struct DirectTransferIo {
 ## 6. 新增一种传输需要做什么
 
 1. 实现 `TransferResponder`：把 `TransferCompletion` 翻译成自己的线上应答，
-   把 `submit_unlink` 翻译成自己的取消应答；
+   把完成消息里的 `cancel_token` 翻译成自己的取消应答（USB/IP 是 RET_UNLINK）；
 2. 实现 `TransferSource`（payload + iso 描述符），需要零拷贝时覆写
    `direct_io()`；
 3. 连接建立时调用 `handler->on_new_connection(responder, ec)`，断开时调用
@@ -235,4 +234,6 @@ usbredir 组件只依赖系统的 `usbredirparser`（不需要 usbredirhost）�
 设备/接口/端点信息，处理控制/批量/中断请求、配置与 alt setting、中断 IN
 流；等时传输、bulk streams、buffered bulk receiving 和主机侧过滤暂不支持。
 
-它们与 USB/IP 是同一层的兄弟实现，设备栈无需感知。
+它们与 USB/IP 是同一层的兄弟实现，设备栈无需感知。USB/IP 也可以通过
+`USBIPDCPP_BUILD_USBIP=OFF` 关闭；asio 只在 USB/IP、usbredir 或虚拟设备组件
+启用时才会被查找。

@@ -1,15 +1,25 @@
 # usbipdcpp
 
-一个用于创建 usbip 服务器的 C++ 库
+一套完整的 C++ USB 设备栈：在用户态建模 USB 设备，由库处理完整的标准请求
+（描述符、设备/配置/接口状态、USB 2.0/3.0 控制面、字符串、BOS、MS OS 描述符），
+用现成的 HID / MSC / CDC / UAC / UVC 处理器响应类请求，再通过 USB/IP、usbredir、
+Linux raw-gadget 或进程内回环把设备导出。
+
+它就是设备侧 USB 协议栈（类似 TinyUSB）的用户态实现：EP0 和标准请求归设备
+模型所有，传输（USB/IP、usbredir、raw-gadget、loopback）与主机侧执行器
+（libusb）是独立的可选层。
 
 > [English Documentation](README.md)
 
 ## 功能特性
 
-- ✅ **USBIP 服务器**: 基于 libusb 实现，支持所有 libusb 兼容平台
+- ✅ **完整的设备侧协议栈**: 描述符、USB 2.0/3.0 标准请求状态机、字符串/BOS/MS OS 描述符与类请求全部由库处理——不依赖内核或 MCU 的 USB 栈
+- ✅ **传输无关的设备栈**: 同一套 `UsbDevice` + handler 可运行在任意传输上；换传输不需要改设备代码
+- ✅ **多种传输**: USB/IP（Linux vhci / usbip-win2）、usbredir（QEMU / SPICE usb-redir 设备侧）、raw-gadget（Linux 用户态 UDC，直接枚举到本机总线）、loopback（进程内提交 URB，用于测试/嵌入式）
+- ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 导出（libusb 能用的平台都支持）
 - ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端测试
 - ✅ **虚拟设备**: HID（鼠标、键盘、手柄、触摸屏）、MSC（U盘）、CDC ACM（串口）、CDC ECM/RNDIS（网卡）、UVC（摄像头）、UAC（麦克风、扬声器）、webcam（UVC 摄像头 + UAC 麦克风复合设备）—— 无需 libusb
-- 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`mock_msc`、`mock_cdc_acm`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`……（详见[例子](#例子)）
+- 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`mock_msc`、`mock_cdc_acm`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`，以及传输示例 `raw_gadget_keyboard`、`raw_gadget_pipe`、`loopback_keyboard`、`usbredir_pipe`（详见[例子](#例子)）
 - 🔌 **热插拔支持**: 自动检测设备插入/拔出（LibusbServer）
 - 🧩 **可扩展设计**: 提供完善的抽象接口供开发者扩展
 
@@ -77,7 +87,12 @@ int main() {
 }
 ```
 
-本库支持两类设备：**虚拟设备**（纯软件，如上所示——见 `examples/mock_keyboard`、`mock_mouse`、`mock_msc` 等）和 **libusb 设备**（通过网络共享物理 USB 设备——见 `examples/libusb_server`）。
+设备模型与传输无关：上面的代码通过 USB/IP 导出，而 EP0、标准请求和设备状态
+机都在库里，不需要内核或 MCU 的 USB 栈。把 `usbip::Server` 换成
+`raw_gadget::Gadget`（本机 UDC）、`usbredir::Server`（QEMU/SPICE）或
+`loopback::Connection`（进程内）不需要改任何设备代码。
+
+本库支持两类设备：**虚拟设备**（纯软件，如上所示——见 `examples/mock_keyboard`、`mock_mouse`、`mock_msc` 等）和 **libusb 设备**（通过 USB/IP 共享物理 USB 设备——见 `examples/libusb_server`）。
 
 ---
 
@@ -108,12 +123,21 @@ int main() {
 
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译基于libusb的服务器组件 |
+| `USBIPDCPP_BUILD_USBIP` | ON | 编译 USB/IP 传输（`usbipdcpp::usbipdcpp`） |
+| `USBIPDCPP_BUILD_LOOPBACK` | ON | 编译进程内回环传输 |
+| `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux) | 编译 raw-gadget 传输（仅 Linux） |
+| `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译基于libusb的服务器组件（依赖 `USBIPDCPP_BUILD_USBIP`） |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | 编译为动态库（符合 LGPL 合规要求，推荐）；设为 OFF 编译静态库 |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (顶级项目) | 编译所有示例程序 |
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
+
+`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。三者全部关闭
+（`USBIPDCPP_BUILD_USBIP=OFF`、`USBIPDCPP_BUILD_USBREDIR=OFF`、
+`USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`）时，core、loopback、raw-gadget 可以在
+没有 asio 的环境下编译。
 
 更多选项详见 `CMakeLists.txt`
 
@@ -124,8 +148,11 @@ int main() {
 直接通过 apt 安装依赖，无需 vcpkg：
 
 ```bash
-# 必需
-sudo apt install libasio-dev libspdlog-dev
+# 必需（core）
+sudo apt install libspdlog-dev
+
+# USB/IP、usbredir 或虚拟设备组件需要
+sudo apt install libasio-dev
 
 # 如果需要编译示例（默认 USBIPDCPP_BUILD_EXAMPLES=ON）
 sudo apt install libcxxopts-dev
@@ -135,6 +162,9 @@ sudo apt install libgtest-dev
 
 # 如果需要 libusb 转发物理设备（默认 USBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON）
 sudo apt install libusb-1.0-0-dev
+
+# 如果需要 usbredir 传输（可选）
+sudo apt install libusbredirparser-dev
 
 # 如果需要 mock_audio 的 --audio 音频文件播放 / mock_speaker 的本机播放（可选，位于 universe 软件源；不装则自动跳过）
 sudo apt install libminiaudio-dev
@@ -150,6 +180,7 @@ cmake --install build
 - `-DUSBIPDCPP_BUILD_EXAMPLES=OFF` → 可不装 `libcxxopts-dev`
 - `-DUSBIPDCPP_BUILD_TESTS=OFF` → 可不装 `libgtest-dev`
 - `-DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF` → 可不装 `libusb-1.0-0-dev`
+- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF` → 可不装 `libasio-dev`
 
 如果你的软件源里没有 `libminiaudio-dev`，可以从 [miniaudio](https://miniaudio.app/) 官网
 下载 `miniaudio.h` 放到 include 路径——找不到 miniaudio 头文件时
@@ -260,7 +291,9 @@ cmake --install build/Release
 ctest --test-dir build --output-on-failure
 ```
 
-网络测试套件覆盖：
+测试套件覆盖传输无关的 core 与设备栈（协议、描述符、类处理器、通道/调度器）、
+loopback 与 raw-gadget 传输、usbredir 设备侧以及 libusb 后端。USB/IP 网络
+测试套件额外覆盖：
 
 - 服务器重启循环（`start` → `stop` → `start`），包括 100 轮循环和 stop 与连接并发竞争
 - 客户端在各个协议阶段的断连：空闲期（未发数据）、请求收到一半、垃圾数据、import 后立即断连、URB 传输中断连——优雅断开（FIN）和异常断开（RST）两种方式
@@ -269,6 +302,7 @@ ctest --test-dir build --output-on-failure
 ### Python 绑定
 
 Python 绑定使用 pybind11，需要先安装 `pybind11`（vcpkg 或 pip 均可）。
+绑定目前只暴露 USB/IP 服务器 API 和虚拟设备处理器，其他传输仅提供 C++ 接口。
 
 **编译：**
 ```bash
@@ -324,7 +358,7 @@ Python 绑定正在**积极开发中**，可能存在 bug 或崩溃问题。
 
 ```cmake
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::virtual_device)
+target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
 
 # 或者想使用libusb功能
 
@@ -339,6 +373,23 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 （Linux 用户态 UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，
 依赖系统 `usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
 `usbipdcpp::virtual_device` 和实际用到的传输。
+
+头文件按同样的方式拆分：`usbipdcpp/usbipdcpp_core.h` 传输无关，
+`usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
+增加 USB/IP 服务器。各传输的头文件位于 `usbipdcpp/transport/<传输>/`。
+
+### 传输
+
+| 传输 | 设备出现在哪里 | 平台 | 入口 | 额外依赖 |
+|------|----------------|------|------|----------|
+| USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server` | asio |
+| usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server` | asio + usbredirparser |
+| raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | 无（内核 raw-gadget UAPI） |
+| loopback | 不出现——URB 在进程内直接提交 | 全部 | `loopback::Connection` | 无 |
+
+设备代码在四种传输下完全相同，只有会话/生命周期 API 不同。raw-gadget 要求
+调用方先用 `query_endpoints()` 查端点、用返回的地址创建设备；loopback 没有
+连接概念（`start()` 即接入，`stop()` 即断开）。
 
 ### 扩展功能
 
@@ -387,6 +438,9 @@ public:
 ---
 
 ## 例子
+
+第 1–22 个示例通过 USB/IP 导出设备；第 23–26 个示例用同一套设备模型演示
+raw-gadget、loopback、usbredir 传输。
 
 **1. libevdev_mouse**
 
@@ -589,19 +643,46 @@ public:
    用法：`mock_webcam --width 640 --height 480 --fps 30 --rates 48000`（mock_uvc 的
    `--width/--height/--fps` 与 mock_audio 的 `--freq/--rates/--channels/--amp/--harmonics/--audio` 合并）。
 
+**23. raw_gadget_keyboard**
+
+   通过 Linux **raw-gadget** 传输导出键盘：设备直接枚举到本机 UDC（dummy_hcd 或真实
+   控制器）上，出现在 `lsusb` / `/dev/input` 中，不经过网络、不需要 USB/IP。需要 root
+   和 `/dev/raw-gadget`；示例先调用 `raw_gadget::query_endpoints()` 选取 UDC 支持的
+   端点地址。
+
+**24. raw_gadget_pipe**
+
+   同一传输下的厂商类 bulk IN/OUT 管道（VID:PID `1234:5690`），把收到的 OUT 数据原样
+   回显到 IN，并定期发送计数消息。`tests/e2e/linux/test_pipe.sh` 在
+   `E2E_TRANSPORT=raw-gadget` 下使用它。
+
+**25. loopback_keyboard**
+
+   通过 `loopback::Connection` 在进程内驱动键盘：直接向 handler 提交 GET_DESCRIPTOR
+   与中断 IN 请求并打印每个完成。没有服务器、没有 socket，所有平台可用。
+
+**26. usbredir_pipe**
+
+   通过 **usbredir** 协议（设备侧）在 TCP 4000 端口导出 bulk 管道，供 QEMU
+   `-device usb-redir` / SPICE 连接。需要编译 usbredir 传输（系统 `usbredirparser`）。
+
 ---
 
 ## 架构设计
 
-USB 通信和网络通信都是 I/O 密集型任务，本项目的架构组合如下：
+设备栈（设备模型、传输契约、虚拟设备处理器）与传输无关：它从不包含 USB/IP
+代码。传输适配器实现 `TransferResponder`，把每条请求送进 `receive_urb`；
+因此同一台设备可以通过 USB/IP、usbredir、raw-gadget 或 loopback 导出。
+
+USB 通信和网络通信都是 I/O 密集型任务。以 USB/IP 传输为例，架构组合如下：
 
 - 使用 **asio** 处理网络 I/O——连接接收为异步（网络线程上由协程驱动的 accept 循环）
 - 每个 session 线程内使用**同步阻塞 socket I/O**——编写简单、易于推理
 - 使用 libusb 异步接口处理 USB 通信（物理设备）
 
-### 为什么 Session I/O 采用同步
+### 为什么 USB/IP Session I/O 采用同步
 
-早期版本曾使用 C++20 协程处理 session 数据，但后来改成了同步阻塞 socket I/O，原因如下：
+USB/IP 传输早期版本曾使用 C++20 协程处理 session 数据，但后来改成了同步阻塞 socket I/O，原因如下：
 
 1. **架构不匹配**：本项目采用"每连接一线程"模型，每个客户端连接有独立的线程和 `io_context`。协程的核心优势是"单线程处理多任务"，在这种架构下无法发挥。
 
@@ -615,7 +696,7 @@ USB 通信和网络通信都是 I/O 密集型任务，本项目的架构组合�
 
 如果未来需要支持大量并发连接（数百/数千），可以考虑重构为单 `io_context` + 协程模型，届时协程优势才能真正体现。
 
-### 为什么不做 bulk OUT 分块
+### 为什么 USB/IP 不做 bulk OUT 分块
 
 libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），现已全部删除：bulk OUT 一律整笔读入、一次 `libusb_submit_transfer`。原因：
 
@@ -630,36 +711,43 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 
 | 依赖 | 是否必需 | 说明 |
 |------|----------|------|
-| asio | ✅ 必需 | 异步I/O库 |
+| asio | 可选 | USB/IP 与 usbredir 的网络 I/O；虚拟设备的帧调度器也用到 |
 | spdlog | ✅ 必需 | 日志库 |
 | libusb-1.0 | 可选 | 用于物理USB设备转发 |
+| usbredirparser | 可选 | usbredir 设备侧传输 |
 | libevdev | 可选 (仅Linux) | 用于evdev输入设备转发 |
 | cxxopts | 可选 | 用于编译示例程序 |
 | GTest | 可选 | 用于编译测试 |
 | miniaudio + stb | 可选 | mock_audio 的音频文件播放（--audio）与 mock_speaker 的本机播放（纯头文件） |
 
+raw-gadget 和 loopback 不依赖任何第三方库；raw-gadget 只使用 Linux 内核
+UAPI（`/dev/raw-gadget`）。
+
 ### 平台支持
 
-| 平台 | 虚拟设备 | 物理设备 (libusb) | 备注 |
-|------|----------|-------------------|------|
-| Windows | ✅ | ⚠️ 需安装WinUSB驱动 | 适合虚拟HID设备 |
-| Linux | ✅ | ✅ | 完全支持 |
-| macOS | ✅ | ✅ | 完全支持 |
-| Android (Termux) | ✅ | ✅ 通过termux-usb | 支持非root访问 |
-| ESP32 | ✅ | ✅ | 使用ESP-IDF和asio组件 |
+| 平台 | 虚拟设备 | 物理设备 (libusb) | 传输 | 备注 |
+|------|----------|-------------------|------|------|
+| Windows | ✅ | ⚠️ 需安装WinUSB驱动 | USB/IP、usbredir、loopback | 适合虚拟HID设备 |
+| Linux | ✅ | ✅ | USB/IP、usbredir、raw-gadget、loopback | 完全支持 |
+| macOS | ✅ | ✅ | USB/IP、usbredir、loopback | 完全支持 |
+| Android (Termux) | ✅ | ✅ 通过termux-usb | USB/IP、usbredir、loopback | 支持非root访问 |
+| ESP32 | ✅ | ✅ | USB/IP（网络） | 使用ESP-IDF和asio组件 |
 
 ### 核心类
 
 | 类 | 说明 |
 |----|------|
-| `usbip::Server` | 主服务器类，管理设备列表并接受连接 |
-| `usbip::Session` | 表示客户端连接，处理USBIP协议 |
+| `usbip::Server` | USB/IP 服务器，管理设备列表并接受连接 |
+| `usbip::Session` | USB/IP 客户端连接，处理 USB/IP 协议 |
+| `loopback::Connection` | 进程内传输：把 URB 直接提交给设备 |
+| `raw_gadget::Gadget` | Linux raw-gadget 传输：把设备枚举到本机 UDC |
+| `usbredir::Server` | QEMU / SPICE 的 usbredir 设备侧 |
 | `UsbDevice` | USB设备描述符和配置 |
 | `AbstDeviceHandler` | 所有设备处理器的抽象基类 |
 | `usbip::LibusbServer` | 物理USB设备转发服务器封装（基于libusb） |
 | `StringPool` | 每台虚拟设备内部的 USB 字符串描述符表（由设备 handler 自己持有） |
 
-### 设备被移除后的释放语义
+### 设备被移除后的释放语义（USB/IP）
 
 设备被物理移除（`AbstDeviceHandler::is_device_removed()` 返回 true；后端收到系统拔出通知后通过 `on_device_removed()` 等途径告知 handler，何时置位由 handler 自行决定）后：
 
@@ -725,9 +813,9 @@ AbstDeviceHandler
     └── SimpleVirtualDeviceHandler
 ```
 
-### 线程模型
+### USB/IP 传输的线程模型
 
-一个服务器实例使用到的线程：
+一个 USB/IP 服务器实例使用到的线程：
 
 1. **网络 I/O 线程**：每个 `Server` 一个——运行 `asio::io_context::run()` 和 accept 协程，等待客户端连接
 2. **Session 线程**：每个连接一个——同步阻塞 socket I/O 和设备处理器调用
@@ -751,9 +839,9 @@ AbstDeviceHandler
 
 开发虚拟设备时需注意：
 
-- 避免阻塞网络线程
-- 在工作线程中处理请求
-- 通过回调提交响应数据
+- 避免阻塞传输线程
+- 无法同步完成的请求放到工作线程处理
+- 通过 `on_new_connection()` 收到的 `TransferResponder` 提交响应
 
 #### 为什么需要请求队列
 
@@ -807,7 +895,7 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 该项目使用VBoxUSB从驱动层面实现上述功能
 本项目更适合在 Windows 实现**虚拟 USB 设备**
 
-### 连接资源限制
+### USB/IP 连接资源限制
 
 服务端不做空闲超时，也没有最大会话数限制：USB/IP 协议没有 keep-alive，连接可以长时间
 空闲。客户端建连后不再发送数据时，它的接收/发送线程会一直保留到 TCP 连接关闭。暴露在

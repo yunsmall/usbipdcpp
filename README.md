@@ -1,15 +1,28 @@
 # usbipdcpp
 
-A C++ library for creating usbip servers
+A complete C++ USB device stack: model USB devices in user space, let the stack
+answer the full standard-request set (descriptors, device/configuration/
+interface state, USB 2.0/3.0 control plane, strings, BOS, MS OS descriptors),
+handle class requests with ready-made HID / MSC / CDC / UAC / UVC handlers, and
+expose the device through USB/IP, usbredir, Linux raw-gadget, or an in-process
+loopback connection.
+
+It is the user-space equivalent of a device-side USB stack (like TinyUSB): the
+device model owns EP0 and the standard requests, while transports (USB/IP,
+usbredir, raw-gadget, loopback) and host-side executors (libusb) are separate,
+optional layers.
 
 > [中文文档](README.zh.md)
 
 ## Features
 
-- ✅ **USBIP server**: Platform-independent implementation via libusb (works wherever libusb is supported)
+- ✅ **Complete device-side stack**: descriptors, the USB 2.0/3.0 standard-request state machine, string/BOS/MS OS descriptors and class requests are all handled by the library — no kernel or MCU USB stack required
+- ✅ **Transport-agnostic device stack**: the same `UsbDevice` + handler works over every transport; switching transports does not touch device code
+- ✅ **Multiple transports**: USB/IP (Linux vhci / usbip-win2), usbredir (QEMU / SPICE usb-redir, device side), raw-gadget (Linux userspace UDC, enumerated on the local bus), and loopback (in-process URB submission for tests/embedded)
+- ✅ **Physical USB device forwarding**: export local devices over USB/IP via libusb (works wherever libusb is supported)
 - ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working via libusb backend
 - ✅ **Virtual devices**: HID (mouse, keyboard, gamepad, digitizer), MSC (USB flash drive), CDC ACM (serial port), CDC ECM/RNDIS (ethernet), UVC (camera), UAC (microphone, speaker), webcam (UVC camera + UAC microphone composite) — no libusb dependency
-- 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `mock_msc`, `mock_cdc_acm`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, … (details in [Examples](#examples))
+- 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `mock_msc`, `mock_cdc_acm`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, plus transport examples `raw_gadget_keyboard`, `raw_gadget_pipe`, `loopback_keyboard`, `usbredir_pipe` (details in [Examples](#examples))
 - 🔌 **Hot-plug support**: Automatic device insertion/removal detection (LibusbServer)
 - 🧩 **Extensible design**: well-defined abstract interfaces for developers to extend
 
@@ -79,7 +92,13 @@ int main() {
 }
 ```
 
-The library ships two kinds of devices: **virtual devices** (pure software, as above — see `examples/mock_keyboard`, `mock_mouse`, `mock_msc`, ...) and **libusb devices** (share a physical USB device over the network — see `examples/libusb_server`).
+The snippet uses the USB/IP transport. The device model itself is
+transport-independent: EP0, the standard requests and the device state machine
+live in the library, so replacing `usbip::Server` with `raw_gadget::Gadget`
+(local UDC), `usbredir::Server` (QEMU/SPICE) or `loopback::Connection`
+(in-process) requires no change to the device code.
+
+The library ships two kinds of devices: **virtual devices** (pure software, as above — see `examples/mock_keyboard`, `mock_mouse`, `mock_msc`, ...) and **libusb devices** (share a physical USB device over USB/IP — see `examples/libusb_server`).
 
 ---
 
@@ -110,12 +129,21 @@ There are multiple CMake options to control which parts are compiled:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build libusb-based server components |
+| `USBIPDCPP_BUILD_USBIP` | ON | Build the USB/IP transport (`usbipdcpp::usbipdcpp`) |
+| `USBIPDCPP_BUILD_LOOPBACK` | ON | Build the in-process loopback transport |
+| `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux) | Build the raw-gadget transport (Linux only) |
+| `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build libusb-based server components (requires `USBIPDCPP_BUILD_USBIP`) |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | Build as shared library (recommended for LGPL compliance); OFF builds static libraries |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (top-level) | Build all example applications |
 | `USBIPDCPP_BUILD_TESTS` | ON (top-level) | Build test suite |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
+
+`asio` is only required when USB/IP, usbredir or the virtual-device component is
+built. Disabling all three (`USBIPDCPP_BUILD_USBIP=OFF`,
+`USBIPDCPP_BUILD_USBREDIR=OFF`, `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`) lets
+core, loopback and raw-gadget build without asio.
 
 See `CMakeLists.txt` for more options and details.
 
@@ -126,8 +154,11 @@ See `CMakeLists.txt` for more options and details.
 Install dependencies directly via apt:
 
 ```bash
-# Required
-sudo apt install libasio-dev libspdlog-dev
+# Required (core)
+sudo apt install libspdlog-dev
+
+# Required for USB/IP, usbredir or the virtual-device component
+sudo apt install libasio-dev
 
 # If building examples (USBIPDCPP_BUILD_EXAMPLES=ON by default)
 sudo apt install libcxxopts-dev
@@ -137,6 +168,9 @@ sudo apt install libgtest-dev
 
 # If building libusb components (USBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON by default)
 sudo apt install libusb-1.0-0-dev
+
+# If building the usbredir transport (optional)
+sudo apt install libusbredirparser-dev
 
 # For mock_audio --audio file playback / mock_speaker local playback (optional, universe repository; skipped automatically when missing)
 sudo apt install libminiaudio-dev
@@ -152,6 +186,7 @@ Skip the corresponding apt packages when disabling features:
 - `-DUSBIPDCPP_BUILD_EXAMPLES=OFF` → skip `libcxxopts-dev`
 - `-DUSBIPDCPP_BUILD_TESTS=OFF` → skip `libgtest-dev`
 - `-DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF` → skip `libusb-1.0-0-dev`
+- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF` → skip `libasio-dev`
 
 If `libminiaudio-dev` is not available in your repository, download `miniaudio.h` from
 [miniaudio](https://miniaudio.app/) and put it on the include path — when the miniaudio
@@ -184,7 +219,7 @@ Notes:
 
 - The Visual Studio generator is multi-config: `cmake --build` and `ctest` need `--config Release` (or Debug).
 - Dependencies are DLLs on Windows; `cmake --install` copies them next to the executables automatically.
-- Skip the corresponding vcpkg packages when disabling features: tests → `gtest`, examples → `cxxopts`, libusb components → `libusb`, mock_audio audio file playback / mock_speaker local playback → `miniaudio`.
+- Skip the corresponding vcpkg packages when disabling features: tests → `gtest`, examples → `cxxopts`, libusb components → `libusb`, mock_audio audio file playback / mock_speaker local playback → `miniaudio`; disabling USB/IP, usbredir and the virtual-device component together → `asio`.
 
 #### Termux (Android)
 
@@ -266,7 +301,10 @@ Build with tests enabled (default at top level) and run:
 ctest --test-dir build --output-on-failure
 ```
 
-The network test suite covers:
+The test suite covers the transport-independent core and device stack (protocol,
+descriptors, class handlers, channels/scheduler), the loopback and raw-gadget
+transports, the usbredir device side, and the libusb backend. The USB/IP network
+suite additionally covers:
 
 - Server restart cycles (`start` → `stop` → `start`), including 100-round loops and stop/connect races
 - Client disconnects at every protocol phase: idle (before any data), half-received requests, garbage data, right after import, during URB transfer — both graceful (FIN) and abrupt (RST)
@@ -275,6 +313,8 @@ The network test suite covers:
 ### Python Bindings
 
 Python bindings use pybind11 and require `pybind11` installed via vcpkg or pip.
+Bindings currently expose the USB/IP server API and the virtual-device handlers;
+the other transports are C++-only.
 
 **Build:**
 ```bash
@@ -330,7 +370,7 @@ If you encounter an error:
 
 ```cmake
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
-target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::virtual_device)
+target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
 
 # Or if want to use libusb server
 
@@ -347,6 +387,25 @@ transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links co
 usb-redir; requires the system `usbredirparser` and is skipped when it is not
 found). Virtual-device applications link `usbipdcpp::virtual_device` plus the
 transport they use.
+
+Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnostic,
+`usbipdcpp/usbipdcpp_device.h` adds the virtual device models, and
+`usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server. Transport headers live under
+`usbipdcpp/transport/<transport>/`.
+
+### Transports
+
+| Transport | Where the device appears | Platform | Entry point | Extra dependency |
+|-----------|--------------------------|----------|-------------|------------------|
+| USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` | asio |
+| usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` | asio + usbredirparser |
+| raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | none (kernel raw-gadget UAPI) |
+| loopback | nowhere — URBs are submitted in-process | all | `loopback::Connection` | none |
+
+The device code is identical across transports; only the session/lifecycle API
+changes. raw-gadget requires the caller to choose endpoint addresses from
+`query_endpoints()` before building the device; loopback has no connection
+concept at all (`start()` = attach, `stop()` = detach).
 
 ### Extending Functionality
 
@@ -398,6 +457,9 @@ Device-level `change_string_*` methods delegate to the device's internal `String
 ---
 
 ## Examples
+
+Examples 1–22 export their devices over USB/IP. Examples 23–26 demonstrate the
+other transports (raw-gadget, loopback, usbredir) with the same device model.
 
 **1. libevdev_mouse**
 
@@ -611,19 +673,50 @@ Device-level `change_string_*` methods delegate to the device's internal `String
    Usage: `mock_webcam --width 640 --height 480 --fps 30 --rates 48000` (mock_uvc options
    `--width/--height/--fps` combined with mock_audio options `--freq/--rates/--channels/--amp/--harmonics/--audio`).
 
+**23. raw_gadget_keyboard**
+
+   Exports the keyboard over the Linux **raw-gadget** transport: the device is enumerated on the
+   local UDC (dummy_hcd or a real controller) and appears in `lsusb` / `/dev/input`, with no network
+   and no USB/IP. Requires root and `/dev/raw-gadget`; the example first calls
+   `raw_gadget::query_endpoints()` to pick endpoint addresses accepted by the UDC.
+
+**24. raw_gadget_pipe**
+
+   Same transport, a vendor-class bulk IN/OUT pipe (VID:PID `1234:5690`) that echoes every OUT
+   payload back on IN and sends a periodic counter message. Used by
+   `tests/e2e/linux/test_pipe.sh` with `E2E_TRANSPORT=raw-gadget`.
+
+**25. loopback_keyboard**
+
+   Drives the keyboard in-process through `loopback::Connection`: submits GET_DESCRIPTOR and
+   interrupt-IN URBs directly to the handler and prints every completion. No server, no sockets,
+   works on every platform.
+
+**26. usbredir_pipe**
+
+   Exports a bulk pipe over the **usbredir** protocol (device side) on TCP port 4000, for QEMU
+   `-device usb-redir` / SPICE. Requires the usbredir transport to be built (system
+   `usbredirparser`).
+
 ---
 
 ## Architecture Overview
 
-USB communication and network I/O are both resource-intensive operations. The architecture combines:
+The device stack (device model, transfer contracts, virtual-device handlers) is
+transport-agnostic: it never includes USB/IP code. A transport adapter implements
+`TransferResponder` and pushes each request into `receive_urb`; the same device
+can therefore be exported over USB/IP, usbredir, raw-gadget or loopback.
+
+USB communication and network I/O are both resource-intensive operations. For the
+USB/IP transport the architecture combines:
 
 - **asio** for network I/O — connection acceptance is asynchronous (a coroutine-driven accept loop on the network thread)
 - **synchronous blocking socket I/O** inside each session thread — simple to write and easy to reason about
 - **libusb**'s async API for USB communications (physical devices)
 
-### Why Session I/O Is Synchronous
+### Why USB/IP Session I/O Is Synchronous
 
-An earlier version used C++20 coroutines for session data processing, but they were later replaced with synchronous blocking socket I/O for the following reasons:
+In the USB/IP transport, an earlier version used C++20 coroutines for session data processing, but they were later replaced with synchronous blocking socket I/O for the following reasons:
 
 1. **Architecture mismatch**: This project uses a "per-connection-one-thread" model, where each client connection has its own thread and `io_context`. The core advantage of coroutines is "single-threaded multi-tasking", which cannot be leveraged in this architecture.
 
@@ -637,7 +730,7 @@ The accept loop on the network thread (`Server::do_accept`) still uses a single 
 
 If future requirements demand supporting hundreds or thousands of concurrent connections, refactoring to a single `io_context` + coroutine model could be considered, where coroutine benefits would truly shine.
 
-### Why Bulk OUT Is Not Chunked
+### Why USB/IP Bulk OUT Is Not Chunked
 
 The libusb backend used to support bulk OUT chunking (both pipeline and bounded modes); both have been removed. Bulk OUT is always read in full and submitted as a single `libusb_submit_transfer`. Reasons:
 
@@ -652,36 +745,43 @@ Embedded backends that need small buffers should pull the `TransferSource` in ch
 
 | Dependency | Required | Description |
 |------------|----------|-------------|
-| asio | ✅ | Asynchronous I/O library |
+| asio | Optional | Network I/O for USB/IP and usbredir; also used by the virtual-device frame scheduler |
 | spdlog | ✅ | Logging library |
 | libusb-1.0 | Optional | For physical USB device forwarding |
+| usbredirparser | Optional | Device-side usbredir transport |
 | libevdev | Optional (Linux) | For evdev-based input device forwarding |
 | cxxopts | Optional | For building example applications |
 | GTest | Optional | For building tests |
 | miniaudio + stb | Optional | For mock_audio audio file playback (`--audio`) and mock_speaker local playback (header-only) |
 
+raw-gadget and loopback require no third-party dependency; raw-gadget only uses
+the Linux kernel UAPI (`/dev/raw-gadget`).
+
 ### Platform Support
 
-| Platform | Virtual Devices | Physical Devices (libusb) | Notes |
-|----------|-----------------|---------------------------|-------|
-| Windows | ✅ | ⚠️ Requires WinUSB driver | Ideal for virtual HID devices |
-| Linux | ✅ | ✅ | Full support |
-| macOS | ✅ | ✅ | Full support |
-| Android (Termux) | ✅ | ✅ via termux-usb | Non-root access supported |
-| ESP32 | ✅ | ✅ | Use ESP-IDF with asio component |
+| Platform | Virtual Devices | Physical Devices (libusb) | Transports | Notes |
+|----------|-----------------|---------------------------|------------|-------|
+| Windows | ✅ | ⚠️ Requires WinUSB driver | USB/IP, usbredir, loopback | Ideal for virtual HID devices |
+| Linux | ✅ | ✅ | USB/IP, usbredir, raw-gadget, loopback | Full support |
+| macOS | ✅ | ✅ | USB/IP, usbredir, loopback | Full support |
+| Android (Termux) | ✅ | ✅ via termux-usb | USB/IP, usbredir, loopback | Non-root access supported |
+| ESP32 | ✅ | ✅ | USB/IP (network) | Use ESP-IDF with asio component |
 
 ### Core Classes
 
 | Class | Description |
 |-------|-------------|
-| `usbip::Server` | Main server class that manages device list and accepts connections |
-| `usbip::Session` | Represents a client connection, handles USBIP protocol |
+| `usbip::Server` | USB/IP server: device list and connection acceptance |
+| `usbip::Session` | USB/IP client connection, handles the USB/IP protocol |
+| `loopback::Connection` | In-process transport: submit URBs directly to a device |
+| `raw_gadget::Gadget` | Linux raw-gadget transport: enumerate a device on the local UDC |
+| `usbredir::Server` | usbredir device side for QEMU / SPICE |
 | `UsbDevice` | USB device descriptor and configuration |
 | `AbstDeviceHandler` | Abstract base class for all device handlers |
 | `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via libusb |
 | `StringPool` | Per-device USB string descriptor table (owned internally by virtual device handlers) |
 
-### Device Removal Semantics
+### USB/IP Device Removal Semantics
 
 Once a device is physically removed (`AbstDeviceHandler::is_device_removed()` returns true; a backend notifies the handler via `on_device_removed()` when it receives a system removal event—when to flip the flag is up to the handler):
 
@@ -747,9 +847,9 @@ AbstDeviceHandler
     └── SimpleVirtualDeviceHandler
 ```
 
-### Threading Model
+### USB/IP Transport Threading Model
 
-Threads used by a server instance:
+Threads used by a USB/IP server instance:
 
 1. **Network I/O thread**: One per `Server` — runs `asio::io_context::run()` with the accept coroutine, waiting for client connections
 2. **Session thread**: One per connection — synchronous blocking socket I/O and device handler calls
@@ -775,9 +875,9 @@ This architecture achieves high CPU efficiency by minimizing thread contention.
 
 Virtual device handlers should:
 
-- Avoid blocking the network thread
-- Process requests in worker threads
-- Submit responses via callbacks
+- Avoid blocking the transport thread
+- Process requests in worker threads when they cannot complete synchronously
+- Submit responses through the `TransferResponder` they received in `on_new_connection()`
 
 #### Why Request Queues Are Needed
 
@@ -835,7 +935,7 @@ Due to this complexity, we recommend [usbipd-win](https://github.com/dorssel/usb
 Windows.  
 This project is ideal for implementing **virtual USB devices** on Windows.
 
-### Connection resource limits
+### USB/IP connection resource limits
 
 The server applies no idle timeout and has no maximum session count: the USB/IP protocol has
 no keep-alive, so a connection may legitimately stay idle for a long time. A client that
