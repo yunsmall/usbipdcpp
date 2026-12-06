@@ -16,7 +16,7 @@
 #include "../example_utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/usbipdcpp_core.h"
+#include "usbipdcpp/usbipdcpp_usbip.h"
 #include "usbipdcpp/device/UacFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/device/audio_sinks/WavFileSink.h"

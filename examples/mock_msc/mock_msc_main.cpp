@@ -5,7 +5,7 @@
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 #include "usbipdcpp/device/storage_backends/RawImageBackend.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/usbipdcpp_core.h"
+#include "usbipdcpp/usbipdcpp_usbip.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;

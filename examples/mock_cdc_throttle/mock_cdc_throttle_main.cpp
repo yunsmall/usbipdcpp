@@ -2,7 +2,7 @@
 
 #include "../example_utils.h"
 #include "mock_cdc_throttle.h"
-#include "usbipdcpp/usbipdcpp_core.h"
+#include "usbipdcpp/usbipdcpp_usbip.h"
 #include "usbipdcpp/device/CdcAcmFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 

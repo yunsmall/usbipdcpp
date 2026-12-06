@@ -8,9 +8,15 @@
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/Device.h"
 
-// 核心功能
-#include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/Session.h"
+// 传输契约
+#include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/core/transfer/TransferHandle.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/core/transfer/TransferDataSink.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 // 工具
 #include "usbipdcpp/utils/StringPool.h"

@@ -12,7 +12,7 @@
 
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/usbipdcpp_core.h"
+#include "usbipdcpp/usbipdcpp_usbip.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"

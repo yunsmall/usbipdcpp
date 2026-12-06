@@ -17,7 +17,7 @@
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
-#include "usbipdcpp/usbipdcpp_core.h"
+#include "usbipdcpp/usbipdcpp_usbip.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
