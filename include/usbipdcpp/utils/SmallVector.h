@@ -23,7 +23,12 @@ namespace usbipdcpp {
  * 值初始化，pop_back/clear/erase 会析构元素。
  *
  * 与 std::vector 的差异：clear() 会释放堆存储并回到栈存储（容量变回 N），
- * 而不是保留容量。
+ * 而不是保留容量。resize/erase/pop_back 与 std::vector 一样只改元素、不缩容；
+ * 溢出到堆后要回栈存储，需要显式调用 shrink_to_fit()（或 clear()）。
+ *
+ * 另外，重建内容的操作（assign、多元素 insert、拷贝赋值、initializer_list
+ * 赋值）通过“临时容器 + swap”实现：新内容不超过 N 个元素时会落在栈存储，
+ * 不保证保留原来的堆存储。这与 resize/erase 的“不缩容”是两回事。
  *
  * @tparam T 元素类型
  * @tparam N 栈上最大元素数量
@@ -305,9 +310,6 @@ public:
         if (on_heap_) {
             heap_storage_.resize(new_size);
             size_ = new_size;
-            if (new_size <= N) {
-                migrate_to_stack();
-            }
             return;
         }
         if (new_size <= N) {
@@ -357,6 +359,10 @@ public:
         size_ = new_size;
     }
 
+    /**
+     * @brief 用 count 个 value 替换内容
+     * @note 通过临时容器 + swap 重建；新内容不超过 N 个元素时结果在栈上
+     */
     void assign(size_type count, const T &value) {
         T tmp(value);
         SmallVector replacement;
@@ -367,6 +373,10 @@ public:
         swap(replacement);
     }
 
+    /**
+     * @brief 用迭代器区间替换内容
+     * @note 通过临时容器 + swap 重建；新内容不超过 N 个元素时结果在栈上
+     */
     template<std::input_iterator It>
     void assign(It first, It last) {
         SmallVector replacement;
@@ -392,6 +402,10 @@ public:
         return insert_value(static_cast<size_type>(pos - cbegin()), std::move(tmp));
     }
 
+    /**
+     * @brief 在 pos 前插入 count 个 value
+     * @note 通过临时容器 + swap 重建；结果不超过 N 个元素时落在栈上
+     */
     iterator insert(const_iterator pos, size_type count, const T &value) {
         const auto idx = static_cast<size_type>(pos - cbegin());
         // 先在临时容器里拼好再交换：value/迭代器可能引用本容器元素，直接原地移位会失效
@@ -492,11 +506,9 @@ private:
     /// 析构 [new_size, size_) 的元素并把 size_ 降到 new_size
     void truncate(size_type new_size) {
         if (on_heap_) {
+            // 与 std::vector 一致：缩小不释放容量，回栈由 shrink_to_fit 负责
             heap_storage_.resize(new_size);
             size_ = new_size;
-            if (new_size <= N) {
-                migrate_to_stack();
-            }
         }
         else {
             auto *base = stack_data();

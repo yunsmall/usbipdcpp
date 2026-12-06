@@ -291,8 +291,11 @@ TEST(SmallVector, Resize) {
     EXPECT_EQ(vec.size(), 10u);
 
     vec.resize(2);
-    EXPECT_FALSE(vec.on_heap());
+    // 与 std::vector 一致：resize 缩小不缩容
+    EXPECT_TRUE(vec.on_heap());
     EXPECT_EQ(vec.size(), 2u);
+    vec.shrink_to_fit();
+    EXPECT_FALSE(vec.on_heap());
 }
 
 TEST(SmallVector, ResizeValueInitializesNewElements) {
@@ -356,16 +359,20 @@ TEST(SmallVector, ResizeDestroysTruncatedElements) {
     EXPECT_EQ(Counted::alive, 3);
     EXPECT_EQ(vec.size(), 3u);
 
-    vec.resize(1); // 缩小到栈容量，迁回栈
+    vec.resize(1);
     EXPECT_EQ(Counted::alive, 1);
+    // 缩小不缩容，回栈由 shrink_to_fit 负责
+    EXPECT_TRUE(vec.on_heap());
+    vec.shrink_to_fit();
     EXPECT_FALSE(vec.on_heap());
+    EXPECT_EQ(Counted::alive, 1);
 
     vec.resize(0);
     EXPECT_EQ(Counted::alive, 0);
 }
 
-TEST(SmallVector, ResizeFromHeapToStackWithGrow) {
-    // 堆上元素数小于 N 时 resize 扩容并迁回栈：只迁移现有元素，
+TEST(SmallVector, ResizeOnHeapStaysOnHeapUntilShrink) {
+    // 堆上 resize 不缩容；回栈由 shrink_to_fit 负责，只迁移现有元素，
     // 不能读取堆存储越界部分（回归测试）
     SmallVector<int, 4> vec;
     for (int i = 0; i < 6; i++) {
@@ -378,13 +385,19 @@ TEST(SmallVector, ResizeFromHeapToStackWithGrow) {
     EXPECT_EQ(vec.size(), 3u);
     EXPECT_TRUE(vec.on_heap());
 
-    vec.resize(4); // 扩容且迁回栈
-    EXPECT_FALSE(vec.on_heap());
+    vec.resize(4);
+    EXPECT_TRUE(vec.on_heap());
     EXPECT_EQ(vec.size(), 4u);
     EXPECT_EQ(vec[0], 0);
     EXPECT_EQ(vec[1], 1);
     EXPECT_EQ(vec[2], 2);
     EXPECT_EQ(vec[3], 0); // 新增元素值初始化
+
+    vec.shrink_to_fit();
+    EXPECT_FALSE(vec.on_heap());
+    EXPECT_EQ(vec.size(), 4u);
+    EXPECT_EQ(vec[0], 0);
+    EXPECT_EQ(vec[3], 0);
 
     vec.push_back(100);
     EXPECT_EQ(vec.size(), 5u);
@@ -402,6 +415,9 @@ TEST(SmallVector, ResizeToZero) {
     vec.resize(0);
     EXPECT_EQ(vec.size(), 0u);
     EXPECT_TRUE(vec.empty());
+    // resize 不缩容，显式 shrink_to_fit 才回栈
+    EXPECT_TRUE(vec.on_heap());
+    vec.shrink_to_fit();
     EXPECT_FALSE(vec.on_heap());
 
     vec.push_back(10);
@@ -817,8 +833,12 @@ TEST(SmallVector, ShrinkToFit) {
     }
     ASSERT_TRUE(vec.on_heap());
 
-    vec.resize(2); // 已回到栈
+    vec.resize(2); // 缩小不缩容
+    EXPECT_TRUE(vec.on_heap());
+    vec.shrink_to_fit(); // 元素 2 个，迁回栈
     EXPECT_FALSE(vec.on_heap());
+    EXPECT_EQ(vec.size(), 2u);
+    EXPECT_EQ(vec[1], 1);
 
     vec.reserve(20);
     ASSERT_TRUE(vec.on_heap());
@@ -1056,6 +1076,8 @@ TEST(SmallVector, MultipleStackHeapTransitions) {
     EXPECT_TRUE(vec.on_heap());
 
     vec.resize(1);
+    EXPECT_TRUE(vec.on_heap()); // resize 不缩容
+    vec.shrink_to_fit();
     EXPECT_FALSE(vec.on_heap());
 
     vec.push_back(2);
