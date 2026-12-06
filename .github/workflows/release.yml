@@ -76,6 +76,8 @@ jobs:
 
       - name: Configure CMake (Linux)
         if: runner.os == 'Linux'
+        # 预编译包不带 usbredir：避免引入未打包的运行时依赖 libusbredirparser；
+        # 源码构建检测到系统库时会默认开启
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -83,6 +85,8 @@ jobs:
             -DUSBIPDCPP_BUILD_SHARED_LIBS=ON \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=OFF \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
             -DUSBIPDCPP_BUILD_EXAMPLES=ON \
             -DUSBIPDCPP_INSTALL_EXAMPLES=ON \
             -DUSBIPDCPP_BUILD_TESTS=ON \
@@ -90,6 +94,7 @@ jobs:
 
       - name: Configure CMake (macOS)
         if: runner.os == 'macOS'
+        # 同 Linux：预编译包不携带 usbredirparser 运行时依赖
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -98,6 +103,7 @@ jobs:
             -DUSBIPDCPP_BUILD_SHARED_LIBS=ON \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=OFF \
             -DUSBIPDCPP_BUILD_EXAMPLES=ON \
             -DUSBIPDCPP_INSTALL_EXAMPLES=ON \
             -DUSBIPDCPP_BUILD_TESTS=ON \

@@ -67,7 +67,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev libevdev-dev libminiaudio-dev
+          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev libevdev-dev libminiaudio-dev libusbredirparser-dev
           if [ "${{ matrix.libusb }}" = "ON" ]; then
             sudo apt-get install -y libusb-1.0-0-dev
           fi
@@ -93,6 +93,10 @@ jobs:
             -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
             -DUSBIPDCPP_BUILD_EXAMPLES=ON \
             -DUSBIPDCPP_BUILD_TESTS=ON \
+            -DUSBIPDCPP_BUILD_USBIP=ON \
+            -DUSBIPDCPP_BUILD_LOOPBACK=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=ON \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
@@ -108,6 +112,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DUSBIPDCPP_BUILD_EXAMPLES=ON `
             -DUSBIPDCPP_BUILD_TESTS=ON `
+            -DUSBIPDCPP_BUILD_RAW_GADGET=OFF `
+            -DUSBIPDCPP_BUILD_USBREDIR=OFF `
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} `
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} `
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} `
@@ -123,6 +129,8 @@ jobs:
             -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
             -DUSBIPDCPP_BUILD_EXAMPLES=ON \
             -DUSBIPDCPP_BUILD_TESTS=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=OFF \
+            -DUSBIPDCPP_BUILD_USBREDIR=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
@@ -216,7 +224,7 @@ jobs:
           # 由 libc++ 包提供，仓库升了 ndk-sysroot 却没带 libc++ 时两者会错位（曾出现
           # ndk-sysroot 30 配 libc++ 29，链接期报 std::__ndk1::__hash_memory 未定义）；
           # 点名安装可让它与 ndk-sysroot 保持同一版本
-          pkg install -y bash git clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++
+          pkg install -y bash git clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++ usbredir
           git clone --depth 1 https://github.com/jarro2783/cxxopts.git ~/cxxopts
           cd ~/cxxopts
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -231,6 +239,7 @@ jobs:
               -Dcxxopts_DIR="$PREFIX/opt/cxxopts/share/cmake/cxxopts" \
               -DUSBIPDCPP_BUILD_EXAMPLES=ON \
               -DUSBIPDCPP_BUILD_TESTS=ON \
+              -DUSBIPDCPP_BUILD_USBREDIR=ON \
               -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
               -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON
           cmake --build ~/build-usbipdcpp
@@ -241,3 +250,115 @@ jobs:
             -v /tmp/termux_ci.sh:/ci.sh \
             termux/termux-docker:latest \
             bash /ci.sh
+
+  # 无 USB/IP、无 asio 的最小构建：验证传输可选化、asio 按需查找，
+  # 以及依赖 USB/IP 的测试在组件关闭时被正确跳过
+  minimal-no-asio:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libspdlog-dev libgtest-dev
+
+      - name: Configure CMake (USB/IP and asio disabled)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSBIPDCPP_BUILD_USBIP=OFF \
+            -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF \
+            -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF \
+            -DUSBIPDCPP_BUILD_USBREDIR=OFF \
+            -DUSBIPDCPP_BUILD_LOOPBACK=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
+            -DUSBIPDCPP_BUILD_EXAMPLES=OFF \
+            -DUSBIPDCPP_BUILD_TESTS=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_asio=TRUE \
+            -S ${{ github.workspace }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest --output-on-failure
+
+  # install 后由独立工程 find_package 消费：验证导出目标、组件与 Config.cmake
+  install-consumer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasio-dev libspdlog-dev libusb-1.0-0-dev libusbredirparser-dev pkg-config
+
+      - name: Configure and install
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
+            -DUSBIPDCPP_BUILD_SHARED_LIBS=ON \
+            -DUSBIPDCPP_BUILD_EXAMPLES=OFF \
+            -DUSBIPDCPP_BUILD_TESTS=OFF \
+            -DUSBIPDCPP_BUILD_USBIP=ON \
+            -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
+            -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON \
+            -DUSBIPDCPP_BUILD_LOOPBACK=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=ON \
+            -S ${{ github.workspace }}
+          cmake --build build --parallel
+          cmake --install build --prefix "$PWD/prefix"
+
+      - name: Build consumer
+        run: |
+          mkdir -p consumer
+          cat > consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(usbipdcpp_consumer CXX)
+          set(CMAKE_CXX_STANDARD 23)
+          find_package(usbipdcpp CONFIG REQUIRED
+                  COMPONENTS virtual_device raw_gadget loopback usbredir libusb)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE
+                  usbipdcpp::usbipdcpp
+                  usbipdcpp::virtual_device
+                  usbipdcpp::raw_gadget
+                  usbipdcpp::loopback
+                  usbipdcpp::usbredir
+                  usbipdcpp::libusb)
+          EOF
+          cat > consumer/main.cpp <<'EOF'
+          #include "usbipdcpp/usbipdcpp_usbip.h"
+          #include "usbipdcpp/usbipdcpp_device.h"
+          #include "usbipdcpp/transport/raw_gadget/Gadget.h"
+          #include "usbipdcpp/transport/loopback/Connection.h"
+          #include "usbipdcpp/transport/usbredir/Server.h"
+          #include "usbipdcpp/transport/usbip/LibusbServer.h"
+
+          int main() {
+              usbipdcpp::usbip::Server usbip_server;
+              usbipdcpp::usbredir::Server usbredir_server;
+              usbipdcpp::raw_gadget::Gadget gadget(nullptr);
+              usbipdcpp::loopback::Connection loopback(nullptr);
+              usbipdcpp::usbip::LibusbServer libusb_server;
+              (void) usbip_server;
+              (void) usbredir_server;
+              (void) gadget;
+              (void) loopback;
+              (void) libusb_server;
+              return 0;
+          }
+          EOF
+          cmake -B consumer/build -S consumer \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build consumer/build --parallel
+
+      - name: Run consumer
+        run: |
+          LD_LIBRARY_PATH="$PWD/prefix/lib" ./consumer/build/consumer

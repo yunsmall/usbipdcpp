@@ -38,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev
+          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev libusbredirparser-dev
 
       - name: Configure CMake
         run: |
@@ -52,6 +52,10 @@ jobs:
             -DUSBIPDCPP_BUILD_SHARED_LIBS=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF \
+            -DUSBIPDCPP_BUILD_USBIP=ON \
+            -DUSBIPDCPP_BUILD_LOOPBACK=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=ON \
             -DUSBIPDCPP_BUILD_EXAMPLES=ON \
             -DUSBIPDCPP_BUILD_TESTS=ON \
             -S ${{ github.workspace }}
@@ -71,6 +75,13 @@ jobs:
           ctest --repeat until-fail:30 --timeout 120 --output-on-failure \
             -R "TestNetworkConnection\.(ServerCanRestartAfterStop|StopWithMultipleClients|StopDuringClientConnectRace)"
 
+      # usbredir 会话的 reader/writer 线程与 parser 回调同样容易踩内存
+      - name: Stress test (Usbredir)
+        shell: bash
+        working-directory: build
+        run: |
+          ctest --repeat until-fail:10 --timeout 120 --output-on-failure -R "Usbredir\."
+
   # TSan：独立 job（与 ASan 运行时互斥）。先全量跑两轮（单轮可能恰好调度
   # 串行化而漏报），再跑并发聚焦 stress——连接/停止竞态、虚拟设备传输、
   # 管道设备、传输调度器都是并发重点。setarch -R 禁用 ASLR：内核 mmap
@@ -83,7 +94,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev
+          sudo apt-get install -y libasio-dev libspdlog-dev libgtest-dev libcxxopts-dev libusbredirparser-dev
 
       - name: Configure CMake
         run: |
@@ -97,6 +108,10 @@ jobs:
             -DUSBIPDCPP_BUILD_SHARED_LIBS=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF \
+            -DUSBIPDCPP_BUILD_USBIP=ON \
+            -DUSBIPDCPP_BUILD_LOOPBACK=ON \
+            -DUSBIPDCPP_BUILD_RAW_GADGET=ON \
+            -DUSBIPDCPP_BUILD_USBREDIR=ON \
             -DUSBIPDCPP_BUILD_EXAMPLES=OFF \
             -DUSBIPDCPP_BUILD_TESTS=ON \
             -S ${{ github.workspace }}
@@ -119,4 +134,4 @@ jobs:
         working-directory: build
         run: |
           setarch $(uname -m) -R ctest --repeat until-fail:30 --timeout 120 --output-on-failure \
-            -R "TestNetworkConnection\.|TestNetworkVdev\.|TestPipeDeviceHandler\.|TransferSchedulerTest\."
+            -R "TestNetworkConnection\.|TestNetworkVdev\.|TestPipeDeviceHandler\.|TransferSchedulerTest\.|Usbredir\."
