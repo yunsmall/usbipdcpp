@@ -87,6 +87,10 @@ struct UsbEndpoint {
         return direction() == Direction::In;
     }
 
+    [[nodiscard]] bool is_out() const {
+        return direction() == Direction::Out;
+    }
+
     [[nodiscard]] bool is_ep0() const {
         return (address & 0x7F) == 0;
     }
