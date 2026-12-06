@@ -28,10 +28,9 @@ namespace {
 
 using device_core::ControlStage;
 
-/// 事件队列容量；必须大于一次 poll 最多处理的事件数，留出中断批量投递的余量
-constexpr std::size_t event_queue_capacity = 32;
-constexpr std::size_t max_events_per_poll = 16;
-constexpr std::size_t max_completions_per_poll = 16;
+/// 事件队列的编译期上限；运行容量由 DcdGadgetOptions::event_queue_capacity
+/// 指定，超过上限时按上限截断
+constexpr std::size_t event_queue_max_capacity = 64;
 
 /**
  * @brief 控制器中断投递给 USB 任务的事件
@@ -64,9 +63,13 @@ struct HardwareEvent {
  */
 class EventQueue {
 public:
+    explicit EventQueue(std::size_t capacity) :
+        capacity_(std::clamp<std::size_t>(capacity, 2, event_queue_max_capacity)) {
+    }
+
     bool push(const HardwareEvent &event) {
         const auto tail = tail_.load(std::memory_order_relaxed);
-        const auto next = (tail + 1) % event_queue_capacity;
+        const auto next = (tail + 1) % capacity_;
         if (next == head_.load(std::memory_order_acquire)) {
             overflowed_.store(true, std::memory_order_relaxed);
             return false;
@@ -82,7 +85,7 @@ public:
             return false;
         }
         event = slots_[head];
-        head_.store((head + 1) % event_queue_capacity, std::memory_order_release);
+        head_.store((head + 1) % capacity_, std::memory_order_release);
         return true;
     }
 
@@ -95,7 +98,8 @@ public:
     }
 
 private:
-    std::array<HardwareEvent, event_queue_capacity> slots_{};
+    std::array<HardwareEvent, event_queue_max_capacity> slots_{};
+    std::size_t capacity_;
     std::atomic<std::size_t> head_{0};
     std::atomic<std::size_t> tail_{0};
     std::atomic<bool> overflowed_{false};
@@ -272,7 +276,10 @@ private:
 };
 
 DcdGadget::Impl::Impl(std::shared_ptr<UsbDevice> device, DcdOps &ops, DcdGadgetOptions options) :
-    device_(std::move(device)), ops_(ops), options_(options) {
+    device_(std::move(device)), ops_(ops), options_(options), queue_(options.event_queue_capacity) {
+    // 预算为 0 会让 poll 永不处理事件，按 1 兜底
+    options_.max_events_per_poll = std::max<std::size_t>(1, options_.max_events_per_poll);
+    options_.max_completions_per_poll = std::max<std::size_t>(1, options_.max_completions_per_poll);
 }
 
 DcdGadget::Impl::~Impl() {
@@ -361,13 +368,13 @@ void DcdGadget::Impl::poll() {
     }
 
     HardwareEvent event;
-    for (std::size_t i = 0; i < max_events_per_poll; ++i) {
+    for (std::size_t i = 0; i < options_.max_events_per_poll; ++i) {
         if (!queue_.pop(event)) {
             break;
         }
         handle_event(event);
     }
-    drain_completions(max_completions_per_poll);
+    drain_completions(options_.max_completions_per_poll);
 }
 
 void DcdGadget::Impl::handle_event(const HardwareEvent &event) {

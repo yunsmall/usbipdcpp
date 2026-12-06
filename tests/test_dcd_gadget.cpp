@@ -243,10 +243,10 @@ struct IsoDcdFixture {
 
 struct DcdFixture {
     explicit DcdFixture(bool with_handler = true, bool two_alts = false,
-                        DcdCapabilities caps = {}) {
+                        DcdCapabilities caps = {}, DcdGadgetOptions options = {}) {
         device = make_pipe_device(with_handler, &pipe, two_alts);
         ops.caps = caps;
-        gadget = std::make_unique<DcdGadget>(device, ops);
+        gadget = std::make_unique<DcdGadget>(device, ops, options);
         ops.gadget = gadget.get();
         gadget->start(ec);
     }
@@ -596,6 +596,20 @@ TEST(TestDcdGadget, EventQueueOverflowRequestsStop) {
     fixture.poll();
 
     EXPECT_TRUE(fixture.gadget->overflowed());
+    EXPECT_TRUE(fixture.gadget->stop_requested());
+}
+
+TEST(TestDcdGadget, CustomEventQueueCapacityIsHonored) {
+    DcdFixture fixture(true, false, {}, DcdGadgetOptions{.event_queue_capacity = 4});
+    ASSERT_FALSE(fixture.ec);
+
+    // 容量 4、留一个空位：第 4 个事件必然溢出
+    for (int i = 0; i < 4; ++i) {
+        fixture.gadget->post_suspend();
+    }
+    EXPECT_TRUE(fixture.gadget->overflowed());
+
+    fixture.poll();
     EXPECT_TRUE(fixture.gadget->stop_requested());
 }
 

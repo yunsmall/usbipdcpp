@@ -23,8 +23,7 @@ public:
     explicit VirtualDeviceHandler(UsbDevice &handle_device,
                                   const Version &usb_version = {2, 0, 0}) :
         AbstDeviceHandler(handle_device, std::make_unique<VirtualDeviceTransferOperator>()),
-        usb_version(usb_version), transfer_scheduler(static_cast<UsbSpeed>(handle_device.speed)),
-        interface_handlers(handle_device.interfaces.size()) {
+        usb_version(usb_version), interface_handlers(handle_device.interfaces.size()) {
         change_device_ep0_max_size_by_speed();
 
         string_configuration_value = string_pool.new_string(L"Default Configuration");
@@ -493,12 +492,15 @@ protected:
 
     Version usb_version;
 
-    /// 设备级软件节拍调度器：只有软件节拍生效且设备需要时才启动
-    TransferScheduler transfer_scheduler;
-    SoftwareIsoPacer software_iso_pacer{transfer_scheduler};
+    /// 软件节拍调度器：只在当前会话确实需要软件节拍时才创建。构造
+    /// TransferScheduler 会创建 asio 的 io_context/定时器，在没有网络的
+    /// 嵌入式平台（如 ESP-IDF）上会强制依赖网络初始化，纯键盘等设备
+    /// 不应该为此付出代价
+    std::unique_ptr<TransferScheduler> transfer_scheduler;
+    std::unique_ptr<SoftwareIsoPacer> software_iso_pacer;
     /// 硬件节拍无状态，所有会话共用一个实例
     HardwareIsoPacer hardware_iso_pacer;
-    /// 当前会话生效的节拍实现；连接建立时按传输层声明选择
+    /// 当前会话生效的节拍实现；没有会话时指向硬件直通
     IsoPacer *active_iso_pacer = &hardware_iso_pacer;
     /// 传输层声明的节拍来源（默认软件，兼容未声明该能力的调用方）
     IsoPacing requested_iso_pacing = IsoPacing::Software;

@@ -299,10 +299,16 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
     // 硬件节拍（DCD/raw-gadget）由控制器按 SOF 驱动，设备栈不能再叠加软件
     // 延迟，否则每帧都会被推迟一拍；只有没有帧时钟的后端才启动调度线程
     software_pacer_started = use_transfer_scheduler && requested_iso_pacing == IsoPacing::Software;
-    active_iso_pacer = software_pacer_started ? static_cast<IsoPacer *>(&software_iso_pacer)
-                                              : static_cast<IsoPacer *>(&hardware_iso_pacer);
     if (software_pacer_started) {
-        software_iso_pacer.start();
+        // 只有真正需要软件节拍时才构造调度器：TransferScheduler 会创建
+        // asio 的 io_context，在没有网络的嵌入式平台上会强制网络初始化
+        transfer_scheduler = std::make_unique<TransferScheduler>(get_speed());
+        software_iso_pacer = std::make_unique<SoftwareIsoPacer>(*transfer_scheduler);
+        active_iso_pacer = software_iso_pacer.get();
+        software_iso_pacer->start();
+    }
+    else {
+        active_iso_pacer = &hardware_iso_pacer;
     }
     for (std::size_t index = 0; index < interface_handlers.size(); ++index) {
         auto *handler = interface_handlers[index].get();
@@ -316,8 +322,7 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
             // on_disconnection 清状态会让它们读到半清理状态（正常断连路径
             // 也是这个顺序，见 on_disconnection）
             if (software_pacer_started) {
-                software_iso_pacer.stop();
-                software_pacer_started = false;
+                software_iso_pacer->stop();
             }
             // 子接口连接建立失败：回滚前面已成功建连的接口（它们可能已启动
             // 发送线程，不通知断开会留下运行中的线程，析构时 join 卡死），
@@ -332,6 +337,14 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
                     done_handler->on_disconnection(rollback_ec);
                 }
             }
+            if (software_pacer_started) {
+                // 接口清理完再销毁：迟到的 submit 在 stop 之后会被丢弃，
+                // 但对象必须活到没有回调再访问它
+                software_pacer_started = false;
+                software_iso_pacer.reset();
+                transfer_scheduler.reset();
+                active_iso_pacer = &hardware_iso_pacer;
+            }
             remove_responder();
             break;
         }
@@ -342,7 +355,7 @@ void VirtualDeviceHandler::on_disconnection(error_code &ec) {
     // 先停设备级传输调度器（丢弃未完成 URB、停线程）：调度线程可能正在调
     // responder->submit_ret_submit，join 必须在基类清 session 指针之前完成
     if (software_pacer_started) {
-        software_iso_pacer.stop();
+        software_iso_pacer->stop();
         software_pacer_started = false;
     }
     for (auto &holder: interface_handlers) {
@@ -357,6 +370,10 @@ void VirtualDeviceHandler::on_disconnection(error_code &ec) {
             }
         }
     }
+    // 接口已断开，可以安全销毁调度器；下次连接按当前后端的节拍来源重新创建
+    software_iso_pacer.reset();
+    transfer_scheduler.reset();
+    active_iso_pacer = &hardware_iso_pacer;
     AbstDeviceHandler::on_disconnection(ec);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -18,6 +19,13 @@ struct DcdGadgetOptions {
     /// OUT 接收缓冲下限；实际长度会向上取整到端点包长的整数倍。
     /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t out_buffer_length = 4096;
+    /// 硬件事件队列容量（限制在 2..64）。必须大于一次 poll 处理的事件数，
+    /// 给中断批量投递留余量；溢出会丢弃事件并停止会话
+    std::size_t event_queue_capacity = 32;
+    /// 每次 poll 最多处理的事件数，避免单个端点持续产生事件时霸占任务
+    std::size_t max_events_per_poll = 16;
+    /// 每次 poll 最多处理的设备模型完成消息数
+    std::size_t max_completions_per_poll = 16;
 };
 
 /**

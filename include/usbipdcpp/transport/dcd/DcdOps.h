@@ -10,6 +10,10 @@ namespace usbipdcpp::dcd {
 
 /**
  * @brief 一次 EP0 传输的阶段
+ *
+ * 只调用控制器统一传输接口（如 TinyUSB 的 dcd_edpt_xfer）的后端可以忽略
+ * kind，把三种值映射到同一个调用；需要区分阶段的后端（例如状态阶段完成
+ * 事件会被硬件过滤、必须按阶段识别的控制器）再按 kind 分别处理。
  */
 enum class XferKind : std::uint8_t {
     Data,   ///< 数据阶段（数据端点也用它）
@@ -70,6 +74,11 @@ public:
      * @brief 初始化控制器并设置设备速度
      * @param speed 设备声明的速度
      * @return 成功返回 true；false 会让 DcdGadget::start 失败
+     *
+     * 这里不得让主机看到设备（不要使能 D+ 上拉或调用软连接）。DcdGadget
+     * 还要先绑定设备 handler 才能处理枚举，软连接统一由 connect(true) 控制。
+     * 若厂商 SDK 的初始化内部会自动连接（如 TinyUSB 的 dcd_init），适配层
+     * 必须在 init 末尾主动断开，否则主机可能在 handler 就绪前开始枚举。
      */
     virtual bool init(UsbSpeed speed) = 0;
 
@@ -79,6 +88,9 @@ public:
     /**
      * @brief 软连接/软断开（可选，SDK 自动管理时保持默认空实现）
      * @param connected true 表示让主机看到设备（如使能 D+ 上拉）
+     *
+     * 调用时机固定在 init() 和设备 handler 绑定之后；注意与 init 的配合：
+     * init 只负责硬件初始化，主机可见性由本函数控制。
      */
     virtual void connect(bool connected) {
         (void) connected;

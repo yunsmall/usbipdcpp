@@ -58,7 +58,10 @@ void usbipdcpp::device::SimpleVirtualDeviceHandler::handle_non_standard_request_
 
 
 void usbipdcpp::device::SimpleVirtualDeviceHandler::request_set_address(std::uint16_t address, std::uint32_t *status) {
-    SPDLOG_WARN("Unimplement request_set_address to simple device");
+    // 简单设备不维护 USB 地址（地址由传输后端/控制器处理）。显式回成功，
+    // 不能依赖调用方 status 的初值，否则一次重构就可能变成未定义行为
+    (void) address;
+    *status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
 }
 
 void usbipdcpp::device::SimpleVirtualDeviceHandler::request_set_configuration(std::uint16_t configuration_value,
