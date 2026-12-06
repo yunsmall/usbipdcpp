@@ -29,7 +29,7 @@ endforeach()
 if (TARGET usbipdcpp_virtual_device)
     add_executable(e2e_vdev_iso vdev/iso_device.cpp)
     target_include_directories(e2e_vdev_iso PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(e2e_vdev_iso PRIVATE usbipdcpp_virtual_device)
+    target_link_libraries(e2e_vdev_iso PRIVATE usbipdcpp_virtual_device usbipdcpp)
 
     add_executable(e2e_libusb_iso_client clients/iso_client.cpp clients/client_common.cpp)
     target_include_directories(e2e_libusb_iso_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
