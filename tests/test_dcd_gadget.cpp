@@ -24,7 +24,12 @@ public:
         std::uint8_t address = 0;
         std::vector<std::uint8_t> data; // IN 方向的数据；OUT 为空
         std::uint16_t length = 0;
+        XferKind kind = XferKind::Data;
     };
+
+    DcdCapabilities capabilities() const override {
+        return caps;
+    }
 
     bool init(UsbSpeed speed) override {
         init_called = true;
@@ -50,36 +55,43 @@ public:
         return open_ok;
     }
 
+    void ep_close(std::uint8_t address) override {
+        closed.push_back(address);
+        pending_out_valid = false;
+    }
+
     void ep_close_all() override {
         ++close_all_calls;
         pending_out_valid = false;
     }
 
-    bool ep_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) override {
-        if ((address & 0x80) != 0) {
+    bool ep_xfer(const DcdXfer &xfer) override {
+        if ((xfer.address & 0x80) != 0) {
             if (!xfer_in_ok) {
                 return false;
             }
-            Xfer xfer;
-            xfer.address = address;
-            xfer.length = length;
-            if (length != 0) {
-                xfer.data.assign(buffer, buffer + length);
+            Xfer record;
+            record.address = xfer.address;
+            record.length = xfer.length;
+            record.kind = xfer.kind;
+            if (xfer.length != 0) {
+                record.data.assign(xfer.buffer, xfer.buffer + xfer.length);
             }
-            xfers.push_back(std::move(xfer));
+            xfers.push_back(std::move(record));
             return true;
         }
 
         if (!xfer_out_ok) {
             return false;
         }
-        Xfer xfer;
-        xfer.address = address;
-        xfer.length = length;
-        xfers.push_back(xfer);
-        pending_out_address = address;
-        pending_out_buffer = buffer;
-        pending_out_length = length;
+        Xfer record;
+        record.address = xfer.address;
+        record.length = xfer.length;
+        record.kind = xfer.kind;
+        xfers.push_back(std::move(record));
+        pending_out_address = xfer.address;
+        pending_out_buffer = xfer.buffer;
+        pending_out_length = xfer.length;
         pending_out_valid = true;
         return true;
     }
@@ -104,6 +116,7 @@ public:
     }
 
     DcdGadget *gadget = nullptr;
+    DcdCapabilities caps{};
 
     bool init_ok = true;
     bool open_ok = true;
@@ -117,6 +130,7 @@ public:
 
     std::vector<Xfer> xfers;
     std::vector<std::uint8_t> opened;
+    std::vector<std::uint8_t> closed;
     std::vector<std::pair<std::uint8_t, bool>> halts;
     std::vector<std::uint8_t> addresses;
     int close_all_calls = 0;
@@ -176,8 +190,10 @@ std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDevice
 }
 
 struct DcdFixture {
-    explicit DcdFixture(bool with_handler = true, bool two_alts = false) {
+    explicit DcdFixture(bool with_handler = true, bool two_alts = false,
+                        DcdCapabilities caps = {}) {
         device = make_pipe_device(with_handler, &pipe, two_alts);
+        ops.caps = caps;
         gadget = std::make_unique<DcdGadget>(device, ops);
         ops.gadget = gadget.get();
         gadget->start(ec);
@@ -233,11 +249,13 @@ bool contains_halt(const MockDcd &ops, std::uint8_t address) {
                        });
 }
 
-/// 最近一次匹配地址/长度的传输下标；没有返回 npos
-std::size_t find_last_xfer(const MockDcd &ops, std::uint8_t address, std::int32_t length = -1) {
+/// 最近一次匹配地址/长度/阶段的传输下标；没有返回 npos
+std::size_t find_last_xfer(const MockDcd &ops, std::uint8_t address, std::int32_t length = -1,
+                           int kind = -1) {
     for (std::size_t i = ops.xfers.size(); i > 0; --i) {
         const auto &xfer = ops.xfers[i - 1];
-        if (xfer.address == address && (length < 0 || xfer.length == static_cast<std::uint16_t>(length))) {
+        if (xfer.address == address && (length < 0 || xfer.length == static_cast<std::uint16_t>(length)) &&
+            (kind < 0 || static_cast<int>(xfer.kind) == kind)) {
             return i - 1;
         }
     }
@@ -308,8 +326,8 @@ TEST(TestDcdGadget, GetDeviceDescriptorIsWrittenToEp0) {
 
     fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0100, 0, 18);
 
-    EXPECT_EQ(count_xfers(fixture.ops, 0x80), 1u);
-    const auto index = find_last_xfer(fixture.ops, 0x80);
+    ASSERT_EQ(count_xfers(fixture.ops, 0x80), 1u);
+    const auto index = find_last_xfer(fixture.ops, 0x80, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     const auto &data = fixture.ops.xfers[index].data;
     ASSERT_EQ(data.size(), 18u);
@@ -319,7 +337,8 @@ TEST(TestDcdGadget, GetDeviceDescriptorIsWrittenToEp0) {
     // IN 数据阶段完成后才发状态 OUT ZLP
     fixture.gadget->post_xfer_complete(0x80, 18, 0);
     fixture.poll();
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0), std::string::npos);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
@@ -332,26 +351,44 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
     EXPECT_TRUE(contains(fixture.ops.opened, 0x81));
     EXPECT_TRUE(contains(fixture.ops.opened, 0x02));
     EXPECT_GE(fixture.ops.close_all_calls, 1);
-    // 无数据请求的状态阶段是 IN ZLP
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
-    // OUT 端点立即挂接收缓冲
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x02), std::string::npos);
-    // IN 端点在等设备模型产出数据，此时不应有硬件发送
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data)),
+              std::string::npos);
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 0u);
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, SetAddressDelegatesStatusToDcd) {
+TEST(TestDcdGadget, SetAddressBeforeStatusByDefault) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    const auto xfers_before = fixture.ops.xfers.size();
 
     fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetAddress), 0x87, 0, 0);
 
     ASSERT_EQ(fixture.ops.addresses.size(), 1u);
     EXPECT_EQ(fixture.ops.addresses[0], 7u); // 只保留 7 位地址
-    // DCD 自己负责状态阶段，DcdGadget 不能额外发 ep_xfer
-    EXPECT_EQ(fixture.ops.xfers.size(), xfers_before);
+    // 默认 address_before_status=true：先改地址，再发状态
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
+}
+
+TEST(TestDcdGadget, SetAddressAfterStatusWhenCapabilitySaysSo) {
+    DcdFixture fixture(true, false, DcdCapabilities{.per_endpoint_close = false,
+                                                    .address_before_status = false});
+    ASSERT_FALSE(fixture.ec);
+
+    fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetAddress), 7, 0, 0);
+
+    // 先发状态，地址还没应用
+    EXPECT_TRUE(fixture.ops.addresses.empty());
+    ASSERT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
+
+    // 状态阶段完成后才应用地址
+    fixture.gadget->post_xfer_complete(0x80, 0, 0);
+    fixture.poll();
+    ASSERT_EQ(fixture.ops.addresses.size(), 1u);
+    EXPECT_EQ(fixture.ops.addresses[0], 7u);
 }
 
 TEST(TestDcdGadget, ClearConfigurationClosesEndpoints) {
@@ -363,7 +400,25 @@ TEST(TestDcdGadget, ClearConfigurationClosesEndpoints) {
     fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 0, 0, 0);
 
     EXPECT_GT(fixture.ops.close_all_calls, close_all_before);
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
+}
+
+TEST(TestDcdGadget, PerEndpointCloseUsesEpCloseInsteadOfCloseAll) {
+    DcdFixture fixture(true, true, DcdCapabilities{.per_endpoint_close = true,
+                                                   .address_before_status = true});
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+    EXPECT_EQ(fixture.ops.close_all_calls, 0);
+
+    fixture.send_setup(0x01, static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0, 0);
+
+    // 只关闭并重建该接口，不碰 close_all
+    EXPECT_TRUE(contains(fixture.ops.closed, 0x81));
+    EXPECT_TRUE(contains(fixture.ops.closed, 0x02));
+    EXPECT_TRUE(contains(fixture.ops.opened, 0x83));
+    EXPECT_TRUE(contains(fixture.ops.opened, 0x04));
+    EXPECT_EQ(fixture.ops.close_all_calls, 0);
 }
 
 TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
@@ -372,7 +427,8 @@ TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
 
     // vendor 类型、接口 recipient 的 OUT 控制请求，数据阶段 4 字节
     fixture.send_setup(0x41, 0x01, 0, 0, 4);
-    ASSERT_NE(find_last_xfer(fixture.ops, 0x00, 4), std::string::npos);
+    ASSERT_NE(find_last_xfer(fixture.ops, 0x00, 4, static_cast<int>(XferKind::Data)),
+              std::string::npos);
 
     fixture.complete_out({0x01, 0x02, 0x03, 0x04});
 
@@ -383,9 +439,9 @@ TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
     EXPECT_EQ(xfer.setup_req->request, 0x01);
     EXPECT_EQ(xfer.data, (std::vector<std::uint8_t>{0x01, 0x02, 0x03, 0x04}));
 
-    // read() 取走即应答，下一次 poll 走状态阶段
     fixture.poll();
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
@@ -396,7 +452,6 @@ TEST(TestDcdGadget, ControlOutTransferFailureStalls) {
 
     fixture.send_setup(0x41, 0x01, 0, 0, 4);
 
-    ASSERT_FALSE(fixture.ops.halts.empty());
     EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
     EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
 }
@@ -417,13 +472,11 @@ TEST(TestDcdGadget, OutAndInDataPlane) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
-    const auto index = find_last_xfer(fixture.ops, 0x81);
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     EXPECT_EQ(fixture.ops.xfers[index].data, payload);
     EXPECT_EQ(fixture.ops.xfers[index].length, payload.size());
 
-    // 硬件发送完成后再向设备模型要下一笔数据
     fixture.gadget->post_xfer_complete(0x81, static_cast<std::uint16_t>(payload.size()), 0);
     fixture.poll();
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
@@ -438,19 +491,14 @@ TEST(TestDcdGadget, InTransferMultipleOfPacketSizeSendsZlp) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
-    auto index = find_last_xfer(fixture.ops, 0x81);
-    EXPECT_EQ(fixture.ops.xfers[index].length, 64u);
+    auto index = find_last_xfer(fixture.ops, 0x81, 64, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
 
-    // 数据完成后单独发一个 ZLP
     fixture.gadget->post_xfer_complete(0x81, 64, 0);
     fixture.poll();
-    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
-    index = find_last_xfer(fixture.ops, 0x81);
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(fixture.ops.xfers[index].length, 0u);
+    index = find_last_xfer(fixture.ops, 0x81, 0, static_cast<int>(XferKind::Zlp));
+    EXPECT_NE(index, std::string::npos);
 
-    // ZLP 完成后才向设备模型要下一笔
     fixture.gadget->post_xfer_complete(0x81, 0, 0);
     fixture.poll();
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
@@ -626,25 +674,24 @@ TEST(TestDcdGadget, ControlInDataReachesEp0) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    const auto index = find_last_xfer(fixture.ops, 0x80);
+    const auto index = find_last_xfer(fixture.ops, 0x80, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     EXPECT_EQ(fixture.ops.xfers[index].data, payload);
 
     fixture.gadget->post_xfer_complete(0x80, 4, 0);
     fixture.poll();
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0), std::string::npos);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0, static_cast<int>(XferKind::Status)),
+              std::string::npos);
 }
 
 TEST(TestDcdGadget, SetupWhileControlBusyStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
-    // 先挂起一笔 vendor IN 控制请求
     fixture.send_setup(0xC1, 0x01, 0, 0, 4);
     PipeXfer xfer;
     ASSERT_TRUE(fixture.pipe->read(xfer, 200));
 
-    // 上一笔没完成时再来 SETUP：STALL 并丢弃前一笔
     fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0100, 0, 18);
     EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
     EXPECT_TRUE(contains_halt(fixture.ops, 0x80));

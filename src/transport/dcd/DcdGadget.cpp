@@ -189,6 +189,7 @@ private:
     void handle_control_completion(PendingTransfer &pending);
     void send_status(std::uint8_t address);
     void stall_ep0();
+    bool send_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length, XferKind kind);
 
     void submit_in(EndpointRuntime &runtime);
     void submit_out(EndpointRuntime &runtime, std::uint16_t actual_length);
@@ -206,6 +207,8 @@ private:
 
     void enable_endpoint(const device_core::EndpointBinding &binding);
     void teardown_all_endpoints();
+    void teardown_interface_endpoints(std::uint8_t interface_number);
+    void cancel_runtime_transfer(EndpointRuntime &runtime);
     void rebuild_endpoints();
     [[nodiscard]] EndpointRuntime *find_runtime(std::uint8_t address);
 
@@ -218,6 +221,7 @@ private:
     std::shared_ptr<UsbDevice> device_;
     DcdOps &ops_;
     DcdGadgetOptions options_;
+    DcdCapabilities capabilities_{};
 
     std::uint8_t current_configuration_ = 0;
     ControlPhase control_phase_ = ControlPhase::Idle;
@@ -226,6 +230,9 @@ private:
     /// 已发起状态阶段：完成事件可能被硬件过滤，也可能晚到，需要能识别并忽略
     bool control_status_pending_ = false;
     std::uint8_t control_status_address_ = 0;
+    /// address_before_status=false 时，等状态阶段完成后再应用地址
+    bool pending_set_address_ = false;
+    std::uint8_t pending_set_address_value_ = 0;
     bool overflow_reported_ = false;
 
     std::atomic<bool> started_{false};
@@ -291,7 +298,9 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
     control_phase_ = ControlPhase::Idle;
     control_pending_id_ = 0;
     control_status_pending_ = false;
+    pending_set_address_ = false;
     stop_requested_.store(false, std::memory_order_release);
+    capabilities_ = ops_.capabilities();
     {
         std::lock_guard lock(pending_mutex_);
         pending_.clear();
@@ -400,7 +409,7 @@ void DcdGadget::Impl::handle_setup(const std::uint8_t *setup_bytes) {
         control_buffer_.clear();
         control_buffer_.resize(setup.length);
         control_phase_ = ControlPhase::OutData;
-        if (!ops_.ep_xfer(0x00, control_buffer_.data(), setup.length)) {
+        if (!send_xfer(0x00, control_buffer_.data(), setup.length, XferKind::Data)) {
             SPDLOG_ERROR("dcd: EP0 OUT 数据阶段启动失败");
             control_phase_ = ControlPhase::Idle;
             stall_ep0();
@@ -416,8 +425,12 @@ void DcdGadget::Impl::handle_ep0_xfer_complete(std::uint8_t address, std::uint16
                                                std::int32_t status) {
     if (control_status_pending_ && control_phase_ == ControlPhase::Idle &&
         address == control_status_address_) {
-        // 某些后端会报告状态阶段完成；已经处理过的控制传输，直接忽略
         control_status_pending_ = false;
+        if (pending_set_address_) {
+            // address_before_status=false：状态阶段完成后才应用地址
+            pending_set_address_ = false;
+            ops_.set_address(pending_set_address_value_);
+        }
         return;
     }
 
@@ -522,8 +535,9 @@ void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
                 control_buffer_.resize(setup.length);
             }
             control_phase_ = ControlPhase::InData;
-            if (!ops_.ep_xfer(0x80, control_buffer_.empty() ? nullptr : control_buffer_.data(),
-                              static_cast<std::uint16_t>(control_buffer_.size()))) {
+            const auto kind = control_buffer_.empty() ? XferKind::Zlp : XferKind::Data;
+            if (!send_xfer(0x80, control_buffer_.empty() ? nullptr : control_buffer_.data(),
+                           static_cast<std::uint16_t>(control_buffer_.size()), kind)) {
                 SPDLOG_DEBUG("dcd: EP0 IN 数据阶段启动失败");
                 control_phase_ = ControlPhase::Idle;
                 stall_ep0();
@@ -535,10 +549,17 @@ void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
             apply_standard_endpoint_changes(setup);
             control_phase_ = ControlPhase::Idle;
             if (device_core::is_set_address(setup)) {
-                // DCD 自己改地址并发送状态 ZLP，DcdGadget 不再补状态阶段
-                control_status_pending_ = true;
-                control_status_address_ = 0x80;
-                ops_.set_address(static_cast<std::uint8_t>(setup.value & 0x7F));
+                const auto new_address = static_cast<std::uint8_t>(setup.value & 0x7F);
+                if (capabilities_.address_before_status) {
+                    ops_.set_address(new_address);
+                    send_status(0x80);
+                }
+                else {
+                    // 状态阶段完成后再改地址；后端必须上报这次状态完成
+                    pending_set_address_ = true;
+                    pending_set_address_value_ = new_address;
+                    send_status(0x80);
+                }
             }
             else {
                 send_status(0x80);
@@ -554,13 +575,18 @@ void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
 }
 
 void DcdGadget::Impl::send_status(std::uint8_t address) {
-    if (!ops_.ep_xfer(address, nullptr, 0)) {
+    if (!send_xfer(address, nullptr, 0, XferKind::Status)) {
         SPDLOG_DEBUG("dcd: EP0 状态阶段启动失败（0x{:02x}）", address);
         control_status_pending_ = false;
         return;
     }
     control_status_pending_ = true;
     control_status_address_ = address;
+}
+
+bool DcdGadget::Impl::send_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length,
+                                XferKind kind) {
+    return ops_.ep_xfer(DcdXfer{.address = address, .buffer = buffer, .length = length, .kind = kind});
 }
 
 void DcdGadget::Impl::stall_ep0() {
@@ -574,6 +600,7 @@ void DcdGadget::Impl::stall_ep0() {
     }
     control_phase_ = ControlPhase::Idle;
     control_status_pending_ = false;
+    pending_set_address_ = false;
     ops_.ep_set_halt(0x00, true);
     ops_.ep_set_halt(0x80, true);
 }
@@ -613,7 +640,7 @@ void DcdGadget::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t a
     if (runtime->endpoint.is_in()) {
         if (runtime->zlp_pending) {
             runtime->zlp_pending = false;
-            runtime->hw_in_flight = ops_.ep_xfer(address, nullptr, 0);
+            runtime->hw_in_flight = send_xfer(address, nullptr, 0, XferKind::Zlp);
             if (!runtime->hw_in_flight) {
                 SPDLOG_ERROR("dcd: IN 端点 0x{:02x} ZLP 启动失败", address);
                 stop_requested_.store(true, std::memory_order_release);
@@ -774,10 +801,11 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
 
     runtime->zlp_pending = device_core::needs_zero_length_packet(runtime->buffer.size(),
                                                                  runtime->endpoint.max_packet_size);
-    runtime->hw_in_flight = ops_.ep_xfer(
+    const auto kind = runtime->buffer.empty() ? XferKind::Zlp : XferKind::Data;
+    runtime->hw_in_flight = send_xfer(
             runtime->endpoint.address,
             runtime->buffer.empty() ? nullptr : runtime->buffer.data(),
-            static_cast<std::uint16_t>(runtime->buffer.size()));
+            static_cast<std::uint16_t>(runtime->buffer.size()), kind);
     if (!runtime->hw_in_flight) {
         SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 启动传输失败", runtime->endpoint.address);
         stop_requested_.store(true, std::memory_order_release);
@@ -828,8 +856,8 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
     size = std::min<std::size_t>(size, 0xFFFF);
     size -= size % packet;
     runtime.buffer.resize(size);
-    runtime.hw_in_flight = ops_.ep_xfer(runtime.endpoint.address, runtime.buffer.data(),
-                                        static_cast<std::uint16_t>(size));
+    runtime.hw_in_flight = send_xfer(runtime.endpoint.address, runtime.buffer.data(),
+                                     static_cast<std::uint16_t>(size), XferKind::Data);
     if (!runtime.hw_in_flight) {
         SPDLOG_ERROR("dcd: OUT 端点 0x{:02x} 启动接收失败", runtime.endpoint.address);
         stop_requested_.store(true, std::memory_order_release);
@@ -862,22 +890,45 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     }
 }
 
+void DcdGadget::Impl::cancel_runtime_transfer(EndpointRuntime &runtime) {
+    if (runtime.pending_id != 0) {
+        const std::uint32_t id = runtime.pending_id;
+        runtime.pending_id = 0;
+        runtime.waiting_model = false;
+        remove_pending(id);
+        if (device_ && device_->handler) {
+            device_->handler->cancel_transfer(id, 0);
+        }
+    }
+    runtime.hw_in_flight = false;
+    runtime.zlp_pending = false;
+}
+
 void DcdGadget::Impl::teardown_all_endpoints() {
     for (auto &runtime: endpoints_) {
-        if (runtime.pending_id != 0) {
-            const std::uint32_t id = runtime.pending_id;
-            runtime.pending_id = 0;
-            runtime.waiting_model = false;
-            remove_pending(id);
-            if (device_ && device_->handler) {
-                device_->handler->cancel_transfer(id, 0);
-            }
-        }
-        runtime.hw_in_flight = false;
-        runtime.zlp_pending = false;
+        cancel_runtime_transfer(runtime);
     }
-    ops_.ep_close_all();
+    if (capabilities_.per_endpoint_close) {
+        for (auto &runtime: endpoints_) {
+            ops_.ep_close(runtime.endpoint.address);
+        }
+    }
+    else {
+        ops_.ep_close_all();
+    }
     endpoints_.clear();
+}
+
+void DcdGadget::Impl::teardown_interface_endpoints(std::uint8_t interface_number) {
+    for (auto it = endpoints_.begin(); it != endpoints_.end();) {
+        if (it->interface_number != interface_number) {
+            ++it;
+            continue;
+        }
+        cancel_runtime_transfer(*it);
+        ops_.ep_close(it->endpoint.address);
+        it = endpoints_.erase(it);
+    }
 }
 
 void DcdGadget::Impl::rebuild_endpoints() {
@@ -908,9 +959,19 @@ void DcdGadget::Impl::apply_standard_endpoint_changes(const SetupPacket &setup) 
             rebuild_endpoints();
             return;
         case device_core::EndpointChange::Kind::SetInterface:
-            // DCD 后端只保证 ep_close_all（DWC2 没有单端点 close），所以切
-            // alt setting 也走全量重建：其他接口的端点会短暂重建
-            rebuild_endpoints();
+            if (capabilities_.per_endpoint_close) {
+                teardown_interface_endpoints(change.interface_number);
+                if (current_configuration_ != 0) {
+                    for (const auto &binding: device_core::collect_interface_endpoints(
+                                 *device_, change.interface_number)) {
+                        enable_endpoint(binding);
+                    }
+                }
+            }
+            else {
+                // 只支持 close_all 的后端：全量重建，其他接口的端点也会短暂重建
+                rebuild_endpoints();
+            }
             return;
         case device_core::EndpointChange::Kind::SetEndpointHalt:
             update_endpoint_halt(change.endpoint_address, change.halt);
@@ -978,6 +1039,7 @@ void DcdGadget::Impl::reset_to_default() {
     control_phase_ = ControlPhase::Idle;
     control_pending_id_ = 0;
     control_status_pending_ = false;
+    pending_set_address_ = false;
 }
 
 void DcdGadget::Impl::post_setup(const std::uint8_t *setup_bytes) {

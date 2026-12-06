@@ -9,6 +9,41 @@
 namespace usbipdcpp::dcd {
 
 /**
+ * @brief 一次 EP0 传输的阶段
+ */
+enum class XferKind : std::uint8_t {
+    Data,   ///< 数据阶段（数据端点也用它）
+    Status, ///< 控制传输的状态阶段
+    Zlp     ///< 零长度数据包（控制 IN 的空数据，或数据后的补零）
+};
+
+/**
+ * @brief 后端控制器能力
+ */
+struct DcdCapabilities {
+    /// 支持 ep_close(address) 逐端点关闭；false 时只用 ep_close_all
+    bool per_endpoint_close = false;
+    /**
+     * SET_ADDRESS 是否必须先应用地址再发状态阶段。
+     *
+     * false 表示必须等状态阶段完成后再调用 set_address；此时后端必须上报
+     * SET_ADDRESS 的状态阶段完成事件（EP0 IN，地址 0x80），否则地址不会生效。
+     */
+    bool address_before_status = true;
+};
+
+/**
+ * @brief 一次传输请求
+ */
+struct DcdXfer {
+    std::uint8_t address = 0;
+    /// 数据缓冲；IN 由 DCD 读取，OUT 由 DCD 写入。必须保持有效到完成事件
+    std::uint8_t *buffer = nullptr;
+    std::uint16_t length = 0;
+    XferKind kind = XferKind::Data;
+};
+
+/**
  * @brief MCU USB 设备控制器（DCD）需要实现的最小硬件接口
  *
  * 语义对齐 TinyUSB 的 DCD：传输统一用 ep_xfer 启动，完成通过
@@ -25,6 +60,11 @@ namespace usbipdcpp::dcd {
 class USBIPDCPP_DCD_API DcdOps {
 public:
     virtual ~DcdOps() = default;
+
+    /// 控制器能力；DcdGadget 按它选择关闭端点和 SET_ADDRESS 的时序
+    virtual DcdCapabilities capabilities() const {
+        return {};
+    }
 
     /**
      * @brief 初始化控制器并设置设备速度
@@ -45,11 +85,11 @@ public:
     }
 
     /**
-     * @brief 切换设备地址，并由 DCD 自己完成 SET_ADDRESS 的状态阶段
+     * @brief 切换设备地址（只改地址，不发送状态阶段）
      * @param address 新地址（不含方向位）
      *
-     * 与 TinyUSB 的 dcd_set_address 语义一致：DCD 负责改地址并发送状态 ZLP；
-     * DcdGadget 不会在这之后再发一次状态阶段。
+     * 状态阶段由 DcdGadget 统一发送；调用时机由
+     * DcdCapabilities::address_before_status 决定。
      */
     virtual void set_address(std::uint8_t address) = 0;
 
@@ -61,23 +101,29 @@ public:
     virtual bool ep_open(const UsbEndpoint &endpoint) = 0;
 
     /**
+     * @brief 关闭单个数据端点并中止其传输
+     * @param address 端点地址
+     *
+     * 只在 capabilities().per_endpoint_close 为 true 时调用。
+     */
+    virtual void ep_close(std::uint8_t address) {
+        (void) address;
+    }
+
+    /**
      * @brief 关闭所有非控制端点，并中止它们的在途传输
      *
-     * 对应 TinyUSB 的 dcd_edpt_close_all。部分移植（如 DWC2）只有这个接口，
-     * 没有按端点单独关闭的版本，DcdGadget 在重建端点时统一走这里。
+     * 对应 TinyUSB 的 dcd_edpt_close_all；只支持逐端点关闭的后端在这里
+     * 遍历自己打开过的端点即可。
      */
     virtual void ep_close_all() = 0;
 
     /**
      * @brief 启动一次传输（EP0 和数据端点共用）
-     * @param address 端点地址（含方向位）
-     * @param buffer 数据缓冲；IN 方向由 DCD 读取，OUT 方向由 DCD 写入。
-     *               buffer 必须保持有效、内容不变，直到对应的完成事件被投递；
-     *               length 为 0 时表示零长度包（ZLP）
-     * @param length 字节数
+     * @param xfer 传输请求；kind 区分数据/状态/ZLP，buffer 必须保持有效到完成事件
      * @return 成功启动返回 true
      */
-    virtual bool ep_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) = 0;
+    virtual bool ep_xfer(const DcdXfer &xfer) = 0;
 
     /**
      * @brief 设置/清除端点的 STALL
