@@ -9,6 +9,8 @@
 #include <asio/ip/tcp.hpp>
 #include <spdlog/spdlog.h>
 
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+
 #include "Session.h"
 
 namespace usbipdcpp::usbredir {
@@ -24,6 +26,43 @@ public:
     void set_device(std::shared_ptr<UsbDevice> device) {
         std::lock_guard lock(mutex_);
         device_ = std::move(device);
+        device_removed_.store(false, std::memory_order_release);
+    }
+
+    void set_device_removed_callback(DeviceRemovedCallback callback) {
+        std::lock_guard lock(mutex_);
+        removed_callback_ = std::move(callback);
+    }
+
+    void notify_device_removed() {
+        std::shared_ptr<UsbDevice> device;
+        DeviceRemovedCallback callback;
+        {
+            std::lock_guard lock(mutex_);
+            device = device_;
+            callback = removed_callback_;
+        }
+        if (!device || !device->handler) {
+            return;
+        }
+        // hotplug 和传输错误路径可能同时发现同一台设备，只处理一次
+        if (device_removed_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+
+        device->handler->on_device_removed();
+        device->handler->trigger_session_stop();
+
+        if (callback) {
+            // 回调通常是用户在事件线程里做通知，不能让异常穿出去
+            try {
+                callback();
+            } catch (const std::exception &e) {
+                SPDLOG_ERROR("usbredir: 设备移除回调异常: {}", e.what());
+            } catch (...) {
+                SPDLOG_ERROR("usbredir: 设备移除回调异常（未知类型）");
+            }
+        }
     }
 
     usbipdcpp::error_code start(const asio::ip::tcp::endpoint &endpoint) {
@@ -149,6 +188,11 @@ private:
                 session_thread_ = std::thread([this, session] {
                     session->run();
                     session_finished_.store(true, std::memory_order_release);
+                    // 没有 hotplug 的平台靠传输错误发现 NO_DEVICE：会话收尾时
+                    // 再走一次统一通知（hotplug 已通知过时会被去重）
+                    if (device_ && device_->handler && device_->handler->is_device_removed()) {
+                        notify_device_removed();
+                    }
                 });
             }
         }
@@ -164,6 +208,8 @@ private:
 
     mutable std::mutex mutex_;
     std::shared_ptr<UsbDevice> device_;
+    DeviceRemovedCallback removed_callback_;
+    std::atomic<bool> device_removed_{false};
     asio::io_context io_;
     std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
     std::thread accept_thread_;
@@ -181,6 +227,14 @@ Server::~Server() = default;
 
 void Server::set_device(std::shared_ptr<UsbDevice> device) {
     impl_->set_device(std::move(device));
+}
+
+void Server::set_device_removed_callback(DeviceRemovedCallback callback) {
+    impl_->set_device_removed_callback(std::move(callback));
+}
+
+void Server::notify_device_removed() {
+    impl_->notify_device_removed();
 }
 
 usbipdcpp::error_code Server::start(const asio::ip::tcp::endpoint &endpoint) {

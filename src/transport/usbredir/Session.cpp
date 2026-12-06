@@ -637,6 +637,11 @@ bool Session::submit_transfer(const std::shared_ptr<TransferContext> &context,
         if (context->is_stream) {
             stream_finished(context->stream);
         }
+        // 物理设备已拔出：不再等主机主动断开，直接结束会话，
+        // 由 Server 的会话收尾统一通知应用
+        if (device_->handler->is_device_removed()) {
+            stop();
+        }
         return false;
     }
     return true;
@@ -820,6 +825,12 @@ void Session::submit(TransferCompletion &&completion) {
         stream_finished(context->stream);
     }
     wake_writer();
+
+    // 异步完成返回 NO_DEVICE 时 handler 已标记设备移除：结束会话，
+    // 由 Server 的会话收尾统一通知应用
+    if (device_->handler->is_device_removed()) {
+        stop();
+    }
 }
 
 void Session::stop_transfer() {

@@ -72,6 +72,11 @@ if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device AND CMAKE_SYST
     target_link_libraries(test_usbredir PRIVATE usbipdcpp_usbredir usbipdcpp_virtual_device ${USBREDIRPARSER_LIBRARY})
     target_include_directories(test_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
 endif ()
+# 设备移除通知：handler 标记、会话停止、应用回调、重复通知去重
+if (TARGET usbipdcpp_usbredir)
+    add_test_file(test_usbredir_removal)
+    target_link_libraries(test_usbredir_removal PRIVATE usbipdcpp_usbredir)
+endif ()
 add_usbip_test_file(test_generic_transfer)
 add_usbip_test_file(test_transfer_direction)
 add_test_file(test_reuse_map)
