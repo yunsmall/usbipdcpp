@@ -23,9 +23,9 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include <miniaudio.h>
 
-using namespace usbipdcpp::device;
-
 namespace usbipdcpp {
+
+using namespace usbipdcpp::device;
 
 AudioFileSource::AudioFileSource(std::string path, std::vector<std::uint32_t> sample_rates, bool loop) :
     path(std::move(path)), sample_rates(std::move(sample_rates)), loop(loop) {

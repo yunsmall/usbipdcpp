@@ -6,9 +6,11 @@
 
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
 
-using namespace usbipdcpp::device;
-
 namespace usbipdcpp {
+
+// 放在命名空间内：全局 using 会让 macOS AudioToolbox 头里的 AudioFormatInfo
+// 与本库同名类型冲突
+using namespace usbipdcpp::device;
 
 /// 音频文件音源（基于 miniaudio，支持 WAV/MP3/FLAC/OGG Vorbis 等）。
 /// mock_audio 示例私有类（2024-08 从虚拟设备库搬入），依赖 miniaudio（单头文件库，

@@ -7,9 +7,9 @@
 #include <miniaudio.h>
 #include <spdlog/spdlog.h>
 
-using namespace usbipdcpp::device;
-
 namespace usbipdcpp {
+
+using namespace usbipdcpp::device;
 
 PlaybackSink::PlaybackSink(std::string device_name) : device_name(std::move(device_name)) {
     device = new ma_device{};

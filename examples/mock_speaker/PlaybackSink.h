@@ -8,11 +8,13 @@
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 
-using namespace usbipdcpp::device;
-
 struct ma_device; // 前置声明（miniaudio 的 typedef 在全局命名空间）：头文件不暴露 miniaudio 类型
 
 namespace usbipdcpp {
+
+// 放在命名空间内：全局 using 会让 macOS AudioToolbox 头里的 AudioFormatInfo
+// 与本库同名类型冲突
+using namespace usbipdcpp::device;
 
 /// 本机声卡播放音频汇（基于 miniaudio，拉模型回调从环形缓冲取数据填声卡，
 /// 缓冲不足时填静音）。采样率/声道协商变化时重启播放设备，重采样由声卡驱动处理。
