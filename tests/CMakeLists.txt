@@ -69,6 +69,9 @@ endif ()
 if (TARGET usbipdcpp_dcd AND TARGET usbipdcpp_virtual_device)
     add_test_file(test_dcd_gadget)
     target_link_libraries(test_dcd_gadget PRIVATE usbipdcpp_dcd usbipdcpp_virtual_device)
+    # 具体虚拟设备（UAC/UVC）在 DCD 上的集成测试：设备类知识不进 DCD 契约测试
+    add_test_file(test_dcd_virtual_devices)
+    target_link_libraries(test_dcd_virtual_devices PRIVATE usbipdcpp_dcd usbipdcpp_virtual_device)
 endif ()
 
 # ==================== usbredir ====================

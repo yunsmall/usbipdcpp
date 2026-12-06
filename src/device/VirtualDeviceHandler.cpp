@@ -294,9 +294,15 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
     // usb_reset_device）。设备级状态（配置、接口 alt、halt、特性位）因此
     // 跨会话保留；新主机枚举时发 SET_CONFIGURATION，标准请求路径会按
     // USB 2.0 §9.1.1.5/§9.6.5 把接口复位到 alt 0 并清 halt。
-    // 这里只负责会话资源：绑定 responder、启动调度器、通知接口重建通道。
-    if (use_transfer_scheduler) {
-        transfer_scheduler.start();
+    // 会话资源：绑定 responder、按传输层声明的节拍来源选择等时服务方式、
+    // 通知接口重建通道。
+    // 硬件节拍（DCD/raw-gadget）由控制器按 SOF 驱动，设备栈不能再叠加软件
+    // 延迟，否则每帧都会被推迟一拍；只有没有帧时钟的后端才启动调度线程
+    software_pacer_started = use_transfer_scheduler && requested_iso_pacing == IsoPacing::Software;
+    active_iso_pacer = software_pacer_started ? static_cast<IsoPacer *>(&software_iso_pacer)
+                                              : static_cast<IsoPacer *>(&hardware_iso_pacer);
+    if (software_pacer_started) {
+        software_iso_pacer.start();
     }
     for (std::size_t index = 0; index < interface_handlers.size(); ++index) {
         auto *handler = interface_handlers[index].get();
@@ -309,8 +315,9 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
             // processor（如 UAC 的 process_iso_in/out），先让接口
             // on_disconnection 清状态会让它们读到半清理状态（正常断连路径
             // 也是这个顺序，见 on_disconnection）
-            if (use_transfer_scheduler) {
-                transfer_scheduler.stop();
+            if (software_pacer_started) {
+                software_iso_pacer.stop();
+                software_pacer_started = false;
             }
             // 子接口连接建立失败：回滚前面已成功建连的接口（它们可能已启动
             // 发送线程，不通知断开会留下运行中的线程，析构时 join 卡死），
@@ -334,8 +341,9 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
 void VirtualDeviceHandler::on_disconnection(error_code &ec) {
     // 先停设备级传输调度器（丢弃未完成 URB、停线程）：调度线程可能正在调
     // responder->submit_ret_submit，join 必须在基类清 session 指针之前完成
-    if (use_transfer_scheduler) {
-        transfer_scheduler.stop();
+    if (software_pacer_started) {
+        software_iso_pacer.stop();
+        software_pacer_started = false;
     }
     for (auto &holder: interface_handlers) {
         if (auto *handler = holder.get()) {
@@ -949,7 +957,7 @@ CancelResult VirtualDeviceHandler::cancel_transfer(std::uint32_t transfer_id, st
     // 的应答，传输适配器无法把它们对应回一条取消操作。
     // 同步取消成功时不会再产生完成消息，适配器直接回取消应答。
     (void) cancel_token; // 同步取消没有完成消息，令牌无需回传
-    if (use_transfer_scheduler && transfer_scheduler.cancel(transfer_id)) {
+    if (active_iso_pacer->cancel(transfer_id)) {
         return CancelResult::Cancelled;
     }
     for (auto &holder: interface_handlers) {

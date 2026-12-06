@@ -10,6 +10,7 @@
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/utils/SmallVector.h"
 #include "usbipdcpp/utils/StringPool.h"
+#include "usbipdcpp/device/IsoPacer.h"
 #include "usbipdcpp/device/TransferScheduler.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/VirtualDeviceTransferOperator.h"
@@ -135,10 +136,20 @@ public:
 
     CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
 
-    /// 访问设备级传输调度器（vudc 等价物，见 TransferScheduler）。
-    /// 等时等需要按帧节奏响应的传输由 handler 提交给它调度
-    TransferScheduler &get_transfer_scheduler() {
-        return transfer_scheduler;
+    /**
+     * @brief 声明本会话的等时节拍来源
+     * @param pacing 软件模拟或硬件帧时钟
+     *
+     * 传输后端在 on_new_connection 之前调用。硬件节拍下即使设备声明需要
+     * 软件节拍，也不会启动调度线程：节拍由控制器负责。
+     */
+    void set_iso_pacing(IsoPacing pacing) override {
+        requested_iso_pacing = pacing;
+    }
+
+    /// 当前会话生效的等时节拍实现（软件模拟或硬件直通）
+    IsoPacer &get_iso_pacer() {
+        return *active_iso_pacer;
     }
 
     /**
@@ -152,9 +163,9 @@ public:
         return static_cast<UsbSpeed>(handle_device.speed);
     }
 
-    /// 启用/禁用设备级传输调度器（默认禁用：不需要调度器的设备不启动
-    /// 调度线程，避免无谓开销）。需要等时等帧节奏传输的派生类在构造时
-    /// 调用此函数启用，调度器随连接建立/断开自动启动/停止
+    /// 声明设备在软件节拍下需要延迟调度（默认不需要：UAC 等时流在构造
+    /// 设备时打开）。是否真的启用还取决于传输层声明的 IsoPacing——硬件
+    /// 节拍下调度线程不会启动
     void set_use_transfer_scheduler(bool enable) {
         use_transfer_scheduler = enable;
     }
@@ -482,10 +493,18 @@ protected:
 
     Version usb_version;
 
-    /// 设备级传输调度器：连接建立时启动、断开时停止（生命周期见
-    /// on_new_connection / on_disconnection），所有接口共享
+    /// 设备级软件节拍调度器：只有软件节拍生效且设备需要时才启动
     TransferScheduler transfer_scheduler;
-    /// 是否启用 transfer_scheduler（默认关，见 set_use_transfer_scheduler）
+    SoftwareIsoPacer software_iso_pacer{transfer_scheduler};
+    /// 硬件节拍无状态，所有会话共用一个实例
+    HardwareIsoPacer hardware_iso_pacer;
+    /// 当前会话生效的节拍实现；连接建立时按传输层声明选择
+    IsoPacer *active_iso_pacer = &hardware_iso_pacer;
+    /// 传输层声明的节拍来源（默认软件，兼容未声明该能力的调用方）
+    IsoPacing requested_iso_pacing = IsoPacing::Software;
+    /// 软件节拍线程是否已启动：硬件节拍下即使设备需要软件节拍也不会启动
+    bool software_pacer_started = false;
+    /// 设备在软件节拍下是否需要延迟调度（见 set_use_transfer_scheduler）
     bool use_transfer_scheduler = false;
 
     /// 设备 GET_STATUS 状态字（bit0 self-powered、bit1 remote wakeup、

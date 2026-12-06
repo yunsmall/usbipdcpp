@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/IsoPacing.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/type.h"
 
@@ -44,6 +45,18 @@ public:
      */
     virtual void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
                              usbipdcpp::error_code &ec) = 0;
+
+    /**
+     * @brief 声明本会话的等时节拍来源
+     * @param pacing 软件模拟或硬件帧时钟
+     *
+     * 由传输后端在 on_new_connection 之前调用；每次会话重建都要重新声明，
+     * 同一个设备先后挂到不同后端时必须按当前后端切换。默认按 Software
+     * 处理，兼容没有声明该能力的调用方。
+     */
+    virtual void set_iso_pacing(IsoPacing pacing) {
+        (void) pacing;
+    }
 
     /**
      * @brief 新的客户端连接时会调这个函数，可以阻塞。子类实现时请在函数开头调用这个函数

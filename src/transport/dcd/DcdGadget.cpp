@@ -122,6 +122,8 @@ struct PendingTransfer {
 struct EndpointRuntime {
     UsbEndpoint endpoint;
     std::uint8_t interface_number = 0;
+    /// 等时端点：按帧收发单个包，不补 ZLP、不按短包结束请求
+    bool is_iso = false;
     /// 硬件上有一笔在途传输（数据或 ZLP）
     bool hw_in_flight = false;
     /// 已提交给设备模型，等完成消息
@@ -314,6 +316,9 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
 
     // 先绑会话再软连接：主机一旦看到设备，setup 就必须能交给 handler
     responder_ = std::make_unique<Responder>(*this);
+    // 控制器按 SOF 给等时节拍，设备栈只准备/消费一帧的数据；
+    // 不能再叠加软件调度延迟，否则每帧都会晚一拍
+    device_->handler->set_iso_pacing(IsoPacing::Hardware);
     device_->handler->on_new_connection(*responder_, ec);
     if (ec) {
         SPDLOG_ERROR("dcd: 设备会话建立失败：{}", ec.message());
@@ -626,6 +631,18 @@ void DcdGadget::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t a
 
     if (status != 0) {
         runtime->zlp_pending = false;
+        if (runtime->is_iso) {
+            // 等时的一帧出错只丢这一帧，不能像块传输那样升级为会话结束；
+            // 保持端点排下一帧，主机侧看到的是正常的丢包
+            SPDLOG_DEBUG("dcd: 等时端点 0x{:02x} 丢帧：{}", address, status);
+            if (runtime->endpoint.is_in()) {
+                issue_in(*runtime);
+            }
+            else {
+                issue_out(*runtime);
+            }
+            return;
+        }
         if (status == static_cast<std::int32_t>(UrbStatusType::StatusEPIPE)) {
             update_endpoint_halt(address, true);
         }
@@ -672,10 +689,29 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
     TransferRequest request{};
     request.id = id;
     request.endpoint = runtime.endpoint.address;
-    request.transfer_buffer_length =
-            std::max<std::uint32_t>(runtime.endpoint.max_packet_size, options_.in_request_length);
+    if (runtime.is_iso) {
+        // 等时 IN 由 SOF 驱动：一次只准备一帧的包，后端在下一帧发出；
+        // 不能像块传输那样一次要一大段数据，否则第一帧就会晚到
+        request.transfer_buffer_length = runtime.endpoint.max_packet_size;
+        request.number_of_packets = 1;
+        request.interval = runtime.endpoint.interval;
+        request.transfer_flags = static_cast<std::uint32_t>(TransferFlag::URB_ISO_ASAP);
+    }
+    else {
+        request.transfer_buffer_length =
+                std::max<std::uint32_t>(runtime.endpoint.max_packet_size, options_.in_request_length);
+    }
 
+    // 等时包描述符给了模型才知道这一帧的槽位大小；块传输没有描述符
+    IsoPacketDescriptor iso_packet{};
     MemoryTransferSource source;
+    if (runtime.is_iso) {
+        iso_packet.offset = 0;
+        iso_packet.length = runtime.endpoint.max_packet_size;
+        source = MemoryTransferSource(std::span<const std::byte>{},
+                                      std::span<const IsoPacketDescriptor>(&iso_packet, 1));
+    }
+
     error_code ec;
     device_->handler->receive_urb(request, source, runtime.endpoint, ec);
     if (ec) {
@@ -704,8 +740,20 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
     request.endpoint = runtime.endpoint.address;
     request.transfer_buffer_length = actual_length;
 
-    MemoryTransferSource source(std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length));
+    IsoPacketDescriptor iso_packet{};
+    if (runtime.is_iso) {
+        request.number_of_packets = 1;
+        request.interval = runtime.endpoint.interval;
+        request.transfer_flags = static_cast<std::uint32_t>(TransferFlag::URB_ISO_ASAP);
+        iso_packet.offset = 0;
+        iso_packet.length = runtime.endpoint.max_packet_size;
+        iso_packet.actual_length = actual_length;
+    }
+
+    MemoryTransferSource source(
+            std::span<const std::byte>(reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length),
+            runtime.is_iso ? std::span<const IsoPacketDescriptor>(&iso_packet, 1)
+                           : std::span<const IsoPacketDescriptor>{});
     error_code ec;
     device_->handler->receive_urb(request, source, runtime.endpoint, ec);
     if (ec) {
@@ -799,9 +847,12 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
         runtime->buffer.resize(0xFFFF);
     }
 
-    runtime->zlp_pending = device_core::needs_zero_length_packet(runtime->buffer.size(),
-                                                                 runtime->endpoint.max_packet_size);
-    const auto kind = runtime->buffer.empty() ? XferKind::Zlp : XferKind::Data;
+    if (!runtime->is_iso) {
+        runtime->zlp_pending =
+                device_core::needs_zero_length_packet(runtime->buffer.size(), runtime->endpoint.max_packet_size);
+    }
+    // 等时的空包是合法的一帧，不能补 ZLP；ZLP 只属于块/中断传输
+    const auto kind = (runtime->buffer.empty() && !runtime->is_iso) ? XferKind::Zlp : XferKind::Data;
     runtime->hw_in_flight = send_xfer(
             runtime->endpoint.address,
             runtime->buffer.empty() ? nullptr : runtime->buffer.data(),
@@ -850,11 +901,18 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
         stop_requested_.store(true, std::memory_order_release);
         return;
     }
-    // 缓冲必须是包长整数倍：DCD 以非整包结束接收时，主机的 OUT 请求会被
-    // 提前按短包完成；与 raw-gadget 后端的缓冲规则保持一致
-    std::size_t size = std::max<std::size_t>(options_.out_buffer_length, packet);
-    size = std::min<std::size_t>(size, 0xFFFF);
-    size -= size % packet;
+    std::size_t size;
+    if (runtime.is_iso) {
+        // 等时 OUT 每帧收一个包；短包是正常的一帧，不能补齐到整包
+        size = packet;
+    }
+    else {
+        // 缓冲必须是包长整数倍：DCD 以非整包结束接收时，主机的 OUT 请求会被
+        // 提前按短包完成；与 raw-gadget 后端的缓冲规则保持一致
+        size = std::max<std::size_t>(options_.out_buffer_length, packet);
+        size = std::min<std::size_t>(size, 0xFFFF);
+        size -= size % packet;
+    }
     runtime.buffer.resize(size);
     runtime.hw_in_flight = send_xfer(runtime.endpoint.address, runtime.buffer.data(),
                                      static_cast<std::uint16_t>(size), XferKind::Data);
@@ -879,6 +937,8 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     EndpointRuntime runtime;
     runtime.endpoint = binding.endpoint;
     runtime.interface_number = binding.interface_number;
+    runtime.is_iso = (binding.endpoint.attributes & 0x03) ==
+                     static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
     endpoints_.push_back(std::move(runtime));
     EndpointRuntime &raw = endpoints_.back();
 

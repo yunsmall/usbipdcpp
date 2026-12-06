@@ -649,7 +649,7 @@ void UacAudioStreamingSourceHandler::handle_isochronous_transfer(std::uint32_t s
         data_duration = std::chrono::microseconds(
                 static_cast<std::int64_t>(declared) * 1000000 / static_cast<std::int64_t>(bytes_per_second));
     }
-    device_handler->get_transfer_scheduler().submit(
+    device_handler->get_iso_pacer().submit(
             *responder, ep, EndpointAttributes::Isochronous, data_duration, seqnum, std::move(transfer),
             [this, num_iso_packets](TransferResponder &responder, const UsbEndpoint &ep, std::uint32_t seqnum,
                                     TransferHandle &&transfer) {
@@ -707,11 +707,12 @@ void UacAudioStreamingSourceHandler::process_iso_in(TransferResponder &responder
     // 调试用：ISO 响应信息（每包实际字节数分布）
     SPDLOG_TRACE("[ISO] 处理完成 seq={} num_packets={} total={}B", seqnum, num_iso_packets, total_sent);
     // 处理完自行发送（通知语义，与 handler 其他响应路径一致），再上报
-    // 完成：调度器推进串行点、服务下一个 URB（同步处理，先发后报）
+    // 完成：软件节拍下推进串行点、服务下一个 URB（同步处理，先发后报）；
+    // 硬件节拍下同端点串行由控制器完成事件保证，上报是空操作
     responder.submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_sent,
             static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
-    device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
+    device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
 }
 
 void UacAudioStreamingSourceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
@@ -1009,7 +1010,7 @@ void UacAudioStreamingSinkHandler::handle_isochronous_transfer(std::uint32_t seq
                 static_cast<std::int64_t>(declared) * 1000000 / static_cast<std::int64_t>(bytes_per_second));
         data_duration += std::chrono::microseconds(pacing_delta_us.load());
     }
-    device_handler->get_transfer_scheduler().submit(
+    device_handler->get_iso_pacer().submit(
             *responder, ep, EndpointAttributes::Isochronous, data_duration, seqnum, std::move(transfer),
             [this, num_iso_packets](TransferResponder &responder, const UsbEndpoint &ep, std::uint32_t seqnum,
                                     TransferHandle &&transfer) {
@@ -1106,11 +1107,12 @@ void UacAudioStreamingSinkHandler::process_iso_out(TransferResponder &responder,
         urb_stat_last_time_us = now_us;
     }
     // 处理完自行发送（通知语义，与 handler 其他响应路径一致），再上报
-    // 完成：调度器推进串行点、服务下一个 URB（同步处理，先发后报）
+    // 完成：软件节拍下推进串行点、服务下一个 URB（同步处理，先发后报）；
+    // 硬件节拍下同端点串行由控制器完成事件保证，上报是空操作
     responder.submit(TransferCompletion::with_transfer(
             seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total_received,
             static_cast<std::uint32_t>(iso_descs.size()), std::move(transfer)));
-    device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
+    device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
 }
 
 void UacAudioStreamingSinkHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {

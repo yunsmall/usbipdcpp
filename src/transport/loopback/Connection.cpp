@@ -45,6 +45,8 @@ void Connection::start(usbipdcpp::error_code &ec) {
     }
     stop_requested_.store(false, std::memory_order_release);
     usbipdcpp::error_code connect_ec;
+    // 回环没有总线帧时钟，等时传输需要软件模拟帧节奏
+    device_->handler->set_iso_pacing(IsoPacing::Software);
     device_->handler->on_new_connection(*responder_, connect_ec);
     if (connect_ec) {
         ec = connect_ec;

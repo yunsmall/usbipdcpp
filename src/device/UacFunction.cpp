@@ -124,7 +124,8 @@ std::optional<IadDesc> UacMicrophoneFunction::interface_association() const {
 }
 
 std::error_code UacMicrophoneFunction::configure_device_handler(VirtualDeviceHandler &handler) {
-    // 麦克风 IN 推流按等时帧节奏发送，需要设备级调度器
+    // 麦克风 IN 推流需要按等时帧节奏发送：软件节拍下由设备级调度器限速，
+    // 硬件节拍下由控制器 SOF 驱动（调度线程不会启动）
     handler.set_use_transfer_scheduler(true);
     return {};
 }
@@ -196,9 +197,10 @@ std::optional<IadDesc> UacSpeakerFunction::interface_association() const {
 }
 
 std::error_code UacSpeakerFunction::configure_device_handler(VirtualDeviceHandler &handler) {
-    // 扬声器收流（OUT）需要帧调度：立即回 RET 会让主机（usbip-win vhci
-    // 的发送节奏被 RET 反馈驱动）以为管道随时空闲而超发（实测 5 倍速灌入），
-    // 延迟响应把发送速率限制回 1 倍。Linux vhci 按自己的帧时钟发不受影响
+    // 扬声器收流（OUT）在软件节拍下需要帧调度：立即回 RET 会让主机（usbip-win
+    // vhci 的发送节奏被 RET 反馈驱动）以为管道随时空闲而超发（实测 5 倍速
+    // 灌入），延迟响应把发送速率限制回 1 倍。硬件节拍下主机的发送节奏由
+    // 控制器帧时钟决定，不启动调度线程；Linux vhci 按自己的帧时钟发不受影响
     handler.set_use_transfer_scheduler(true);
     return {};
 }

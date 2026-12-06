@@ -34,8 +34,8 @@ namespace usbipdcpp::device {
  * 关闭，功能在 configure_device_handler 里按需 set_use_transfer_scheduler）。
  *
  * 在自定义 VirtualInterfaceHandler 中的典型用法：
- *   0. 实例由 VirtualDeviceHandler 持有，handler 通过
- *      device_handler->get_transfer_scheduler() 访问
+ *   0. 实例由 VirtualDeviceHandler 持有，软件节拍下通过
+ *      device_handler->get_iso_pacer() 访问（硬件节拍下是直通实现）
  *   1. 构造时传入设备总线速度（由 VirtualDeviceHandler 从 UsbDevice 取，
  *      端点事务间隔按它推导）
  *   2. on_new_connection() 里 start()，on_disconnection() 里 stop()——

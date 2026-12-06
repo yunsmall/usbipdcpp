@@ -160,6 +160,8 @@ void Session::run() {
     }
 
     error_code connect_ec;
+    // usbredir 没有总线帧时钟，等时传输需要软件模拟帧节奏
+    device_->handler->set_iso_pacing(IsoPacing::Software);
     device_->handler->on_new_connection(*this, connect_ec);
     if (connect_ec) {
         SPDLOG_ERROR("usbredir: 设备会话建立失败：{}", connect_ec.message());

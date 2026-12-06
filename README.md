@@ -421,7 +421,11 @@ The device code is identical across transports; only the session/lifecycle API
 changes. raw-gadget requires the caller to choose endpoint addresses from
 `query_endpoints()` before building the device; DCD is driven by calling
 `poll()` in your USB task, with interrupts only posting events; loopback has no
-connection concept at all (`start()` = attach, `stop()` = detach).
+connection concept at all (`start()` = attach, `stop()` = detach). Isochronous
+endpoints also keep the same device code: DCD submits one packet per frame,
+paced by the controller's SOF, while USB/IP, usbredir and loopback use the
+device stack's software pacer (the transport declares this automatically, so a
+device can move between backends unchanged).
 
 ### 🧩 Extending Functionality
 

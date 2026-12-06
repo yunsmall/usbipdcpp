@@ -92,7 +92,7 @@ public:
         const bool is_in = ep.is_in();
         const int packet_count = num_iso_packets;
 
-        device_handler->get_transfer_scheduler().submit(
+        device_handler->get_iso_pacer().submit(
                 *responder, ep, EndpointAttributes::Isochronous, delay, seqnum, std::move(transfer),
                 [this, is_in, packet_count](TransferResponder &current_responder, const UsbEndpoint &endpoint,
                                             std::uint32_t urb_seqnum, TransferHandle &&handle) {
@@ -210,7 +210,7 @@ private:
         current_responder.submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
                 static_cast<std::uint32_t>(packet_count), std::move(transfer)));
-        device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
+        device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
     }
 
     void process_out(TransferResponder &current_responder, const UsbEndpoint &ep, std::uint32_t seqnum,
@@ -250,7 +250,7 @@ private:
         current_responder.submit(TransferCompletion::with_transfer(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
                 static_cast<std::uint32_t>(packet_count), std::move(transfer)));
-        device_handler->get_transfer_scheduler().on_urb_done(ep.address, seqnum);
+        device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
     }
 
     std::atomic<std::uint32_t> in_delay_us{0};

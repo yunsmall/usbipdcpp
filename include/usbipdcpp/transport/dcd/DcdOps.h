@@ -97,6 +97,10 @@ public:
      * @brief 按端点描述符启用数据端点
      * @param endpoint 设备模型里的端点（address/attributes/max_packet_size/interval）
      * @return 成功返回 true
+     *
+     * 等时端点由这里按 attributes 配置（部分控制器需要单独分配等时包缓冲，
+     * 也在这里一并完成）。等时传输的节拍由驱动器的 SOF 决定：DcdGadget 每次
+     * 只提交一帧的包，后端必须在下一次 SOF/微帧把它发出去。
      */
     virtual bool ep_open(const UsbEndpoint &endpoint) = 0;
 
@@ -122,6 +126,9 @@ public:
      * @brief 启动一次传输（EP0 和数据端点共用）
      * @param xfer 传输请求；kind 区分数据/状态/ZLP，buffer 必须保持有效到完成事件
      * @return 成功启动返回 true
+     *
+     * 等时端点每次调用对应一帧：length 是一帧内实际要发的字节数（可以小于
+     * max_packet_size，空包也合法），后端不要补 ZLP、不要等主机凑满整包。
      */
     virtual bool ep_xfer(const DcdXfer &xfer) = 0;
 

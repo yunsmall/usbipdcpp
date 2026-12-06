@@ -12,9 +12,11 @@ namespace usbipdcpp::dcd {
 
 /// DcdGadget 的构造参数
 struct DcdGadgetOptions {
-    /// 合成 IN 请求的长度：一次让设备模型尽量多产出数据，减少调度次数
+    /// 合成 IN 请求的长度：一次让设备模型尽量多产出数据，减少调度次数。
+    /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t in_request_length = 4096;
-    /// OUT 接收缓冲下限；实际长度会向上取整到端点包长的整数倍
+    /// OUT 接收缓冲下限；实际长度会向上取整到端点包长的整数倍。
+    /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t out_buffer_length = 4096;
 };
 

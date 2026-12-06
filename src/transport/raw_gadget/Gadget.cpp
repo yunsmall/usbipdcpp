@@ -285,6 +285,8 @@ void Gadget::Impl::start(usbipdcpp::error_code &ec) {
     responder_ = std::make_unique<Responder>(*this);
 
     // 先绑会话再起事件线程：事件一到达 responder 就必须已经注册到设备上
+    // raw-gadget 背后是真实 UDC，等时节拍由控制器帧时钟提供
+    device_->handler->set_iso_pacing(IsoPacing::Hardware);
     device_->handler->on_new_connection(*responder_, ec);
     if (ec) {
         SPDLOG_ERROR("raw-gadget: 设备会话建立失败：{}", ec.message());

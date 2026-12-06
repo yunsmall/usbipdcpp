@@ -207,8 +207,11 @@ void usbipdcpp::usbip::Session::parse_op() {
                             current_handler = using_device->handler;
                             spdlog::info("成功缓存正在使用的设备");
 
-                            // 在发送 OpRepImport 之前尝试打开设备
+                            // 在发送 OpRepImport 之前尝试打开设备。
+                            // USB/IP 客户端不提供总线帧时钟，等时传输需要
+                            // 设备栈按数据时长模拟帧节奏
                             usbipdcpp::error_code open_ec;
+                            current_handler->set_iso_pacing(IsoPacing::Software);
                             current_handler->on_new_connection(*this->responder(), open_ec);
                             if (open_ec) {
                                 SPDLOG_ERROR("打开设备失败: {}", open_ec.message());
