@@ -11,14 +11,14 @@ namespace usbipdcpp::dcd {
 /**
  * @brief MCU USB 设备控制器（DCD）需要实现的最小硬件接口
  *
- * DcdGadget 负责 USB 协议状态机（setup 解析、控制传输的数据/状态阶段、
- * 端点重建、ZLP、halt），实现方只需要把下面这些函数映射到厂商 SDK。
+ * 语义对齐 TinyUSB 的 DCD：传输统一用 ep_xfer 启动，完成通过
+ * DcdGadget::post_xfer_complete 投递；EP0 和数据端点没有区别，也没有阻塞
+ * 等待完成的函数。
  *
  * 线程约定：
- * - init/deinit 与所有 ep0、ep 开头的函数都在调用 DcdGadget::poll() 的
- *   USB 任务里执行，可以阻塞到本次传输真正完成；
+ * - init/deinit/ep_* 都在调用 DcdGadget::poll() 的 USB 任务里执行；
  * - 硬件事件通过 DcdGadget::post_* 投递，post_* 可在中断里调用，
- *   这里的所有函数都不允许在中断里调用。
+ *   这里的函数都不允许在中断里调用。
  *
  * 端点参数使用设备模型里的 UsbEndpoint，address 已带方向位。
  */
@@ -45,34 +45,13 @@ public:
     }
 
     /**
-     * @brief 读取 EP0 OUT 数据阶段
-     * @param data 目标缓冲
-     * @param length 主机声明的 wLength
-     * @return 实际读取的字节数；负数表示失败
+     * @brief 切换设备地址，并由 DCD 自己完成 SET_ADDRESS 的状态阶段
+     * @param address 新地址（不含方向位）
      *
-     * 只读数据阶段，不要在这里完成状态阶段——状态阶段由 DcdGadget 根据设备
-     * 应答结果调用 ep0_status() 或 ep0_stall()。硬件无法拆分时（读取数据即
-     * 自动完成状态）可以让 ep0_status() 空实现，代价是设备拒绝该请求时无法
-     * 再向主机回 STALL。
+     * 与 TinyUSB 的 dcd_set_address 语义一致：DCD 负责改地址并发送状态 ZLP；
+     * DcdGadget 不会在这之后再发一次状态阶段。
      */
-    virtual int ep0_read(std::uint8_t *data, std::uint16_t length) = 0;
-
-    /**
-     * @brief 发送 EP0 IN 数据阶段并完成状态阶段
-     * @param data 数据；length 为 0 时表示零长度包
-     * @param length 字节数
-     * @return 成功返回发送的字节数；负数表示失败
-     */
-    virtual int ep0_write(const std::uint8_t *data, std::uint16_t length) = 0;
-
-    /**
-     * @brief 完成无数据控制请求的状态阶段
-     * @return 成功返回 0；负数表示失败
-     */
-    virtual int ep0_status() = 0;
-
-    /** @brief 让 EP0 返回 STALL */
-    virtual void ep0_stall() = 0;
+    virtual void set_address(std::uint8_t address) = 0;
 
     /**
      * @brief 按端点描述符启用数据端点
@@ -81,45 +60,31 @@ public:
      */
     virtual bool ep_open(const UsbEndpoint &endpoint) = 0;
 
-    /** @brief 禁用数据端点，并中止该端点上所有在途传输 */
-    virtual void ep_close(std::uint8_t address) = 0;
+    /**
+     * @brief 关闭所有非控制端点，并中止它们的在途传输
+     *
+     * 对应 TinyUSB 的 dcd_edpt_close_all。部分移植（如 DWC2）只有这个接口，
+     * 没有按端点单独关闭的版本，DcdGadget 在重建端点时统一走这里。
+     */
+    virtual void ep_close_all() = 0;
 
     /**
-     * @brief 启动一次 IN 传输
-     * @param address 端点地址（带方向位）
-     * @param data 数据缓冲；必须保持有效直到对应的完成事件被投递
+     * @brief 启动一次传输（EP0 和数据端点共用）
+     * @param address 端点地址（含方向位）
+     * @param buffer 数据缓冲；IN 方向由 DCD 读取，OUT 方向由 DCD 写入。
+     *               buffer 必须保持有效、内容不变，直到对应的完成事件被投递；
+     *               length 为 0 时表示零长度包（ZLP）
      * @param length 字节数
-     * @param zero_length_packet 数据长度为包长整数倍时是否补零长包
      * @return 成功启动返回 true
      */
-    virtual bool ep_queue_in(std::uint8_t address, const std::uint8_t *data, std::uint16_t length,
-                             bool zero_length_packet) = 0;
+    virtual bool ep_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) = 0;
 
     /**
-     * @brief 启动一次 OUT 接收
-     * @param address 端点地址（带方向位）
-     * @param buffer 接收缓冲；DcdGadget 会保留到对应的完成事件被处理
-     * @param length 缓冲长度（包长整数倍）
-     * @return 成功启动返回 true
-     */
-    virtual bool ep_queue_out(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) = 0;
-
-    /**
-     * @brief 设置/清除数据端点的 STALL（HALT）
-     * @param address 端点地址
+     * @brief 设置/清除端点的 STALL
+     * @param address 端点地址；EP0 的 0x00/0x80 用于控制传输 STALL
      * @param halt true 置位，false 清除
      */
     virtual void ep_set_halt(std::uint8_t address, bool halt) = 0;
-
-    /**
-     * @brief SET_ADDRESS 状态阶段完成后切换设备地址（可选）
-     * @param address 新地址（不含方向位）
-     *
-     * 控制器硬件自动处理时保持默认空实现。
-     */
-    virtual void set_address(std::uint8_t address) {
-        (void) address;
-    }
 };
 
 } // namespace usbipdcpp::dcd

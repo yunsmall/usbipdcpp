@@ -101,8 +101,8 @@ public:
     void post_setup(const std::uint8_t *setup_bytes);
 
     /**
-     * @brief 一次端点传输完成（中断上下文）
-     * @param address 端点地址（带方向位）
+     * @brief 一次端点传输完成（中断上下文），EP0 与数据端点共用
+     * @param address 端点地址（带方向位）；EP0 为 0x00/0x80
      * @param actual_length 实际传输字节数
      * @param status 0 成功，-EPIPE 表示 STALL，其他负数表示错误
      */

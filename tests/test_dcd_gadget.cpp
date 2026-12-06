@@ -20,10 +20,10 @@ namespace {
 /// 记录调用并允许测试模拟硬件行为的 DCD
 class MockDcd final : public DcdOps {
 public:
-    struct InQueue {
+    struct Xfer {
         std::uint8_t address = 0;
-        std::vector<std::uint8_t> data;
-        bool zlp = false;
+        std::vector<std::uint8_t> data; // IN 方向的数据；OUT 为空
+        std::uint16_t length = 0;
     };
 
     bool init(UsbSpeed speed) override {
@@ -41,39 +41,8 @@ public:
         ++connect_calls;
     }
 
-    int ep0_read(std::uint8_t *data, std::uint16_t length) override {
-        ep0_read_lengths.push_back(length);
-        if (ep0_read_error != 0) {
-            return ep0_read_error;
-        }
-        const std::size_t available = ep0_read_data.size() - ep0_read_offset;
-        const std::size_t count = std::min<std::size_t>(length, available);
-        if (count != 0) {
-            std::memcpy(data, ep0_read_data.data() + ep0_read_offset, count);
-            ep0_read_offset += count;
-        }
-        return static_cast<int>(count);
-    }
-
-    int ep0_write(const std::uint8_t *data, std::uint16_t length) override {
-        if (length == 0) {
-            ep0_writes.emplace_back();
-        }
-        else {
-            ep0_writes.emplace_back(data, data + length);
-        }
-        return length;
-    }
-
-    int ep0_status() override {
-        ++ep0_status_calls;
-        sequence.emplace_back("status");
-        return 0;
-    }
-
-    void ep0_stall() override {
-        ++ep0_stalls;
-        sequence.emplace_back("stall");
+    void set_address(std::uint8_t address) override {
+        addresses.push_back(address);
     }
 
     bool ep_open(const UsbEndpoint &endpoint) override {
@@ -81,67 +50,81 @@ public:
         return open_ok;
     }
 
-    void ep_close(std::uint8_t address) override {
-        closed.push_back(address);
+    void ep_close_all() override {
+        ++close_all_calls;
+        pending_out_valid = false;
     }
 
-    bool ep_queue_in(std::uint8_t address, const std::uint8_t *data, std::uint16_t length,
-                     bool zero_length_packet) override {
-        InQueue queue;
-        queue.address = address;
-        queue.zlp = zero_length_packet;
-        if (length != 0) {
-            queue.data.assign(data, data + length);
+    bool ep_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) override {
+        if ((address & 0x80) != 0) {
+            if (!xfer_in_ok) {
+                return false;
+            }
+            Xfer xfer;
+            xfer.address = address;
+            xfer.length = length;
+            if (length != 0) {
+                xfer.data.assign(buffer, buffer + length);
+            }
+            xfers.push_back(std::move(xfer));
+            return true;
         }
-        in_queues.push_back(std::move(queue));
-        return queue_in_ok;
-    }
 
-    bool ep_queue_out(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length) override {
-        out_address = address;
-        out_buffer = buffer;
-        out_length = length;
-        ++out_queues;
-        return queue_out_ok;
+        if (!xfer_out_ok) {
+            return false;
+        }
+        Xfer xfer;
+        xfer.address = address;
+        xfer.length = length;
+        xfers.push_back(xfer);
+        pending_out_address = address;
+        pending_out_buffer = buffer;
+        pending_out_length = length;
+        pending_out_valid = true;
+        return true;
     }
 
     void ep_set_halt(std::uint8_t address, bool halt) override {
         halts.emplace_back(address, halt);
     }
 
-    void set_address(std::uint8_t address) override {
-        addresses.push_back(address);
-        sequence.emplace_back("address");
+    /// 模拟主机把数据写进最近一次 OUT 传输并完成它
+    bool deliver_out(const std::vector<std::uint8_t> &payload, std::int32_t status = 0) {
+        if (!pending_out_valid || payload.size() > pending_out_length) {
+            return false;
+        }
+        if (!payload.empty()) {
+            std::memcpy(pending_out_buffer, payload.data(), payload.size());
+        }
+        const auto address = pending_out_address;
+        const auto length = static_cast<std::uint16_t>(payload.size());
+        pending_out_valid = false;
+        gadget->post_xfer_complete(address, length, status);
+        return true;
     }
+
+    DcdGadget *gadget = nullptr;
 
     bool init_ok = true;
     bool open_ok = true;
-    bool queue_in_ok = true;
-    bool queue_out_ok = true;
+    bool xfer_in_ok = true;
+    bool xfer_out_ok = true;
     bool init_called = false;
     UsbSpeed init_speed = UsbSpeed::Unknown;
     int deinit_calls = 0;
     bool connected = false;
     int connect_calls = 0;
 
-    std::vector<std::uint16_t> ep0_read_lengths;
-    std::vector<std::uint8_t> ep0_read_data;
-    std::size_t ep0_read_offset = 0;
-    int ep0_read_error = 0;
-    std::vector<std::vector<std::uint8_t>> ep0_writes;
-    int ep0_status_calls = 0;
-    int ep0_stalls = 0;
-    std::vector<std::string> sequence;
-
+    std::vector<Xfer> xfers;
     std::vector<std::uint8_t> opened;
-    std::vector<std::uint8_t> closed;
-    std::vector<InQueue> in_queues;
-    std::uint8_t out_address = 0;
-    std::uint8_t *out_buffer = nullptr;
-    std::uint16_t out_length = 0;
-    int out_queues = 0;
     std::vector<std::pair<std::uint8_t, bool>> halts;
     std::vector<std::uint8_t> addresses;
+    int close_all_calls = 0;
+
+    std::uint8_t pending_out_address = 0;
+    std::uint8_t *pending_out_buffer = nullptr;
+    std::uint16_t pending_out_length = 0;
+    bool pending_out_valid = false;
 };
 
 std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDeviceHandler **out_pipe = nullptr,
@@ -196,6 +179,7 @@ struct DcdFixture {
     explicit DcdFixture(bool with_handler = true, bool two_alts = false) {
         device = make_pipe_device(with_handler, &pipe, two_alts);
         gadget = std::make_unique<DcdGadget>(device, ops);
+        ops.gadget = gadget.get();
         gadget->start(ec);
     }
 
@@ -225,14 +209,9 @@ struct DcdFixture {
         send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0, 0);
     }
 
-    /// 模拟主机发来一笔 OUT 数据并完成
-    void deliver_out(const std::vector<std::uint8_t> &payload) {
-        ASSERT_NE(ops.out_buffer, nullptr);
-        ASSERT_LE(payload.size(), static_cast<std::size_t>(ops.out_length));
-        if (!payload.empty()) {
-            std::memcpy(ops.out_buffer, payload.data(), payload.size());
-        }
-        gadget->post_xfer_complete(ops.out_address, static_cast<std::uint16_t>(payload.size()), 0);
+    /// 完成最近一次 OUT 传输（EP0 数据阶段或数据端点）
+    void complete_out(const std::vector<std::uint8_t> &payload) {
+        ASSERT_TRUE(ops.deliver_out(payload));
         poll();
     }
 
@@ -245,6 +224,34 @@ struct DcdFixture {
 
 bool contains(const std::vector<std::uint8_t> &values, std::uint8_t value) {
     return std::find(values.begin(), values.end(), value) != values.end();
+}
+
+bool contains_halt(const MockDcd &ops, std::uint8_t address) {
+    return std::any_of(ops.halts.begin(), ops.halts.end(),
+                       [address](const std::pair<std::uint8_t, bool> &entry) {
+                           return entry.first == address && entry.second;
+                       });
+}
+
+/// 最近一次匹配地址/长度的传输下标；没有返回 npos
+std::size_t find_last_xfer(const MockDcd &ops, std::uint8_t address, std::int32_t length = -1) {
+    for (std::size_t i = ops.xfers.size(); i > 0; --i) {
+        const auto &xfer = ops.xfers[i - 1];
+        if (xfer.address == address && (length < 0 || xfer.length == static_cast<std::uint16_t>(length))) {
+            return i - 1;
+        }
+    }
+    return std::string::npos;
+}
+
+std::size_t count_xfers(const MockDcd &ops, std::uint8_t address, std::int32_t length = -1) {
+    std::size_t count = 0;
+    for (const auto &xfer: ops.xfers) {
+        if (xfer.address == address && (length < 0 || xfer.length == static_cast<std::uint16_t>(length))) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 } // namespace
@@ -263,7 +270,6 @@ TEST(TestDcdGadget, StartAndStopLifecycle) {
     EXPECT_FALSE(fixture.ops.connected);
     EXPECT_EQ(fixture.ops.deinit_calls, 1);
 
-    // 幂等：再次 stop 不能再动硬件
     fixture.gadget->stop();
     EXPECT_EQ(fixture.ops.deinit_calls, 1);
     EXPECT_EQ(fixture.ops.connect_calls, 2);
@@ -273,6 +279,7 @@ TEST(TestDcdGadget, StartWithoutHandlerFails) {
     auto device = make_pipe_device(false);
     MockDcd ops;
     DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
     usbipdcpp::error_code ec;
     gadget.start(ec);
     EXPECT_TRUE(ec);
@@ -286,6 +293,7 @@ TEST(TestDcdGadget, InitFailureFailsStart) {
     MockDcd ops;
     ops.init_ok = false;
     DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
     usbipdcpp::error_code ec;
     gadget.start(ec);
     EXPECT_TRUE(ec);
@@ -300,13 +308,19 @@ TEST(TestDcdGadget, GetDeviceDescriptorIsWrittenToEp0) {
 
     fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0100, 0, 18);
 
-    ASSERT_EQ(fixture.ops.ep0_writes.size(), 1u);
-    const auto &data = fixture.ops.ep0_writes[0];
+    EXPECT_EQ(count_xfers(fixture.ops, 0x80), 1u);
+    const auto index = find_last_xfer(fixture.ops, 0x80);
+    ASSERT_NE(index, std::string::npos);
+    const auto &data = fixture.ops.xfers[index].data;
     ASSERT_EQ(data.size(), 18u);
-    EXPECT_EQ(data[0], 18u);  // bLength
-    EXPECT_EQ(data[1], 1u);   // DEVICE 描述符
-    EXPECT_EQ(fixture.ops.ep0_stalls, 0);
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 0);
+    EXPECT_EQ(data[0], 18u); // bLength
+    EXPECT_EQ(data[1], 1u);  // DEVICE 描述符
+
+    // IN 数据阶段完成后才发状态 OUT ZLP
+    fixture.gadget->post_xfer_complete(0x80, 18, 0);
+    fixture.poll();
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0), std::string::npos);
+    EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
 TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
@@ -317,75 +331,74 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
 
     EXPECT_TRUE(contains(fixture.ops.opened, 0x81));
     EXPECT_TRUE(contains(fixture.ops.opened, 0x02));
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 1);
-    EXPECT_EQ(fixture.ops.ep0_stalls, 0);
+    EXPECT_GE(fixture.ops.close_all_calls, 1);
+    // 无数据请求的状态阶段是 IN ZLP
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
+    // OUT 端点立即挂接收缓冲
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x02), std::string::npos);
     // IN 端点在等设备模型产出数据，此时不应有硬件发送
-    EXPECT_TRUE(fixture.ops.in_queues.empty());
-    // OUT 端点应立即挂上接收缓冲
-    ASSERT_NE(fixture.ops.out_buffer, nullptr);
-    EXPECT_EQ(fixture.ops.out_address, 0x02);
-    EXPECT_EQ(fixture.ops.out_length % 64, 0);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 0u);
+    EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, SetAddressHappensAfterStatusStage) {
+TEST(TestDcdGadget, SetAddressDelegatesStatusToDcd) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
+    const auto xfers_before = fixture.ops.xfers.size();
 
     fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetAddress), 0x87, 0, 0);
 
     ASSERT_EQ(fixture.ops.addresses.size(), 1u);
-    EXPECT_EQ(fixture.ops.addresses[0], 7u);
-    ASSERT_GE(fixture.ops.sequence.size(), 2u);
-    EXPECT_EQ(fixture.ops.sequence[fixture.ops.sequence.size() - 2], "status");
-    EXPECT_EQ(fixture.ops.sequence.back(), "address");
+    EXPECT_EQ(fixture.ops.addresses[0], 7u); // 只保留 7 位地址
+    // DCD 自己负责状态阶段，DcdGadget 不能额外发 ep_xfer
+    EXPECT_EQ(fixture.ops.xfers.size(), xfers_before);
 }
 
 TEST(TestDcdGadget, ClearConfigurationClosesEndpoints) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
+    const auto close_all_before = fixture.ops.close_all_calls;
 
     fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 0, 0, 0);
 
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x81));
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x02));
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 2);
+    EXPECT_GT(fixture.ops.close_all_calls, close_all_before);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
 }
 
 TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    fixture.ops.ep0_read_data = {0x01, 0x02, 0x03, 0x04};
 
     // vendor 类型、接口 recipient 的 OUT 控制请求，数据阶段 4 字节
     fixture.send_setup(0x41, 0x01, 0, 0, 4);
+    ASSERT_NE(find_last_xfer(fixture.ops, 0x00, 4), std::string::npos);
 
-    ASSERT_EQ(fixture.ops.ep0_read_lengths.size(), 1u);
-    EXPECT_EQ(fixture.ops.ep0_read_lengths[0], 4u);
+    fixture.complete_out({0x01, 0x02, 0x03, 0x04});
 
     PipeXfer xfer;
     ASSERT_TRUE(fixture.pipe->read(xfer, 200));
     EXPECT_EQ(xfer.ep, 0u);
     ASSERT_TRUE(xfer.setup_req.has_value());
     EXPECT_EQ(xfer.setup_req->request, 0x01);
-    EXPECT_EQ(xfer.data, fixture.ops.ep0_read_data);
+    EXPECT_EQ(xfer.data, (std::vector<std::uint8_t>{0x01, 0x02, 0x03, 0x04}));
 
     // read() 取走即应答，下一次 poll 走状态阶段
     fixture.poll();
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 1);
-    EXPECT_EQ(fixture.ops.ep0_stalls, 0);
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0), std::string::npos);
+    EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, ControlOutReadFailureStalls) {
+TEST(TestDcdGadget, ControlOutTransferFailureStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    fixture.ops.ep0_read_error = -5;
+    fixture.ops.xfer_out_ok = false;
 
-    fixture.send_setup(0x40, 0x01, 0, 0, 4);
+    fixture.send_setup(0x41, 0x01, 0, 0, 4);
 
-    EXPECT_EQ(fixture.ops.ep0_read_lengths.size(), 1u);
-    EXPECT_EQ(fixture.ops.ep0_stalls, 1);
-    EXPECT_TRUE(fixture.ops.ep0_writes.empty());
+    ASSERT_FALSE(fixture.ops.halts.empty());
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
 }
 
 TEST(TestDcdGadget, OutAndInDataPlane) {
@@ -393,30 +406,30 @@ TEST(TestDcdGadget, OutAndInDataPlane) {
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
-    fixture.deliver_out({0x10, 0x20, 0x30, 0x40, 0x50});
+    fixture.complete_out({0x10, 0x20, 0x30, 0x40, 0x50});
 
     PipeXfer read_xfer;
     ASSERT_TRUE(fixture.pipe->read(read_xfer, 200));
     EXPECT_EQ(read_xfer.ep, 0x02);
     EXPECT_EQ(read_xfer.data, (std::vector<std::uint8_t>{0x10, 0x20, 0x30, 0x40, 0x50}));
 
-    // 设备模型向 IN 端点写数据，DcdGadget 应交给硬件发送
     const std::vector<std::uint8_t> payload = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    ASSERT_EQ(fixture.ops.in_queues.size(), 1u);
-    EXPECT_EQ(fixture.ops.in_queues[0].address, 0x81);
-    EXPECT_EQ(fixture.ops.in_queues[0].data, payload);
-    EXPECT_FALSE(fixture.ops.in_queues[0].zlp);
+    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
+    const auto index = find_last_xfer(fixture.ops, 0x81);
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].data, payload);
+    EXPECT_EQ(fixture.ops.xfers[index].length, payload.size());
 
     // 硬件发送完成后再向设备模型要下一笔数据
     fixture.gadget->post_xfer_complete(0x81, static_cast<std::uint16_t>(payload.size()), 0);
     fixture.poll();
-    EXPECT_EQ(fixture.ops.in_queues.size(), 1u);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 }
 
-TEST(TestDcdGadget, InTransferMultipleOfPacketSizeNeedsZlp) {
+TEST(TestDcdGadget, InTransferMultipleOfPacketSizeSendsZlp) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -425,9 +438,22 @@ TEST(TestDcdGadget, InTransferMultipleOfPacketSizeNeedsZlp) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    ASSERT_EQ(fixture.ops.in_queues.size(), 1u);
-    EXPECT_EQ(fixture.ops.in_queues[0].data.size(), 64u);
-    EXPECT_TRUE(fixture.ops.in_queues[0].zlp);
+    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
+    auto index = find_last_xfer(fixture.ops, 0x81);
+    EXPECT_EQ(fixture.ops.xfers[index].length, 64u);
+
+    // 数据完成后单独发一个 ZLP
+    fixture.gadget->post_xfer_complete(0x81, 64, 0);
+    fixture.poll();
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
+    index = find_last_xfer(fixture.ops, 0x81);
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].length, 0u);
+
+    // ZLP 完成后才向设备模型要下一笔
+    fixture.gadget->post_xfer_complete(0x81, 0, 0);
+    fixture.poll();
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
 }
 
 TEST(TestDcdGadget, InStallSetsHaltAndClearFeatureResumes) {
@@ -438,25 +464,21 @@ TEST(TestDcdGadget, InStallSetsHaltAndClearFeatureResumes) {
     const std::vector<std::uint8_t> payload = {1, 2, 3};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
-    ASSERT_EQ(fixture.ops.in_queues.size(), 1u);
+    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 
-    // 硬件报告 STALL
     fixture.gadget->post_xfer_complete(0x81, 0, -EPIPE);
     fixture.poll();
     ASSERT_FALSE(fixture.ops.halts.empty());
     EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x81, true}));
 
-    // CLEAR_FEATURE(ENDPOINT_HALT)
     fixture.send_setup(0x02, static_cast<std::uint8_t>(StandardRequest::ClearFeature), 0, 0x81, 0);
     ASSERT_GE(fixture.ops.halts.size(), 2u);
     EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x81, false}));
 
-    // 恢复后可以继续发送数据
     const std::vector<std::uint8_t> next = {4, 5, 6};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = next}, 200), next.size());
     fixture.poll();
-    ASSERT_EQ(fixture.ops.in_queues.size(), 2u);
-    EXPECT_EQ(fixture.ops.in_queues[1].data, next);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
 }
 
 TEST(TestDcdGadget, BusResetClosesEndpointsAndAllowsReconfigure) {
@@ -464,12 +486,11 @@ TEST(TestDcdGadget, BusResetClosesEndpointsAndAllowsReconfigure) {
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
     const auto opened_before = fixture.ops.opened.size();
+    const auto close_before = fixture.ops.close_all_calls;
 
     fixture.gadget->post_bus_reset(UsbSpeed::Full);
     fixture.poll();
-
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x81));
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x02));
+    EXPECT_GT(fixture.ops.close_all_calls, close_before);
 
     fixture.configure();
     EXPECT_EQ(fixture.ops.opened.size(), opened_before + 2);
@@ -479,12 +500,12 @@ TEST(TestDcdGadget, UnplugClosesEndpoints) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
+    const auto close_before = fixture.ops.close_all_calls;
 
     fixture.gadget->post_unplug();
     fixture.poll();
 
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x81));
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x02));
+    EXPECT_GT(fixture.ops.close_all_calls, close_before);
     EXPECT_FALSE(fixture.gadget->stop_requested());
 }
 
@@ -505,6 +526,7 @@ TEST(TestDcdGadget, EventsPostedBeforeStartAreIgnored) {
     auto device = make_pipe_device();
     MockDcd ops;
     DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
 
     SetupPacket setup{
             .request_type = 0x80,
@@ -521,7 +543,7 @@ TEST(TestDcdGadget, EventsPostedBeforeStartAreIgnored) {
     ASSERT_FALSE(ec);
     gadget.poll();
 
-    EXPECT_TRUE(ops.ep0_writes.empty());
+    EXPECT_TRUE(ops.xfers.empty());
     gadget.stop();
 }
 
@@ -532,7 +554,7 @@ TEST(TestDcdGadget, StartTwiceIsIdempotent) {
     usbipdcpp::error_code ec;
     fixture.gadget->start(ec);
     EXPECT_FALSE(ec);
-    EXPECT_EQ(fixture.ops.init_called, true);
+    EXPECT_TRUE(fixture.ops.init_called);
     EXPECT_EQ(fixture.ops.connect_calls, 1);
 }
 
@@ -540,15 +562,14 @@ TEST(TestDcdGadget, SetInterfaceSwitchesAlternateSetting) {
     DcdFixture fixture(true, true);
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
+    const auto close_before = fixture.ops.close_all_calls;
 
     fixture.send_setup(0x01, static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0, 0);
 
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x81));
-    EXPECT_TRUE(contains(fixture.ops.closed, 0x02));
+    EXPECT_GT(fixture.ops.close_all_calls, close_before);
     EXPECT_TRUE(contains(fixture.ops.opened, 0x83));
     EXPECT_TRUE(contains(fixture.ops.opened, 0x04));
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 2);
-    EXPECT_EQ(fixture.ops.ep0_stalls, 0);
+    EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
 TEST(TestDcdGadget, RejectedSetConfigurationStalls) {
@@ -557,8 +578,8 @@ TEST(TestDcdGadget, RejectedSetConfigurationStalls) {
 
     fixture.send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 2, 0, 0);
 
-    EXPECT_EQ(fixture.ops.ep0_stalls, 1);
-    EXPECT_EQ(fixture.ops.ep0_status_calls, 0);
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
     EXPECT_TRUE(fixture.ops.opened.empty());
 }
 
@@ -566,11 +587,11 @@ TEST(TestDcdGadget, UnsupportedOtherSpeedDescriptorStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
-    // 全速设备没有 other-speed 配置描述符，设备模型回 EPIPE
     fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0700, 0, 9);
 
-    EXPECT_EQ(fixture.ops.ep0_stalls, 1);
-    EXPECT_TRUE(fixture.ops.ep0_writes.empty());
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
+    EXPECT_EQ(count_xfers(fixture.ops, 0x80), 0u);
 }
 
 TEST(TestDcdGadget, SetFeatureHaltCancelsPendingInTransfer) {
@@ -578,24 +599,20 @@ TEST(TestDcdGadget, SetFeatureHaltCancelsPendingInTransfer) {
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
-    // 配置完成后 IN 请求挂在设备模型里等数据
     fixture.send_setup(0x02, static_cast<std::uint8_t>(StandardRequest::SetFeature), 0, 0x81, 0);
     ASSERT_FALSE(fixture.ops.halts.empty());
     EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x81, true}));
 
-    // HALT 期间设备模型写出的数据不能交给硬件
     const std::vector<std::uint8_t> payload = {1, 2, 3};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
-    EXPECT_TRUE(fixture.ops.in_queues.empty());
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 0u);
 
-    // CLEAR_FEATURE 后重新拉起端点，数据才发出去
     fixture.send_setup(0x02, static_cast<std::uint8_t>(StandardRequest::ClearFeature), 0, 0x81, 0);
-    ASSERT_EQ(fixture.ops.in_queues.size(), 1u);
-    EXPECT_EQ(fixture.ops.in_queues[0].data, payload);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 }
 
-TEST(TestDcdGadget, ControlInDataReachesEp0Write) {
+TEST(TestDcdGadget, ControlInDataReachesEp0) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -609,8 +626,13 @@ TEST(TestDcdGadget, ControlInDataReachesEp0Write) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    ASSERT_EQ(fixture.ops.ep0_writes.size(), 1u);
-    EXPECT_EQ(fixture.ops.ep0_writes[0], payload);
+    const auto index = find_last_xfer(fixture.ops, 0x80);
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].data, payload);
+
+    fixture.gadget->post_xfer_complete(0x80, 4, 0);
+    fixture.poll();
+    EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0), std::string::npos);
 }
 
 TEST(TestDcdGadget, SetupWhileControlBusyStalls) {
@@ -622,15 +644,15 @@ TEST(TestDcdGadget, SetupWhileControlBusyStalls) {
     PipeXfer xfer;
     ASSERT_TRUE(fixture.pipe->read(xfer, 200));
 
-    // 上一笔没完成时再来 SETUP：必须 STALL，不能打乱 EP0 状态机
+    // 上一笔没完成时再来 SETUP：STALL 并丢弃前一笔
     fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0100, 0, 18);
-    EXPECT_EQ(fixture.ops.ep0_stalls, 1);
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
+    EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
 
     const std::vector<std::uint8_t> payload = {1, 2, 3, 4};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = payload}, 200), payload.size());
     fixture.poll();
-    ASSERT_EQ(fixture.ops.ep0_writes.size(), 1u);
-    EXPECT_EQ(fixture.ops.ep0_writes[0], payload);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x80), 0u);
 }
 
 TEST(TestDcdGadget, EpOpenFailureRequestsStop) {
@@ -647,24 +669,22 @@ TEST(TestDcdGadget, QueueInFailureRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
-    fixture.ops.queue_in_ok = false;
+    fixture.ops.xfer_in_ok = false;
 
     const std::vector<std::uint8_t> payload = {1, 2, 3};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    EXPECT_EQ(fixture.ops.in_queues.size(), 1u);
     EXPECT_TRUE(fixture.gadget->stop_requested());
 }
 
 TEST(TestDcdGadget, QueueOutFailureRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    fixture.ops.queue_out_ok = false;
+    fixture.ops.xfer_out_ok = false;
 
     fixture.configure();
 
-    EXPECT_EQ(fixture.ops.out_queues, 1);
     EXPECT_TRUE(fixture.gadget->stop_requested());
 }
 
@@ -672,13 +692,13 @@ TEST(TestDcdGadget, UnknownEndpointCompletionIsIgnored) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
-    const int out_queues = fixture.ops.out_queues;
+    const auto xfers = fixture.ops.xfers.size();
 
     fixture.gadget->post_xfer_complete(0x85, 0, 0);
     fixture.poll();
 
     EXPECT_FALSE(fixture.gadget->stop_requested());
-    EXPECT_EQ(fixture.ops.out_queues, out_queues);
+    EXPECT_EQ(fixture.ops.xfers.size(), xfers);
 }
 
 TEST(TestDcdGadget, InHardwareErrorRequestsStop) {
@@ -689,9 +709,8 @@ TEST(TestDcdGadget, InHardwareErrorRequestsStop) {
     const std::vector<std::uint8_t> payload = {1, 2, 3};
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
-    ASSERT_EQ(fixture.ops.in_queues.size(), 1u);
+    ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 
-    // 非 STALL 的硬件错误无法安全重试
     fixture.gadget->post_xfer_complete(0x81, 0, -5);
     fixture.poll();
 
@@ -703,14 +722,14 @@ TEST(TestDcdGadget, OutStallSetsHaltWithoutRearm) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
-    const int out_queues = fixture.ops.out_queues;
+    const auto xfers = count_xfers(fixture.ops, 0x02);
 
     fixture.gadget->post_xfer_complete(0x02, 0, -EPIPE);
     fixture.poll();
 
     ASSERT_FALSE(fixture.ops.halts.empty());
     EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x02, true}));
-    EXPECT_EQ(fixture.ops.out_queues, out_queues);
+    EXPECT_EQ(count_xfers(fixture.ops, 0x02), xfers);
     EXPECT_FALSE(fixture.gadget->stop_requested());
 }
 
