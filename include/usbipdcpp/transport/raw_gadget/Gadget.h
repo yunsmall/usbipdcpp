@@ -1,24 +1,12 @@
 #pragma once
 
-#include <atomic>
-#include <condition_variable>
 #include <cstdint>
-#include <functional>
 #include <memory>
-#include <mutex>
-#include <thread>
-#include <unordered_map>
-#include <vector>
 
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/error.h"
-#include "usbipdcpp/core/transfer/TransferResponder.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/transport/raw_gadget/EndpointInfo.h"
-
-/// 内核 USB_RAW_EVENT_CONTROL 里携带的控制请求（定义在 linux/usb/ch9.h）
-struct usb_ctrlrequest;
 
 namespace usbipdcpp::raw_gadget {
 
@@ -86,108 +74,21 @@ public:
      */
     void stop();
 
-    [[nodiscard]] bool is_started() const noexcept {
-        return started_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] bool is_started() const noexcept;
 
     /**
      * @brief 设备侧请求停止传输（设备被移除等）时置位
      *
      * 与回环传输一致：只置标志，由持有者轮询后调用 stop()。
      */
-    [[nodiscard]] bool stop_requested() const noexcept {
-        return stop_requested_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] bool stop_requested() const noexcept;
 
     /// 正在呈现的设备（只读）
-    [[nodiscard]] const UsbDevice &device() const noexcept {
-        return *device_;
-    }
+    [[nodiscard]] const UsbDevice &device() const noexcept;
 
 private:
-    /// 设备 handler 提交完成消息用的应答接口；不对外暴露
-    class Responder;
-
-    /// 一条等待完成的传输（合成 IN 请求或 EP0 控制请求）
-    struct PendingCompletion {
-        std::mutex mutex;
-        std::condition_variable cv;
-        std::uint8_t endpoint = 0;
-        bool done = false;
-        bool aborted = false;
-        TransferCompletion completion;
-    };
-
-    /// 一个已启用的 UDC 数据端点及其 worker
-    struct EndpointRuntime {
-        UsbEndpoint endpoint;
-        std::uint8_t interface_number = 0;
-        int handle = -1;
-        std::atomic<bool> stop{false};
-        std::mutex halt_mutex;
-        std::condition_variable halt_cv;
-        bool halted = false;
-        std::thread worker;
-    };
-
-    void event_loop();
-    void handle_event(std::uint32_t type, const std::uint8_t *data, std::uint32_t length);
-    void handle_control(const usb_ctrlrequest &ctrl);
-    void apply_standard_endpoint_changes(const SetupPacket &setup);
-
-    void rebuild_endpoints();
-    void rebuild_interface_endpoints(std::uint8_t interface_number);
-    void enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface_number);
-    void teardown_endpoints(const std::function<bool(const EndpointRuntime &)> &selected);
-    void halt_endpoint(EndpointRuntime &runtime);
-    void wait_while_halted(EndpointRuntime *runtime);
-    void update_udc_halt(std::uint8_t address, bool halt);
-
-    void run_in_worker(EndpointRuntime *runtime);
-    void run_out_worker(EndpointRuntime *runtime);
-
-    std::shared_ptr<PendingCompletion> register_pending(std::uint32_t id, std::uint8_t endpoint,
-                                                        const EndpointRuntime *runtime);
-    void remove_pending(std::uint32_t id);
-    bool wait_completion(const std::shared_ptr<PendingCompletion> &pending, TransferCompletion &completion);
-    void abort_pending(const std::vector<std::uint8_t> &endpoints);
-    void on_completion(TransferCompletion &&completion);
-    void request_stop();
-
-    usbipdcpp::error_code submit_to_device(const TransferRequest &request, TransferSource &source,
-                                           const UsbEndpoint &endpoint);
-    int ep0_io(bool write, std::uint8_t *data, std::uint32_t length);
-    /// EP0 与数据端点共用的 ioctl 调用；storage 首部是 usb_raw_ep_io，
-    /// 其后紧跟 length 字节数据（调用方保证容量，读方向由内核填入）
-    int ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
-              bool zero);
-    int ep0_stall();
-
-    usbipdcpp::error_code validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const;
-    void close_device();
-
-    std::shared_ptr<UsbDevice> device_;
-    GadgetOptions options_;
-
-    int fd_ = -1;
-    std::uint8_t current_configuration_ = 0;
-
-    std::atomic<bool> started_{false};
-    std::atomic<bool> stopping_{false};
-    std::atomic<bool> stop_requested_{false};
-    std::atomic<std::uint32_t> next_id_{1};
-
-    std::thread event_thread_;
-    /// 设备内部假设 URB 按顺序到达（同 USB/IP 单收包线程），这里串行化
-    std::mutex submit_mutex_;
-    /// EP0 ioctl 的复用缓冲（只有事件线程使用）
-    std::vector<std::uint8_t> ep0_storage_;
-
-    std::mutex pending_mutex_;
-    std::unordered_map<std::uint32_t, std::shared_ptr<PendingCompletion>> pending_;
-
-    std::vector<std::unique_ptr<EndpointRuntime>> endpoints_;
-    std::unique_ptr<Responder> responder_;
+    class Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace usbipdcpp::raw_gadget

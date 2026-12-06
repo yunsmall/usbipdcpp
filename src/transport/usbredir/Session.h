@@ -38,7 +38,6 @@ public:
 
     // ========== TransferResponder ==========
     void submit(TransferCompletion &&completion) override;
-    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override;
     void stop_transfer() override;
 
 private:

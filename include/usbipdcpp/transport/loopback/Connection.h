@@ -12,7 +12,7 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/core/type.h"
-#include "usbipdcpp/transport/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 namespace usbipdcpp::loopback {
 
@@ -30,7 +30,7 @@ namespace usbipdcpp::loopback {
  *   Connection（先 stop）。
  * - set_completion_handler 必须在 start 之前调用。
  */
-class USBIPDCPP_LOOPBACK_API Connection final : public TransferResponder {
+class USBIPDCPP_LOOPBACK_API Connection final {
 public:
     /// 完成回调（可能在任意设备线程调用，含 submit_urb 内部）
     using CompletionHandler = std::function<void(TransferCompletion &&)>;
@@ -40,7 +40,7 @@ public:
      *        在 stop 前保持存活
      */
     explicit Connection(std::shared_ptr<UsbDevice> device);
-    ~Connection() override;
+    ~Connection();
 
     Connection(const Connection &) = delete;
     Connection &operator=(const Connection &) = delete;
@@ -110,16 +110,18 @@ public:
         return *device_;
     }
 
-    // ========== TransferResponder ==========
-    void submit(TransferCompletion &&completion) override;
-    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override;
-    void stop_transfer() override;
-
 private:
+    /// 设备 handler 提交完成消息用的应答接口；不对外暴露（与 raw-gadget 一致）
+    class Responder;
+
+    void on_completion(TransferCompletion &&completion);
+    void request_stop();
+
     std::shared_ptr<UsbDevice> device_;
     CompletionHandler completion_handler_;
     std::atomic<bool> started_{false};
     std::atomic<bool> stop_requested_{false};
+    std::unique_ptr<Responder> responder_;
 };
 
 /// 取完成消息里的 IN 数据：与各传输共用的实现，直接复用核心库的版本

@@ -14,7 +14,8 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/transport/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/utils.h"
 
 #include "Internal.h"
@@ -87,19 +88,116 @@ std::uint8_t *io_data(std::vector<std::uint8_t> &storage) {
 
 } // namespace
 
-class Gadget::Responder final : public TransferResponder {
+/// Gadget 的实现全部藏在公开头之外：内核 uapi、线程、锁和状态机都不进
+/// 公开头，公开头只保留 GadgetOptions 与几个生命周期方法
+class Gadget::Impl {
 public:
-    explicit Responder(Gadget &owner) : owner_(owner) {
+    Impl(std::shared_ptr<UsbDevice> device, GadgetOptions options);
+    ~Impl();
+
+    void start(usbipdcpp::error_code &ec);
+    void stop();
+    [[nodiscard]] bool is_started() const noexcept {
+        return started_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool stop_requested() const noexcept {
+        return stop_requested_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] const UsbDevice &device() const noexcept {
+        return *device_;
+    }
+
+private:
+    /// 设备 handler 提交完成消息用的应答接口；不对外暴露
+    class Responder;
+
+    /// 一条等待完成的传输（合成 IN 请求或 EP0 控制请求）
+    struct PendingCompletion {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::uint8_t endpoint = 0;
+        bool done = false;
+        bool aborted = false;
+        TransferCompletion completion;
+    };
+
+    /// 一个已启用的 UDC 数据端点及其 worker
+    struct EndpointRuntime {
+        UsbEndpoint endpoint;
+        std::uint8_t interface_number = 0;
+        int handle = -1;
+        std::atomic<bool> stop{false};
+        std::mutex halt_mutex;
+        std::condition_variable halt_cv;
+        bool halted = false;
+        std::thread worker;
+    };
+
+    void event_loop();
+    void handle_event(std::uint32_t type, const std::uint8_t *data, std::uint32_t length);
+    void handle_control(const usb_ctrlrequest &ctrl);
+    void apply_standard_endpoint_changes(const SetupPacket &setup);
+
+    void rebuild_endpoints();
+    void rebuild_interface_endpoints(std::uint8_t interface_number);
+    void enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface_number);
+    void teardown_endpoints(const std::function<bool(const EndpointRuntime &)> &selected);
+    void halt_endpoint(EndpointRuntime &runtime);
+    void wait_while_halted(EndpointRuntime *runtime);
+    void update_udc_halt(std::uint8_t address, bool halt);
+
+    void run_in_worker(EndpointRuntime *runtime);
+    void run_out_worker(EndpointRuntime *runtime);
+
+    std::shared_ptr<PendingCompletion> register_pending(std::uint32_t id, std::uint8_t endpoint,
+                                                        const EndpointRuntime *runtime);
+    void remove_pending(std::uint32_t id);
+    bool wait_completion(const std::shared_ptr<PendingCompletion> &pending, TransferCompletion &completion);
+    void abort_pending(const std::vector<std::uint8_t> &endpoints);
+    void on_completion(TransferCompletion &&completion);
+    void request_stop();
+
+    usbipdcpp::error_code submit_to_device(const TransferRequest &request, TransferSource &source,
+                                           const UsbEndpoint &endpoint);
+    int ep0_io(bool write, std::uint8_t *data, std::uint32_t length);
+    int ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
+              bool zero);
+    int ep0_stall();
+
+    usbipdcpp::error_code validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const;
+    void close_device();
+
+    std::shared_ptr<UsbDevice> device_;
+    GadgetOptions options_;
+
+    int fd_ = -1;
+    std::uint8_t current_configuration_ = 0;
+
+    std::atomic<bool> started_{false};
+    std::atomic<bool> stopping_{false};
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<std::uint32_t> next_id_{1};
+
+    std::thread event_thread_;
+    /// 设备内部假设 URB 按顺序到达（同 USB/IP 单收包线程），这里串行化
+    std::mutex submit_mutex_;
+    /// EP0 ioctl 的复用缓冲（只有事件线程使用）
+    std::vector<std::uint8_t> ep0_storage_;
+
+    std::mutex pending_mutex_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<PendingCompletion>> pending_;
+
+    std::vector<std::unique_ptr<EndpointRuntime>> endpoints_;
+    std::unique_ptr<Responder> responder_;
+};
+
+class Gadget::Impl::Responder final : public TransferResponder {
+public:
+    explicit Responder(Impl &owner) : owner_(owner) {
     }
 
     void submit(TransferCompletion &&completion) override {
         owner_.on_completion(std::move(completion));
-    }
-
-    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
-        // raw-gadget 没有主机侧 UNLINK 命令，取消由 UDC 复位/断连产生
-        (void) unlink_cmd_id;
-        (void) status;
     }
 
     void stop_transfer() override {
@@ -107,18 +205,18 @@ public:
     }
 
 private:
-    Gadget &owner_;
+    Impl &owner_;
 };
 
-Gadget::Gadget(std::shared_ptr<UsbDevice> device, GadgetOptions options) :
+Gadget::Impl::Impl(std::shared_ptr<UsbDevice> device, GadgetOptions options) :
     device_(std::move(device)), options_(std::move(options)) {
 }
 
-Gadget::~Gadget() {
+Gadget::Impl::~Impl() {
     stop();
 }
 
-void Gadget::start(usbipdcpp::error_code &ec) {
+void Gadget::Impl::start(usbipdcpp::error_code &ec) {
     ec.clear();
     if (started_.load(std::memory_order_acquire)) {
         return;
@@ -199,7 +297,7 @@ void Gadget::start(usbipdcpp::error_code &ec) {
     event_thread_ = std::thread([this] { event_loop(); });
 }
 
-void Gadget::stop() {
+void Gadget::Impl::stop() {
     if (!started_.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
@@ -232,7 +330,7 @@ void Gadget::stop() {
     stopping_.store(false, std::memory_order_release);
 }
 
-void Gadget::event_loop() {
+void Gadget::Impl::event_loop() {
     disable_cancellation();
     while (!stopping_.load(std::memory_order_acquire)) {
         EventBuffer buffer{};
@@ -257,7 +355,7 @@ void Gadget::event_loop() {
     }
 }
 
-void Gadget::handle_event(std::uint32_t type, const std::uint8_t *data, std::uint32_t length) {
+void Gadget::Impl::handle_event(std::uint32_t type, const std::uint8_t *data, std::uint32_t length) {
     switch (type) {
         case USB_RAW_EVENT_CONNECT:
             SPDLOG_DEBUG("raw-gadget: 设备已绑定到 UDC {}", options_.udc.udc_name);
@@ -295,7 +393,7 @@ void Gadget::handle_event(std::uint32_t type, const std::uint8_t *data, std::uin
     }
 }
 
-void Gadget::handle_control(const usb_ctrlrequest &ctrl) {
+void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
     const SetupPacket setup{
             .request_type = ctrl.bRequestType,
             .request = ctrl.bRequest,
@@ -397,7 +495,7 @@ void Gadget::handle_control(const usb_ctrlrequest &ctrl) {
     apply_standard_endpoint_changes(setup);
 }
 
-void Gadget::apply_standard_endpoint_changes(const SetupPacket &setup) {
+void Gadget::Impl::apply_standard_endpoint_changes(const SetupPacket &setup) {
     if (setup.calc_request_type() != static_cast<std::uint8_t>(RequestType::Standard)) {
         return;
     }
@@ -428,7 +526,7 @@ void Gadget::apply_standard_endpoint_changes(const SetupPacket &setup) {
     }
 }
 
-void Gadget::rebuild_endpoints() {
+void Gadget::Impl::rebuild_endpoints() {
     teardown_endpoints([](const EndpointRuntime &) { return true; });
     if (current_configuration_ == 0) {
         return;
@@ -442,7 +540,7 @@ void Gadget::rebuild_endpoints() {
     }
 }
 
-void Gadget::rebuild_interface_endpoints(std::uint8_t interface_number) {
+void Gadget::Impl::rebuild_interface_endpoints(std::uint8_t interface_number) {
     teardown_endpoints([interface_number](const EndpointRuntime &runtime) {
         return runtime.interface_number == interface_number;
     });
@@ -463,7 +561,7 @@ void Gadget::rebuild_interface_endpoints(std::uint8_t interface_number) {
     }
 }
 
-void Gadget::enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface_number) {
+void Gadget::Impl::enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface_number) {
     if (endpoint.max_packet_size == 0) {
         SPDLOG_ERROR("端点 0x{:02x} 的 wMaxPacketSize 为 0，UDC 无法启用", endpoint.address);
         stop_requested_.store(true, std::memory_order_release);
@@ -501,7 +599,7 @@ void Gadget::enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface
     SPDLOG_DEBUG("raw-gadget: 启用端点 0x{:02x}（handle {}）", endpoint.address, handle);
 }
 
-void Gadget::teardown_endpoints(const std::function<bool(const EndpointRuntime &)> &selected) {
+void Gadget::Impl::teardown_endpoints(const std::function<bool(const EndpointRuntime &)> &selected) {
     std::vector<std::uint8_t> addresses;
     {
         std::lock_guard lock(pending_mutex_);
@@ -538,7 +636,7 @@ void Gadget::teardown_endpoints(const std::function<bool(const EndpointRuntime &
     });
 }
 
-void Gadget::halt_endpoint(EndpointRuntime &runtime) {
+void Gadget::Impl::halt_endpoint(EndpointRuntime &runtime) {
     if (::ioctl(fd_, USB_RAW_IOCTL_EP_SET_HALT, runtime.handle) < 0 && errno != EAGAIN) {
         SPDLOG_DEBUG("端点 0x{:02x} SET_HALT 失败：{}", runtime.endpoint.address, std::strerror(errno));
     }
@@ -548,7 +646,7 @@ void Gadget::halt_endpoint(EndpointRuntime &runtime) {
     }
 }
 
-void Gadget::wait_while_halted(EndpointRuntime *runtime) {
+void Gadget::Impl::wait_while_halted(EndpointRuntime *runtime) {
     std::unique_lock lock(runtime->halt_mutex);
     runtime->halt_cv.wait(lock, [&] {
         return !runtime->halted || runtime->stop.load(std::memory_order_acquire) ||
@@ -556,7 +654,7 @@ void Gadget::wait_while_halted(EndpointRuntime *runtime) {
     });
 }
 
-void Gadget::update_udc_halt(std::uint8_t address, bool halt) {
+void Gadget::Impl::update_udc_halt(std::uint8_t address, bool halt) {
     const auto it = std::find_if(endpoints_.begin(), endpoints_.end(),
                                  [address](const std::unique_ptr<EndpointRuntime> &runtime) {
                                      return runtime->endpoint.address == address;
@@ -580,7 +678,7 @@ void Gadget::update_udc_halt(std::uint8_t address, bool halt) {
     }
 }
 
-void Gadget::run_in_worker(EndpointRuntime *runtime) {
+void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
     disable_cancellation();
     const UsbEndpoint endpoint = runtime->endpoint;
     const auto request_length =
@@ -660,7 +758,7 @@ void Gadget::run_in_worker(EndpointRuntime *runtime) {
     }
 }
 
-void Gadget::run_out_worker(EndpointRuntime *runtime) {
+void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
     disable_cancellation();
     const UsbEndpoint endpoint = runtime->endpoint;
     // 缓冲必须是 wMaxPacketSize 的整数倍：设备请求以非整包长度结束后，
@@ -700,7 +798,7 @@ void Gadget::run_out_worker(EndpointRuntime *runtime) {
     }
 }
 
-std::shared_ptr<Gadget::PendingCompletion> Gadget::register_pending(std::uint32_t id,
+std::shared_ptr<Gadget::Impl::PendingCompletion> Gadget::Impl::register_pending(std::uint32_t id,
                                                                    std::uint8_t endpoint,
                                                                    const EndpointRuntime *runtime) {
     auto pending = std::make_shared<PendingCompletion>();
@@ -714,12 +812,12 @@ std::shared_ptr<Gadget::PendingCompletion> Gadget::register_pending(std::uint32_
     return pending;
 }
 
-void Gadget::remove_pending(std::uint32_t id) {
+void Gadget::Impl::remove_pending(std::uint32_t id) {
     std::lock_guard lock(pending_mutex_);
     pending_.erase(id);
 }
 
-bool Gadget::wait_completion(const std::shared_ptr<PendingCompletion> &pending,
+bool Gadget::Impl::wait_completion(const std::shared_ptr<PendingCompletion> &pending,
                              TransferCompletion &completion) {
     std::unique_lock lock(pending->mutex);
     pending->cv.wait(lock, [&pending] { return pending->done || pending->aborted; });
@@ -730,7 +828,7 @@ bool Gadget::wait_completion(const std::shared_ptr<PendingCompletion> &pending,
     return true;
 }
 
-void Gadget::abort_pending(const std::vector<std::uint8_t> &endpoints) {
+void Gadget::Impl::abort_pending(const std::vector<std::uint8_t> &endpoints) {
     std::vector<std::shared_ptr<PendingCompletion>> aborted;
     std::vector<std::uint32_t> ids;
     {
@@ -763,7 +861,7 @@ void Gadget::abort_pending(const std::vector<std::uint8_t> &endpoints) {
     }
 }
 
-void Gadget::on_completion(TransferCompletion &&completion) {
+void Gadget::Impl::on_completion(TransferCompletion &&completion) {
     std::shared_ptr<PendingCompletion> pending;
     {
         std::lock_guard lock(pending_mutex_);
@@ -791,11 +889,11 @@ void Gadget::on_completion(TransferCompletion &&completion) {
     pending->cv.notify_one();
 }
 
-void Gadget::request_stop() {
+void Gadget::Impl::request_stop() {
     stop_requested_.store(true, std::memory_order_release);
 }
 
-usbipdcpp::error_code Gadget::submit_to_device(const TransferRequest &request, TransferSource &source,
+usbipdcpp::error_code Gadget::Impl::submit_to_device(const TransferRequest &request, TransferSource &source,
                                                const UsbEndpoint &endpoint) {
     // 设备 handler 假设 URB 按顺序到达（与 USB/IP 的单个收包线程一致），
     // 多个端点 worker 与事件线程并发提交必须串行化
@@ -805,7 +903,7 @@ usbipdcpp::error_code Gadget::submit_to_device(const TransferRequest &request, T
     return ec;
 }
 
-int Gadget::ep0_io(bool write, std::uint8_t *data, std::uint32_t length) {
+int Gadget::Impl::ep0_io(bool write, std::uint8_t *data, std::uint32_t length) {
     ep0_storage_.resize(sizeof(usb_raw_ep_io) + length);
     auto *io = io_header(ep0_storage_);
     io->ep = 0;
@@ -829,7 +927,7 @@ int Gadget::ep0_io(bool write, std::uint8_t *data, std::uint32_t length) {
     return ret;
 }
 
-int Gadget::ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
+int Gadget::Impl::ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
                   bool zero) {
     auto *io = io_header(storage);
     io->ep = static_cast<std::uint16_t>(handle);
@@ -847,7 +945,7 @@ int Gadget::ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, st
     return ret;
 }
 
-int Gadget::ep0_stall() {
+int Gadget::Impl::ep0_stall() {
     if (fd_ < 0) {
         return -EBADF;
     }
@@ -860,7 +958,7 @@ int Gadget::ep0_stall() {
     return 0;
 }
 
-usbipdcpp::error_code Gadget::validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const {
+usbipdcpp::error_code Gadget::Impl::validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const {
     struct Need {
         std::uint8_t address;
         std::uint8_t attributes;
@@ -925,11 +1023,39 @@ usbipdcpp::error_code Gadget::validate_endpoints(const std::vector<EndpointInfo>
     return {};
 }
 
-void Gadget::close_device() {
+void Gadget::Impl::close_device() {
     if (fd_ >= 0) {
         ::close(fd_);
         fd_ = -1;
     }
+}
+
+// ========== 公开接口：全部转发到 Impl ==========
+
+Gadget::Gadget(std::shared_ptr<UsbDevice> device, GadgetOptions options) :
+    impl_(std::make_unique<Impl>(std::move(device), std::move(options))) {
+}
+
+Gadget::~Gadget() = default;
+
+void Gadget::start(usbipdcpp::error_code &ec) {
+    impl_->start(ec);
+}
+
+void Gadget::stop() {
+    impl_->stop();
+}
+
+bool Gadget::is_started() const noexcept {
+    return impl_->is_started();
+}
+
+bool Gadget::stop_requested() const noexcept {
+    return impl_->stop_requested();
+}
+
+const UsbDevice &Gadget::device() const noexcept {
+    return impl_->device();
 }
 
 } // namespace usbipdcpp::raw_gadget

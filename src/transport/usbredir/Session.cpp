@@ -12,7 +12,7 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/transport/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 namespace usbipdcpp::usbredir::detail {
 
@@ -820,10 +820,6 @@ void Session::submit(TransferCompletion &&completion) {
         stream_finished(context->stream);
     }
     wake_writer();
-}
-
-void Session::submit_unlink(std::uint32_t, std::uint32_t) {
-    // usbredir 的取消走 cancel_data_packet，没有独立的 unlink 应答包
 }
 
 void Session::stop_transfer() {

@@ -107,7 +107,8 @@ private:
         void submit(TransferCompletion &&completion) override {
             session_.submit_completion(std::move(completion));
         }
-        void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+        /// RET_UNLINK 是 USB/IP 自己的语义，只由本适配器内部调用，不进核心接口
+        void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) {
             session_.submit_ret_unlink(
                     UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(unlink_cmd_id, status));
         }

@@ -229,21 +229,12 @@ inline std::uint32_t import_device(asio::ip::tcp::socket &client, const std::str
 // 声明、逆序析构时后死）——否则 clang ASan 报 stack-use-after-scope
 class CaptureResponder : public TransferResponder {
 public:
-    /// 取消应答（对应 USB/IP RET_UNLINK 的语义部分）
-    struct UnlinkCompletion {
-        std::uint32_t id;
-        std::uint32_t status;
-    };
-
     void submit(TransferCompletion &&completion) override {
         // 设备 handler 的后台线程和测试线程会同时碰 submits：push 和取数据
         // 都持锁，计数器用释放语义发布，等待方用获取语义读取
         std::lock_guard lock(submits_mutex);
         submits.push_back(std::move(completion));
         submitted_count.store(submits.size(), std::memory_order_release);
-    }
-    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
-        unlinks.push_back({unlink_cmd_id, status});
     }
     void stop_transfer() override {
         stopped = true;
@@ -252,7 +243,6 @@ public:
     std::vector<TransferCompletion> submits;
     std::atomic<std::size_t> submitted_count{0};
     mutable std::mutex submits_mutex; // 后台发送线程可能并发 push，取数据要锁
-    std::vector<UnlinkCompletion> unlinks;
     bool stopped = false;
 };
 

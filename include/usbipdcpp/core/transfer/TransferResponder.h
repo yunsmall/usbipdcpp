@@ -19,6 +19,9 @@ namespace usbipdcpp {
  * - usbredir 的实现把完成转换成 usbredir 数据包；
  * - 回环实现直接把完成交给调用方的回调。
  *
+ * 取消应答不经过本接口：完成消息里的 cancel_token 非 0 就表示这笔传输被
+ * 取消，由各传输适配器自行翻译成自己的取消应答（USB/IP 是 RET_UNLINK）。
+ *
  * 提交是异步的：实现可以入队、可以在任意线程被调用；设备侧在
  * on_disconnection 返回后不得再提交。
  */
@@ -28,9 +31,6 @@ public:
 
     /// 提交一条完成（异步：入队并唤醒发送端）
     virtual void submit(TransferCompletion &&completion) = 0;
-
-    /// 提交一条取消应答（对应 USB/IP 的 RET_UNLINK）
-    virtual void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) = 0;
 
     /// 中断当前传输（设备拔出/服务器停止时由 trigger_session_stop 调用）
     virtual void stop_transfer() = 0;

@@ -14,7 +14,7 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/transport/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 #include "usbipdcpp/transport/loopback/Connection.h"
 
 using namespace usbipdcpp;
@@ -49,6 +49,11 @@ public:
     void on_disconnection(error_code &ec) override {
         disconnected = true;
         AbstDeviceHandler::on_disconnection(ec);
+    }
+
+    /// 模拟设备侧请求停止：走真实的 responder 回调路径
+    void request_stop() {
+        responder->stop_transfer();
     }
 
     void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint, error_code &ec) override {
@@ -377,16 +382,23 @@ TEST(LoopbackConnection, StopTransferSetsFlag) {
     auto handler = std::make_shared<LoopbackTestHandler>(*device);
     device->handler = handler;
     Connection connection(device);
-    EXPECT_FALSE(connection.stop_requested());
-    connection.stop_transfer();
-    EXPECT_TRUE(connection.stop_requested());
-
     CompletionSink sink;
     use_sink(connection, sink);
+
     error_code ec;
     connection.start(ec);
     ASSERT_FALSE(ec);
-    EXPECT_FALSE(connection.stop_requested()); // start 清除上次停止标志
+    EXPECT_FALSE(connection.stop_requested());
+
+    handler->request_stop();
+    EXPECT_TRUE(connection.stop_requested());
+    connection.stop();
+
+    // 再次 start 会清除上一次的停止标志
+    error_code restart_ec;
+    connection.start(restart_ec);
+    ASSERT_FALSE(restart_ec);
+    EXPECT_FALSE(connection.stop_requested());
     connection.stop();
 }
 

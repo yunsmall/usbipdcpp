@@ -6,7 +6,25 @@
 
 namespace usbipdcpp::loopback {
 
-Connection::Connection(std::shared_ptr<UsbDevice> device) : device_(std::move(device)) {
+class Connection::Responder final : public TransferResponder {
+public:
+    explicit Responder(Connection &owner) : owner_(owner) {
+    }
+
+    void submit(TransferCompletion &&completion) override {
+        owner_.on_completion(std::move(completion));
+    }
+
+    void stop_transfer() override {
+        owner_.request_stop();
+    }
+
+private:
+    Connection &owner_;
+};
+
+Connection::Connection(std::shared_ptr<UsbDevice> device) :
+    device_(std::move(device)), responder_(std::make_unique<Responder>(*this)) {
 }
 
 Connection::~Connection() {
@@ -27,7 +45,7 @@ void Connection::start(usbipdcpp::error_code &ec) {
     }
     stop_requested_.store(false, std::memory_order_release);
     usbipdcpp::error_code connect_ec;
-    device_->handler->on_new_connection(*this, connect_ec);
+    device_->handler->on_new_connection(*responder_, connect_ec);
     if (connect_ec) {
         ec = connect_ec;
         return;
@@ -54,7 +72,7 @@ usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request, Tra
     auto found = device_->find_ep(request.endpoint);
     if (!found) {
         // 端点不存在：投递一条 ENOENT 完成，保证每个请求都有应答
-        submit(TransferCompletion::with_status(
+        on_completion(TransferCompletion::with_status(
                 request.id, static_cast<std::uint32_t>(UrbStatusType::StatusENOENT)));
         std::error_code drain_ec;
         source.drain(drain_ec);
@@ -91,20 +109,13 @@ CancelResult Connection::cancel(std::uint32_t transfer_id, std::uint32_t cancel_
     return device_->handler->cancel_transfer(transfer_id, cancel_token);
 }
 
-void Connection::submit(TransferCompletion &&completion) {
+void Connection::on_completion(TransferCompletion &&completion) {
     if (completion_handler_) {
         completion_handler_(std::move(completion));
     }
 }
 
-void Connection::submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) {
-    // 回环没有线上的 UNLINK 应答：取消结果由 cancel() 的返回值和带
-    // cancel_token 的完成消息表达
-    (void) unlink_cmd_id;
-    (void) status;
-}
-
-void Connection::stop_transfer() {
+void Connection::request_stop() {
     stop_requested_.store(true, std::memory_order_release);
 }
 
