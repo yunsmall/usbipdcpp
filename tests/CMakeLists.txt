@@ -216,15 +216,24 @@ endif ()
 # libusb 后端的控制传输方向专项：libusb_fill_control_transfer 把控制传输的
 # endpoint 固定为 0，方向必须从 setup 包判断，不能用端点地址
 if (TARGET usbipdcpp_libusb)
-    add_usbip_test_file(test_libusb_transfer_direction)
-    target_link_libraries(test_libusb_transfer_direction PRIVATE usbipdcpp_libusb)
+    # 用到 test_utils.h 的 USB/IP 命令构造，USB/IP 组件关闭时跳过
+    if (TARGET usbipdcpp)
+        add_usbip_test_file(test_libusb_transfer_direction)
+        target_link_libraries(test_libusb_transfer_direction PRIVATE usbipdcpp_libusb)
+    endif ()
 
     add_test_file(test_libusb_submit_error_policy)
     target_link_libraries(test_libusb_submit_error_policy PRIVATE usbipdcpp_libusb)
 
-    # 公开 API 前置条件与 start 幂等语义
-    add_test_file(test_libusb_server_api)
-    target_link_libraries(test_libusb_server_api PRIVATE usbipdcpp_libusb)
+    # 传输无关的物理设备工厂：非法参数错误码
+    add_test_file(test_libusb_host_device)
+    target_link_libraries(test_libusb_host_device PRIVATE usbipdcpp_libusb)
+
+    # 公开 API 前置条件与 start 幂等语义（LibusbServer 属于 USB/IP 组件）
+    if (TARGET usbipdcpp_usbip_libusb)
+        add_usbip_test_file(test_libusb_server_api)
+        target_link_libraries(test_libusb_server_api PRIVATE usbipdcpp_usbip_libusb)
+    endif ()
 
     # iso e2e 的包填充/校验格式（设备与客户端共用，填充/校验必须互逆）
     add_test_file(test_iso_pattern)

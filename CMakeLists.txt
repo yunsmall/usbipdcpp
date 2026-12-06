@@ -80,7 +80,7 @@ option(
 
 option(USBIPDCPP_BUILD_USBIP "Build USB/IP transport" ON)
 option(USBIPDCPP_BUILD_VIRTUAL_DEVICE "Build virtual device component" ON)
-option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build libusb component" ON)
+option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build transport-independent libusb executor component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)
 # raw-gadget 依赖内核 uapi（linux/usb/raw_gadget.h，内核 5.7+）。不能只看
 # CMAKE_SYSTEM_NAME：Termux/老发行版的 UAPI 头可能没有这个文件。默认值按
@@ -115,11 +115,6 @@ if (USBIPDCPP_BUILD_USBREDIR AND NOT (USBREDIR_INCLUDE_DIR AND USBREDIRPARSER_LI
     message(FATAL_ERROR
             "USBIPDCPP_BUILD_USBREDIR=ON but usbredirparser was not found "
             "(install the usbredir development package or set USBIPDCPP_BUILD_USBREDIR=OFF)")
-endif ()
-# LibusbServer 是把物理设备以 USB/IP 导出的组合组件，离不开 USB/IP 传输
-if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND NOT USBIPDCPP_BUILD_USBIP)
-    message(FATAL_ERROR
-            "USBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON requires USBIPDCPP_BUILD_USBIP=ON")
 endif ()
 option(USBIPDCPP_BUILD_TESTS "Build tests" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
@@ -169,10 +164,10 @@ file(GLOB CORE_TRANSFER_SRC_FILES CONFIGURE_DEPENDS src/core/transfer/*.cpp)
 file(GLOB CORE_HANDLER_SRC_FILES CONFIGURE_DEPENDS src/core/handler/*.cpp)
 file(GLOB UTILS_SRC_FILES CONFIGURE_DEPENDS src/utils/*.cpp)
 file(GLOB USBIP_SRC_FILES CONFIGURE_DEPENDS src/transport/usbip/*.cpp)
-# LibusbServer 是“USB/IP 传输 + libusb 执行器”的导出组合，归 libusb 组件，
-# 不编进核心库
-set(LIBUSB_EXPORT_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/usbip/LibusbServer.cpp)
-list(REMOVE_ITEM USBIP_SRC_FILES ${LIBUSB_EXPORT_SRC_FILES})
+# LibusbServer 属于 USB/IP 组件（USB/IP 传输 + libusb 执行器的组合），
+# 单独成库，不编进核心 USB/IP 库，也不属于传输无关的 libusb 执行器
+set(USBIP_LIBUSB_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/usbip/LibusbServer.cpp)
+list(REMOVE_ITEM USBIP_SRC_FILES ${USBIP_LIBUSB_SRC_FILES})
 file(GLOB VIRTUAL_DEVICE_SRC_FILES CONFIGURE_DEPENDS src/device/*.cpp)
 file(GLOB VIRTUAL_DEVICE_DEVICES_SRC_FILES CONFIGURE_DEPENDS src/device/devices/*.cpp)
 file(GLOB VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/storage_backends/*.cpp)
@@ -214,10 +209,10 @@ if (USBIPDCPP_BUILD_SHARED_LIBS)
     endif ()
 endif ()
 
-# 传输库共用模板：建 target、设置导出名/导出宏、链接 core、公开头路径。
-# 所有传输（USB/IP、loopback、raw_gadget、usbredir）走这一个入口，避免每个
-# 组件复制同一段 CMake 时漏掉导出宏或 include 目录。
-function(usbipdcpp_add_transport target export_name export_define)
+# 组件库共用模板：建 target、设置导出名/导出宏、链接 core、公开头路径。
+# 传输（USB/IP、loopback、raw_gadget、usbredir）和 libusb 执行器都走这里，
+# 避免每个组件复制同一段 CMake 时漏掉导出宏或 include 目录。
+function(usbipdcpp_add_component target export_name export_define)
     add_library(${target} ${LIB_TYPE} ${ARGN})
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${export_name})
     if (USBIPDCPP_BUILD_SHARED_LIBS)
@@ -227,6 +222,15 @@ function(usbipdcpp_add_transport target export_name export_define)
     target_include_directories(${target} PUBLIC
             "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
             "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endfunction()
+
+# asio 的查找方式有 find_package 和 pkgconf 两种，统一从这里链接
+function(usbipdcpp_link_asio target)
+    if (USBIPDCPP_USE_PKGCONF_ASIO)
+        target_link_libraries(${target} PUBLIC PkgConfig::asio)
+    else ()
+        target_link_libraries(${target} PUBLIC asio::asio)
+    endif ()
 endfunction()
 
 # 库目标安装/导出共用模板（core 与各组件统一走这里）
@@ -266,12 +270,8 @@ endif ()
 
 # USB/IP 传输库：USB/IP 线协议、Server/Session 与 Socket 适配层
 if (USBIPDCPP_BUILD_USBIP)
-    usbipdcpp_add_transport(${PROJECT_NAME} ${PROJECT_NAME} USBIPDCPP_USBIP_EXPORTS ${USBIP_SRC_FILES})
-    if (USBIPDCPP_USE_PKGCONF_ASIO)
-        target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::asio)
-    else ()
-        target_link_libraries(${PROJECT_NAME} PUBLIC asio::asio)
-    endif ()
+    usbipdcpp_add_component(${PROJECT_NAME} ${PROJECT_NAME} USBIPDCPP_USBIP_EXPORTS ${USBIP_SRC_FILES})
+    usbipdcpp_link_asio(${PROJECT_NAME})
 endif ()
 
 # 设置是否强制延时追踪
@@ -284,56 +284,51 @@ endif ()
 
 # 回环传输：进程内直接驱动设备，不依赖网络/asio，也不依赖具体设备实现
 if (USBIPDCPP_BUILD_LOOPBACK)
-    usbipdcpp_add_transport(${PROJECT_NAME}_loopback loopback USBIPDCPP_LOOPBACK_EXPORTS ${LOOPBACK_SRC_FILES})
+    usbipdcpp_add_component(${PROJECT_NAME}_loopback loopback USBIPDCPP_LOOPBACK_EXPORTS ${LOOPBACK_SRC_FILES})
 endif ()
 
 # raw-gadget 传输：Linux 用户态 UDC，把虚拟设备直接枚举到本机总线
 if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    usbipdcpp_add_transport(${PROJECT_NAME}_raw_gadget raw_gadget USBIPDCPP_RAW_GADGET_EXPORTS ${RAW_GADGET_SRC_FILES})
+    usbipdcpp_add_component(${PROJECT_NAME}_raw_gadget raw_gadget USBIPDCPP_RAW_GADGET_EXPORTS ${RAW_GADGET_SRC_FILES})
 endif ()
 
 # usbredir 传输：设备侧协议实现基于系统的 usbredirparser
 if (USBIPDCPP_BUILD_USBREDIR)
-    usbipdcpp_add_transport(${PROJECT_NAME}_usbredir usbredir USBIPDCPP_USBREDIR_EXPORTS ${USBREDIR_SRC_FILES})
-    if (USBIPDCPP_USE_PKGCONF_ASIO)
-        target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC PkgConfig::asio)
-    else ()
-        target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC asio::asio)
-    endif ()
+    usbipdcpp_add_component(${PROJECT_NAME}_usbredir usbredir USBIPDCPP_USBREDIR_EXPORTS ${USBREDIR_SRC_FILES})
+    usbipdcpp_link_asio(${PROJECT_NAME}_usbredir)
     target_include_directories(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
     target_link_libraries(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIRPARSER_LIBRARY})
 endif ()
 
 # 虚拟设备库：只依赖核心库（设备模型），不依赖任何传输
 if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
-    add_library(${PROJECT_NAME}_virtual_device ${LIB_TYPE} ${VIRTUAL_DEVICE_SRC_FILES} ${VIRTUAL_DEVICE_DEVICES_SRC_FILES} ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES} ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES} ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
-    set_target_properties(${PROJECT_NAME}_virtual_device PROPERTIES EXPORT_NAME virtual_device)
-    if (USBIPDCPP_BUILD_SHARED_LIBS)
-        target_compile_definitions(${PROJECT_NAME}_virtual_device PRIVATE USBIPDCPP_EXPORTS)
-    endif ()
-    target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC ${PROJECT_NAME}_core)
+    usbipdcpp_add_component(${PROJECT_NAME}_virtual_device virtual_device USBIPDCPP_EXPORTS
+            ${VIRTUAL_DEVICE_SRC_FILES}
+            ${VIRTUAL_DEVICE_DEVICES_SRC_FILES}
+            ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES}
+            ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES}
+            ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES}
+            ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES}
+            ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
     # 帧调度与 HID 缓冲区接口用的是 asio 的定时器/const_buffer，属于通用
     # 异步 I/O 工具，不是 USB/IP 依赖
-    if (USBIPDCPP_USE_PKGCONF_ASIO)
-        target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC PkgConfig::asio)
-    else ()
-        target_link_libraries(${PROJECT_NAME}_virtual_device PUBLIC asio::asio)
-    endif ()
-    target_include_directories(${PROJECT_NAME}_virtual_device PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    usbipdcpp_link_asio(${PROJECT_NAME}_virtual_device)
 endif ()
 
 if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
 
-    add_library(${PROJECT_NAME}_libusb ${LIB_TYPE} ${LIBUSB_SRC_FILES} ${LIBUSB_EXPORT_SRC_FILES})
-    set_target_properties(${PROJECT_NAME}_libusb PROPERTIES EXPORT_NAME libusb)
-    if (USBIPDCPP_BUILD_SHARED_LIBS)
-        target_compile_definitions(${PROJECT_NAME}_libusb PRIVATE USBIPDCPP_LIBUSB_EXPORTS)
-    endif ()
+    # libusb 执行器：传输无关，只依赖 core + libusb（LibusbDeviceHandler）
+    usbipdcpp_add_component(${PROJECT_NAME}_libusb libusb USBIPDCPP_LIBUSB_EXPORTS ${LIBUSB_SRC_FILES})
     target_link_libraries(${PROJECT_NAME}_libusb PUBLIC PkgConfig::libusb)
-    # LibusbServer 是 USB/IP 传输与 libusb 执行器的组合，依赖 USB/IP 库
-    target_link_libraries(${PROJECT_NAME}_libusb PUBLIC ${PROJECT_NAME})
+
+    # USB/IP 自带的 libusb 服务器：把物理设备接入 USB/IP 的 Server。
+    # 它属于 USB/IP 组件，链接 USB/IP 传输和执行器，不反向污染执行器
+    if (USBIPDCPP_BUILD_USBIP)
+        usbipdcpp_add_component(${PROJECT_NAME}_usbip_libusb usbip_libusb USBIPDCPP_USBIP_LIBUSB_EXPORTS ${USBIP_LIBUSB_SRC_FILES})
+        target_link_libraries(${PROJECT_NAME}_usbip_libusb PUBLIC ${PROJECT_NAME} ${PROJECT_NAME}_libusb)
+    endif ()
 endif ()
 
 if (USBIPDCPP_BUILD_TESTS)
@@ -375,70 +370,42 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_libusb)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_libusb)
     endif ()
+    if (TARGET ${PROJECT_NAME}_usbip_libusb)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbip_libusb)
+    endif ()
 
     export(TARGETS ${EXPORT_TARGETS}
             NAMESPACE ${PROJECT_NAME}::
             FILE ${PROJECT_NAME}Targets.cmake
     )
 
-    # 安装头文件
-    if (USBIPDCPP_BUILD_USBIP)
-        set(USBIP_HEADER_EXCLUDE)
-    else ()
-        set(USBIP_HEADER_EXCLUDE PATTERN "usbip" EXCLUDE)
+    # 安装头文件：每个组件关闭时排除自己的头文件目录和汇总头，避免装出去的
+    # 汇总头引用未安装的头文件。LibusbServer.h 在 usbip 目录下，USB/IP 关闭时
+    # 已随目录排除；USB/IP 开着但 libusb 组件关闭时单独排除
+    set(HEADER_EXCLUDE_PATTERNS)
+    if (NOT USBIPDCPP_BUILD_USBIP)
+        list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "usbip" EXCLUDE PATTERN "usbipdcpp_usbip.h" EXCLUDE)
     endif ()
-    if (USBIPDCPP_BUILD_LOOPBACK)
-        set(LOOPBACK_HEADER_EXCLUDE)
-    else ()
-        set(LOOPBACK_HEADER_EXCLUDE PATTERN "loopback" EXCLUDE)
+    if (NOT USBIPDCPP_BUILD_LOOPBACK)
+        list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "loopback" EXCLUDE)
     endif ()
-    if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(RAW_GADGET_HEADER_EXCLUDE)
-    else ()
-        set(RAW_GADGET_HEADER_EXCLUDE PATTERN "raw_gadget" EXCLUDE)
+    if (NOT (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "raw_gadget" EXCLUDE)
     endif ()
-    if (USBIPDCPP_BUILD_USBREDIR)
-        set(USBREDIR_HEADER_EXCLUDE)
-    else ()
-        set(USBREDIR_HEADER_EXCLUDE PATTERN "usbredir" EXCLUDE)
+    if (NOT USBIPDCPP_BUILD_USBREDIR)
+        list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "usbredir" EXCLUDE)
     endif ()
-    if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
-        if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
-            install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    ${USBIP_HEADER_EXCLUDE}
-                    ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE}
-                    ${USBREDIR_HEADER_EXCLUDE})
-        else ()
-            install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "host" EXCLUDE
-                    PATTERN "LibusbServer.h" EXCLUDE
-                    ${USBIP_HEADER_EXCLUDE}
-                    ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE}
-                    ${USBREDIR_HEADER_EXCLUDE})
-        endif ()
-    else ()
-        if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
-            install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "device" EXCLUDE
-                    PATTERN "usbipdcpp_device.h" EXCLUDE
-                    ${USBIP_HEADER_EXCLUDE}
-                    ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE}
-                    ${USBREDIR_HEADER_EXCLUDE})
-        else ()
-            install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    PATTERN "device" EXCLUDE
-                    PATTERN "usbipdcpp_device.h" EXCLUDE
-                    PATTERN "host" EXCLUDE
-                    PATTERN "LibusbServer.h" EXCLUDE
-                    ${USBIP_HEADER_EXCLUDE}
-                    ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE}
-                    ${USBREDIR_HEADER_EXCLUDE})
-        endif ()
+    if (NOT USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
+        list(APPEND HEADER_EXCLUDE_PATTERNS
+                PATTERN "host" EXCLUDE
+                PATTERN "LibusbServer.h" EXCLUDE
+                PATTERN "usbipdcpp_libusb.h" EXCLUDE)
     endif ()
+    if (NOT USBIPDCPP_BUILD_VIRTUAL_DEVICE)
+        list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "device" EXCLUDE PATTERN "usbipdcpp_device.h" EXCLUDE)
+    endif ()
+    install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
+            ${HEADER_EXCLUDE_PATTERNS})
 
 
     install(EXPORT ${PROJECT_NAME}Targets
@@ -465,6 +432,9 @@ if (IS_TOP_LEVEL)
     endif ()
     if (TARGET ${PROJECT_NAME}_libusb)
         usbipdcpp_install_library(${PROJECT_NAME}_libusb)
+    endif ()
+    if (TARGET ${PROJECT_NAME}_usbip_libusb)
+        usbipdcpp_install_library(${PROJECT_NAME}_usbip_libusb)
     endif ()
     #install(TARGETS mock_mouse empty_server libusb_server
     #        RUNTIME DESTINATION example

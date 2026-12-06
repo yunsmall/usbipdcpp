@@ -1,12 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 
-#include <asio.hpp>
 #include <libusb-1.0/libusb.h>
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"

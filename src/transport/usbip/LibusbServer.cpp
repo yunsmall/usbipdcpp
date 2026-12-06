@@ -5,6 +5,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "usbipdcpp/host/libusb/HostDevice.h"
 #include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
 #include "usbipdcpp/host/libusb/tools.h"
 
@@ -35,74 +36,13 @@ void log_device_state(Server &server) {
                 using_busids);
 }
 
-/**
- * @brief 把 libusb 配置描述符转换成 UsbInterface 列表
- *
- * 直接取 altsetting[0] 不需要检查 num_altsetting：libusb 的
- * parse_configuration 在 parse_interface 返回 0（接口没有可解析的
- * interface descriptor）时会把 bNumInterfaces 截断到 i 并退出
- * （libusb/descriptor.c），所以 [0, bNumInterfaces) 内每个接口都至少有
- * 一个 altsetting。
- */
-std::vector<UsbInterface> build_usb_interfaces(const libusb_config_descriptor *config) {
-    std::vector<UsbInterface> interfaces;
-    for (auto intf_i = 0; intf_i < config->bNumInterfaces; intf_i++) {
-        auto &intf = config->interface[intf_i];
-        SPDLOG_DEBUG("第{}个interface有{}个altsetting", intf_i, intf.num_altsetting);
-
-        std::vector<std::vector<UsbEndpoint>> endpoints;
-        endpoints.reserve(intf.num_altsetting);
-        for (auto alt_i = 0; alt_i < intf.num_altsetting; alt_i++) {
-            auto &intf_desc = intf.altsetting[alt_i];
-            std::vector<UsbEndpoint> alt_endpoints;
-            alt_endpoints.reserve(intf_desc.bNumEndpoints);
-            for (auto ep_i = 0; ep_i < intf_desc.bNumEndpoints; ep_i++) {
-                alt_endpoints.emplace_back(intf_desc.endpoint[ep_i].bEndpointAddress,
-                                           intf_desc.endpoint[ep_i].bmAttributes & 0x03,
-                                           intf_desc.endpoint[ep_i].wMaxPacketSize, intf_desc.endpoint[ep_i].bInterval);
-            }
-            endpoints.push_back(std::move(alt_endpoints));
-        }
-        interfaces.emplace_back(UsbInterface{.interface_class = intf.altsetting[0].bInterfaceClass,
-                                             .interface_subclass = intf.altsetting[0].bInterfaceSubClass,
-                                             .interface_protocol = intf.altsetting[0].bInterfaceProtocol,
-                                             .interface_number = intf.altsetting[0].bInterfaceNumber,
-                                             .endpoints = std::move(endpoints)});
-    }
-    return interfaces;
-}
 } // namespace
 
 LibusbServer::LibusbServer(const LibusbServerConfig& config) : config(config) {
 }
 
 std::pair<std::string, std::string> LibusbServer::get_device_names(libusb_device *device) {
-    libusb_device_handle *handle = nullptr;
-    libusb_device_descriptor desc{};
-    int ret = libusb_get_device_descriptor(device, &desc);
-    if (ret < 0) {
-        return {"Unknown", "Unknown"};
-    }
-
-    // 尝试打开设备获取字符串描述符
-    char manufacturer[256] = {0};
-    char product[256] = {0};
-
-    if (libusb_open(device, &handle) == 0) {
-        if (desc.iManufacturer) {
-            libusb_get_string_descriptor_ascii(handle, desc.iManufacturer,
-                                               reinterpret_cast<unsigned char *>(manufacturer), sizeof(manufacturer));
-        }
-
-        if (desc.iProduct) {
-            libusb_get_string_descriptor_ascii(handle, desc.iProduct, reinterpret_cast<unsigned char *>(product),
-                                               sizeof(product));
-        }
-
-        libusb_close(handle);
-    }
-
-    return {(manufacturer[0] ? manufacturer : "Unknown Manufacturer"), (product[0] ? product : "Unknown Product")};
+    return usbipdcpp::libusb::get_device_names(device);
 }
 
 void LibusbServer::print_device(libusb_device *dev, bool skip_name) {
@@ -193,22 +133,7 @@ void LibusbServer::list_host_devices() {
 }
 
 libusb_device *LibusbServer::find_by_busid(const std::string &busid) {
-    libusb_device **devs = nullptr;
-    int dev_nums = libusb_get_device_list(nullptr, &devs);
-    if (dev_nums < 0) {
-        // 失败时 devs 未赋值，不能执行下方 free（同 list_host_devices 的注释）
-        SPDLOG_ERROR("libusb_get_device_list 失败: {}", libusb_strerror(dev_nums));
-        return nullptr;
-    }
-    for (auto dev_i = 0; dev_i < dev_nums; dev_i++) {
-        if (get_device_busid(devs[dev_i]) == busid) {
-            auto ret_dev = libusb_ref_device(devs[dev_i]);
-            libusb_free_device_list(devs, 1);
-            return ret_dev;
-        }
-    }
-    libusb_free_device_list(devs, 1);
-    return nullptr;
+    return usbipdcpp::libusb::find_by_busid(busid);
 }
 
 DeviceOperationResult LibusbServer::bind_host_device(libusb_device *dev) {
@@ -217,88 +142,47 @@ DeviceOperationResult LibusbServer::bind_host_device(libusb_device *dev) {
         return DeviceOperationResult::DeviceNotFound;
     }
 
-    // 从本函数起接管调用方传入的设备引用：所有失败返回和异常路径都由
-    // guard 释放。成功交给 handler 后 release（handler 析构时 unref）
-    std::unique_ptr<libusb_device, decltype(&libusb_unref_device)> dev_guard(dev, &libusb_unref_device);
+    HostDeviceOptions options;
+    options.skip_hub = config.skip_hub;
+    options.filter = config.device_bind_filter;
+    options.handler_config = config.device_handler_config;
 
-    // 获取设备描述符
-    libusb_device_descriptor device_descriptor{};
-    int err = libusb_get_device_descriptor(dev, &device_descriptor);
-    if (err) {
-        SPDLOG_WARN("无法获取设备描述符：{}", libusb_strerror(err));
-        return DeviceOperationResult::GetDescriptorFailed;
+    // 工厂接管 dev 引用：成功失败都由它释放，这里不再持有 guard
+    HostDeviceError host_err = HostDeviceError::None;
+    auto current_device = make_host_device(dev, options, host_err);
+    if (!current_device) {
+        switch (host_err) {
+            case HostDeviceError::HubFiltered:
+                SPDLOG_DEBUG("跳过 hub 设备");
+                return DeviceOperationResult::HubFiltered;
+            case HostDeviceError::Filtered:
+                SPDLOG_DEBUG("设备被 device_bind_filter 跳过");
+                return DeviceOperationResult::DeviceFiltered;
+            case HostDeviceError::DescriptorFailed:
+                SPDLOG_WARN("无法获取设备描述符");
+                return DeviceOperationResult::GetDescriptorFailed;
+            case HostDeviceError::ConfigFailed:
+                SPDLOG_WARN("无法获取设备当前的配置描述符");
+                return DeviceOperationResult::GetConfigFailed;
+            case HostDeviceError::InvalidDevice:
+            case HostDeviceError::OpenFailed:
+            case HostDeviceError::None:
+                return DeviceOperationResult::DeviceOpenFailed;
+        }
+        return DeviceOperationResult::DeviceOpenFailed;
     }
 
-    // 跳过 hub 设备（bDeviceClass == 0x09），hub 对 USB/IP 无意义
-    if (config.skip_hub && device_descriptor.bDeviceClass == LIBUSB_CLASS_HUB) {
-        SPDLOG_DEBUG("跳过 hub 设备: busid={}", get_device_busid(dev));
-        return DeviceOperationResult::HubFiltered;
-    }
-
-    // 用户过滤器：放在描述符之后、打开设备/claim 接口之前——此时只做过只读
-    // 查询，跳过不留任何残留状态；与 skip_hub 叠加，不是替代关系。
-    // 过滤器是用户代码，可能抛异常，dev_guard 保证异常路径也释放引用
-    if (config.device_bind_filter && config.device_bind_filter(dev, device_descriptor)) {
-        SPDLOG_DEBUG("设备被 device_bind_filter 跳过: busid={}", get_device_busid(dev));
-        return DeviceOperationResult::DeviceFiltered;
-    }
-
-    // 获取配置描述符
-    struct libusb_config_descriptor *active_config_desc = nullptr;
-    err = libusb_get_active_config_descriptor(dev, &active_config_desc);
-    if (err) {
-        SPDLOG_WARN("无法获取设备当前的配置描述符：{}", libusb_strerror(err));
-        return DeviceOperationResult::GetConfigFailed;
-    }
-    // 后面构建接口列表、创建 handler 都可能抛异常（含 bad_alloc），
-    // 用 guard 保证配置描述符在所有路径释放
-    std::unique_ptr<libusb_config_descriptor, decltype(&libusb_free_config_descriptor)> config_guard(
-            active_config_desc, &libusb_free_config_descriptor);
-
-    // 构建接口信息
-    SPDLOG_DEBUG("该设备有{}个interface", active_config_desc->bNumInterfaces);
-    auto interfaces = build_usb_interfaces(active_config_desc);
-
-    // 创建 UsbDevice 和 LibusbDeviceHandler。busid 查重与添加由
-    // Server::add_device 在同一把锁内原子完成，成功后的 on_device_added
-    // 也由它自己在锁外发出——后端不直接操作设备容器
-    auto current_device = std::make_shared<UsbDevice>(UsbDevice{
-            .path = std::format("/sys/bus/{}/{}/{}", libusb_get_bus_number(dev), libusb_get_device_address(dev),
-                                libusb_get_port_number(dev)),
-            .busid = get_device_busid(dev),
-            .bus_num = libusb_get_bus_number(dev),
-            // devnum 与参考项目 usbipd-libusb 一致填端口号
-            // （usbip_host_driver.c: udev->devnum = libusb_get_port_number(dev)）。
-            // 该字段仅用于 usbip list 展示，导入匹配走 busid，不影响功能；
-            // 内核 usbipd 的 devnum 是设备地址（sysfs devnum 属性），两者
-            // 语义不同但均不被客户端依赖
-            .dev_num = libusb_get_port_number(dev),
-            .speed = (std::uint32_t) libusb_speed_to_usb_speed(libusb_get_device_speed(dev)),
-            .vendor_id = device_descriptor.idVendor,
-            .product_id = device_descriptor.idProduct,
-            .device_bcd = device_descriptor.bcdDevice,
-            .device_class = device_descriptor.bDeviceClass,
-            .device_subclass = device_descriptor.bDeviceSubClass,
-            .device_protocol = device_descriptor.bDeviceProtocol,
-            .configuration_value = active_config_desc->bConfigurationValue,
-            .num_configurations = device_descriptor.bNumConfigurations,
-            .interfaces = std::move(interfaces),
-            .ep0_in = UsbEndpoint::get_ep0_in(device_descriptor.bMaxPacketSize0),
-            .ep0_out = UsbEndpoint::get_ep0_out(device_descriptor.bMaxPacketSize0),
-    });
-
-    // 普通模式：传入设备引用（handler 持有引用所有权）
-    current_device->with_handler<LibusbDeviceHandler>(dev, config.device_handler_config);
-    dev_guard.release();
+    // busid 查重与添加由 Server::add_device 在同一把锁内原子完成，成功后的
+    // on_device_added 也由它自己在锁外发出——后端不直接操作设备容器
+    const auto busid = current_device->busid;
     const auto add_status = server.add_device(std::move(current_device));
     if (add_status != AddDeviceStatus::Added) {
         // busid 冲突未添加：设备已在 add_device 内析构，handler 析构时释放
-        // libusb 引用（等价于原先在此处手动 unref）
+        // libusb 引用
         return add_status == AddDeviceStatus::InUse ? DeviceOperationResult::DeviceInUse
                                                     : DeviceOperationResult::DeviceAlreadyBound;
     }
 
-    const auto busid = get_device_busid(dev);
     SPDLOG_INFO("设备 {} 已添加到可用列表", busid);
     log_device_state(server);
     return DeviceOperationResult::Success;
@@ -310,82 +194,28 @@ DeviceOperationResult LibusbServer::bind_host_device_with_wrapped_fd(intptr_t fd
         return DeviceOperationResult::DeviceNotFound;
     }
 
-    // Android 模式：临时 wrap fd 获取设备信息，然后关闭
-    libusb_device_handle *temp_handle = nullptr;
-    int err = libusb_wrap_sys_device(nullptr, fd, &temp_handle);
-    if (err) {
-        SPDLOG_ERROR("libusb_wrap_sys_device 失败: {}", libusb_strerror(err));
-        return DeviceOperationResult::DeviceOpenFailed;
-    }
-    // 临时 handle 只用于查询信息；guard 覆盖后续所有分配抛异常的路径
-    std::unique_ptr<libusb_device_handle, decltype(&libusb_close)> handle_guard(temp_handle, &libusb_close);
-
-    // 从临时 handle 获取设备信息
-    libusb_device *device_for_info = libusb_get_device(temp_handle);
-    if (!device_for_info) {
-        SPDLOG_ERROR("libusb_get_device returns nullptr");
+    HostDeviceError host_err = HostDeviceError::None;
+    auto current_device = make_host_device_from_fd(fd, config.device_handler_config, host_err);
+    if (!current_device) {
+        switch (host_err) {
+            case HostDeviceError::OpenFailed:
+                return DeviceOperationResult::DeviceOpenFailed;
+            case HostDeviceError::DescriptorFailed:
+                return DeviceOperationResult::GetDescriptorFailed;
+            case HostDeviceError::ConfigFailed:
+                return DeviceOperationResult::GetConfigFailed;
+            case HostDeviceError::InvalidDevice:
+            case HostDeviceError::HubFiltered: // fd 模式不经过过滤，仅作防御
+            case HostDeviceError::Filtered:
+            case HostDeviceError::None:
+                return DeviceOperationResult::DeviceNotFound;
+        }
         return DeviceOperationResult::DeviceNotFound;
     }
 
-    // 获取设备描述符
-    libusb_device_descriptor device_descriptor{};
-    err = libusb_get_device_descriptor(device_for_info, &device_descriptor);
-    if (err) {
-        SPDLOG_WARN("无法获取设备描述符：{}", libusb_strerror(err));
-        return DeviceOperationResult::GetDescriptorFailed;
-    }
-
-    // 获取配置描述符
-    struct libusb_config_descriptor *active_config_desc = nullptr;
-    err = libusb_get_active_config_descriptor(device_for_info, &active_config_desc);
-    if (err) {
-        SPDLOG_WARN("无法获取设备当前的配置描述符：{}", libusb_strerror(err));
-        return DeviceOperationResult::GetConfigFailed;
-    }
-    std::unique_ptr<libusb_config_descriptor, decltype(&libusb_free_config_descriptor)> config_guard(
-            active_config_desc, &libusb_free_config_descriptor);
-
-    // 构建接口信息
-    SPDLOG_DEBUG("该设备有{}个interface", active_config_desc->bNumInterfaces);
-    auto interfaces = build_usb_interfaces(active_config_desc);
-
-    // 保存设备信息
-    auto busid = get_device_busid(device_for_info);
-    auto bus_num = libusb_get_bus_number(device_for_info);
-    auto dev_addr = libusb_get_device_address(device_for_info);
-    // devnum 填端口号（同普通模式，见 bind_host_device 的注释）
-    auto dev_num = libusb_get_port_number(device_for_info);
-    auto speed = (std::uint32_t) libusb_speed_to_usb_speed(libusb_get_device_speed(device_for_info));
-    auto configuration_value = active_config_desc->bConfigurationValue;
-
-    // 信息已拷出，释放临时资源；之后创建 UsbDevice/handler 的分配异常
-    // 不会再泄漏这两个句柄
-    config_guard.reset();
-    handle_guard.reset();
-
-    // 创建 UsbDevice 和 LibusbDeviceHandler；busid 查重与添加由
-    // Server::add_device 在同一把锁内原子完成（见 bind_host_device 的注释）
-    auto current_device = std::make_shared<UsbDevice>(UsbDevice{
-            .path = std::format("/sys/bus/{}/{}/{}", bus_num, dev_addr, dev_num),
-            .busid = busid,
-            .bus_num = bus_num,
-            .dev_num = dev_num,
-            .speed = speed,
-            .vendor_id = device_descriptor.idVendor,
-            .product_id = device_descriptor.idProduct,
-            .device_bcd = device_descriptor.bcdDevice,
-            .device_class = device_descriptor.bDeviceClass,
-            .device_subclass = device_descriptor.bDeviceSubClass,
-            .device_protocol = device_descriptor.bDeviceProtocol,
-            .configuration_value = configuration_value,
-            .num_configurations = device_descriptor.bNumConfigurations,
-            .interfaces = std::move(interfaces),
-            .ep0_in = UsbEndpoint::get_ep0_in(device_descriptor.bMaxPacketSize0),
-            .ep0_out = UsbEndpoint::get_ep0_out(device_descriptor.bMaxPacketSize0),
-    });
-
-    // Android 模式：传入 fd（每次连接时重新 wrap）
-    current_device->with_handler<LibusbDeviceHandler>(fd, config.device_handler_config);
+    // busid 查重与添加由 Server::add_device 在同一把锁内原子完成
+    // （见 bind_host_device 的注释）
+    const auto busid = current_device->busid;
     const auto add_status = server.add_device(std::move(current_device));
     if (add_status != AddDeviceStatus::Added) {
         // busid 冲突未添加（Android 模式没有设备引用需要释放，fd 由调用方持有）

@@ -261,14 +261,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libspdlog-dev libgtest-dev
+          sudo apt-get install -y libspdlog-dev libgtest-dev libusb-1.0-0-dev
 
       - name: Configure CMake (USB/IP and asio disabled)
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DUSBIPDCPP_BUILD_USBIP=OFF \
-            -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF \
+            -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF \
             -DUSBIPDCPP_BUILD_USBREDIR=OFF \
             -DUSBIPDCPP_BUILD_LOOPBACK=ON \
@@ -322,15 +322,16 @@ jobs:
           project(usbipdcpp_consumer CXX)
           set(CMAKE_CXX_STANDARD 23)
           find_package(usbipdcpp CONFIG REQUIRED
-                  COMPONENTS virtual_device raw_gadget loopback usbredir libusb)
+                  COMPONENTS virtual_device libusb usbip_libusb raw_gadget loopback usbredir)
           add_executable(consumer main.cpp)
           target_link_libraries(consumer PRIVATE
                   usbipdcpp::usbipdcpp
                   usbipdcpp::virtual_device
+                  usbipdcpp::libusb
+                  usbipdcpp::usbip_libusb
                   usbipdcpp::raw_gadget
                   usbipdcpp::loopback
-                  usbipdcpp::usbredir
-                  usbipdcpp::libusb)
+                  usbipdcpp::usbredir)
           EOF
           cat > consumer/main.cpp <<'EOF'
           #include "usbipdcpp/usbipdcpp_usbip.h"

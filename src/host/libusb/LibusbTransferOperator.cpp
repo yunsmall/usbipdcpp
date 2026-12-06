@@ -3,7 +3,6 @@
 #include <cstdlib>
 #include <span>
 
-#include <asio.hpp>
 #include <libusb.h>
 #include <spdlog/spdlog.h>
 
