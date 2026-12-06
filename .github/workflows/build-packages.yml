@@ -175,7 +175,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
-          path: out/*/bin/*
+          # 上传整个安装树（bin/lib/include/lib/cmake），不能只传 bin：
+          # Linux/macOS 的 .so/.dylib 和头文件、CMake 包配置都在 bin 之外
+          path: out
           if-no-files-found: error
 
   # 等待所有平台构建成功后统一打包
@@ -198,8 +200,14 @@ jobs:
           for platform_dir in artifacts/*/; do
             platform=$(basename "$platform_dir")
             DIRNAME="usbipdcpp-${SHORT_SHA}-${platform}"
-            mkdir -p "${DIRNAME}/bin"
-            cp "${platform_dir}"* "${DIRNAME}/bin/" 2>/dev/null || true
+            # 上传的是完整安装树，artifact 根下就是安装目录本身；
+            # 目录名里的短 sha 位数可能和这里重新计算的不一致，统一重命名
+            src=$(find "${platform_dir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -z "${src}" ]; then
+              echo "no install directory in ${platform_dir}"
+              exit 1
+            fi
+            mv "${src}" "${DIRNAME}"
             tar czf "${DIRNAME}.tar.gz" "${DIRNAME}"
             echo "Created ${DIRNAME}.tar.gz"
           done
