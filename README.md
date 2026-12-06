@@ -261,7 +261,7 @@ Notes:
 - Installing cxxopts is optional — without it all examples are skipped (with a configure-time warning). You can also build just the libraries with `-DUSBIPDCPP_BUILD_EXAMPLES=OFF -DUSBIPDCPP_BUILD_TESTS=OFF`.
 - `libevdev_mouse` and `mock_uvc_ffmpeg` depend on libevdev / FFmpeg, which have no dev packages in Termux. They are skipped automatically during configure — no extra options needed.
 - miniaudio is not available in the Termux repositories. The `--audio` option (`AudioFileSource`) of `mock_audio` and the local playback of `mock_speaker` are skipped automatically; install the header manually to enable it. The stb headers live in `include/stb/` on Termux (include root with vcpkg); the source adapts to both layouts via `__has_include`.
-- To build the `termux_libusb_server` example, add `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_SERVER=ON`. Running it via `termux-usb` requires `pkg install termux-api`.
+- To build the `termux_libusb_server` example, add `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_SERVER=ON`. Running it via `termux-usb` requires `pkg install termux-api`. The usbredir variant is built with `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR=ON` (needs the usbredir transport).
 
 #### Use vcpkg as the package manager:
 
@@ -603,7 +603,7 @@ usbredir has no busid concept — the protocol and the QEMU side never see it.
 
 ## Examples
 
-Examples 1–22 export their devices over USB/IP. Examples 23–26 demonstrate the
+Examples 1–22 export their devices over USB/IP. Examples 23–28 demonstrate the
 other transports (raw-gadget, loopback, usbredir) with the same device model.
 
 ### 🧪 Virtual devices and libusb (USB/IP)
@@ -846,6 +846,20 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
    Exports a bulk pipe over the **usbredir** protocol (device side) on TCP port 4000, for QEMU
    `-device usb-redir` / SPICE. Requires the usbredir transport to be built (system
    `usbredirparser`).
+
+**27. usbredir_libusb**
+
+   Exports a **physical USB device** over usbredir: `usbipdcpp::libusb::make_host_device()`
+   builds the device model from libusb descriptors and attaches `LibusbDeviceHandler`, then
+   `usbredir::Server` serves it to QEMU/SPICE. Run `usbredir_libusb --list` to see the local
+   busids, then `usbredir_libusb --busid 1-2.3 --port 4000`.
+
+**28. termux_usbredir**
+
+   The Termux variant: `termux-usb` passes the device fd as `argv[1]`, and the program
+   exports that physical device over usbredir. Usage:
+   `termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`; the listen port comes from
+   `USBIPDCPP_LISTEN_PORT` (default 4000).
 
 ---
 

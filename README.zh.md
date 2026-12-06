@@ -254,7 +254,7 @@ cmake --install build --prefix $PREFIX
 - 不装 cxxopts 也可以，examples 会被整块跳过（configure 时会有 WARNING）；也可通过 `-DUSBIPDCPP_BUILD_EXAMPLES=OFF -DUSBIPDCPP_BUILD_TESTS=OFF` 只编译库。
 - `libevdev_mouse` 和 `mock_uvc_ffmpeg` 依赖的 libevdev / FFmpeg 在 Termux 没有 dev 包，configure 时自动跳过，无需额外选项。
 - Termux 仓库没有 miniaudio，mock_audio 的 `--audio` 选项（`AudioFileSource`）与 mock_speaker 的本机播放自动跳过；可手动安装头文件启用。stb 头文件在 Termux 放在 `include/stb/` 子目录（vcpkg 在 include 根目录），源码用 `__has_include` 自适应两种布局。
-- 如需编译 termux_libusb_server 示例，添加 `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_SERVER=ON`；运行它需要 `pkg install termux-api`（提供 termux-usb 命令）。
+- 如需编译 termux_libusb_server 示例，添加 `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_SERVER=ON`；运行它需要 `pkg install termux-api`（提供 termux-usb 命令）。usbredir 版本对应 `-DUSBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR=ON`（需要 usbredir 传输）。
 
 #### 使用vcpkg包管理器
 请提前装好asio libusb libevdev spdlog等库。
@@ -572,7 +572,7 @@ raw-gadget 就把同一个 `device` 交给 `raw_gadget::Gadget`，loopback 交�
 
 ## 例子
 
-第 1–22 个示例通过 USB/IP 导出设备；第 23–26 个示例用同一套设备模型演示
+第 1–22 个示例通过 USB/IP 导出设备；第 23–28 个示例用同一套设备模型演示
 raw-gadget、loopback、usbredir 传输。
 
 ### 🧪 虚拟设备与 libusb（USB/IP）
@@ -802,6 +802,19 @@ raw-gadget、loopback、usbredir 传输。
 
    通过 **usbredir** 协议（设备侧）在 TCP 4000 端口导出 bulk 管道，供 QEMU
    `-device usb-redir` / SPICE 连接。需要编译 usbredir 传输（系统 `usbredirparser`）。
+
+**27. usbredir_libusb**
+
+   通过 usbredir 导出**本机物理 USB 设备**：`usbipdcpp::libusb::make_host_device()`
+   从 libusb 描述符构建设备模型并挂上 `LibusbDeviceHandler`，再交给
+   `usbredir::Server` 给 QEMU/SPICE 使用。先运行 `usbredir_libusb --list` 查看本机
+   busid，再 `usbredir_libusb --busid 1-2.3 --port 4000`。
+
+**28. termux_usbredir**
+
+   `termux-usb` 把设备 fd 作为 `argv[1]` 传进来，程序把该物理设备通过 usbredir
+   导出。用法：`termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`；监听端口取
+   环境变量 `USBIPDCPP_LISTEN_PORT`（默认 4000）。
 
 ---
 
