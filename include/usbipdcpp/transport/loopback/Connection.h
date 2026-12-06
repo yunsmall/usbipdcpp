@@ -4,11 +4,11 @@
 #include <functional>
 #include <memory>
 #include <span>
-#include <vector>
 
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/error.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/core/type.h"
@@ -122,26 +122,7 @@ private:
     std::atomic<bool> stop_requested_{false};
 };
 
-/**
- * @brief 读取完成消息里的 IN 数据
- *
- * 通过完成持有的 TransferOperator 把 payload 写进 out；等时传输的描述符
- * （若有）追加到 iso_descriptors。IN 数据为零或完成不携带 transfer 时
- * 返回 0，不修改 out。
- * @param completion 完成消息
- * @param out 输出 payload（追加写入）
- * @param iso_descriptors 可选输出等时描述符
- * @param ec 错误码
- * @return 写入 out 的 payload 字节数
- */
-USBIPDCPP_LOOPBACK_API std::size_t read_completion_data(
-        TransferCompletion &completion, data_type &out,
-        std::vector<IsoPacketDescriptor> *iso_descriptors, std::error_code &ec);
-
-/// 同上，不需要等时描述符时的重载
-inline std::size_t read_completion_data(TransferCompletion &completion, data_type &out,
-                                        std::error_code &ec) {
-    return read_completion_data(completion, out, nullptr, ec);
-}
+/// 取完成消息里的 IN 数据：与各传输共用的实现，直接复用核心库的版本
+using usbipdcpp::read_completion_data;
 
 } // namespace usbipdcpp::loopback
