@@ -1,11 +1,11 @@
 # usbipdcpp
 
 **完整的用户态 C++ USB 设备栈** —— 建模 USB 设备，由库处理标准/类请求，
-再通过 USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
+再通过 USB/IP、usbredir、Linux raw-gadget、MCU DCD 或进程内回环导出。
 
 | 🧠 设备侧 | 🔌 传输 | 🧪 现成设备 | 🖥️ 物理设备 |
 |---|---|---|---|
-| EP0、标准请求、描述符、BOS/MS OS、类请求 | USB/IP · usbredir · raw-gadget · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb 转发——不需要 root 和内核模块 |
+| EP0、标准请求、描述符、BOS/MS OS、类请求 | USB/IP · usbredir · raw-gadget · DCD · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb 转发——不需要 root 和内核模块 |
 
 > [English Documentation](README.md)
 
@@ -13,7 +13,7 @@
 
 - ✅ **完整的设备侧协议栈**: 描述符、USB 2.0/3.0 标准请求状态机、字符串/BOS/MS OS 描述符与类请求全部由库处理——不依赖内核或 MCU 的 USB 栈
 - ✅ **传输无关的设备栈**: 同一套 `UsbDevice` + handler 可运行在任意传输上；换传输不需要改设备代码
-- ✅ **多种传输**: USB/IP（Linux vhci / usbip-win2）、usbredir（QEMU / SPICE usb-redir 设备侧）、raw-gadget（Linux 用户态 UDC，直接枚举到本机总线）、loopback（进程内提交 URB，用于测试/嵌入式）
+- ✅ **多种传输**: USB/IP（Linux vhci / usbip-win2）、usbredir（QEMU / SPICE usb-redir 设备侧）、raw-gadget（Linux 用户态 UDC，直接枚举到本机总线）、DCD（MCU 设备控制器，硬件访问只需实现 `dcd::DcdOps`）、loopback（进程内提交 URB，用于测试/嵌入式）
 - ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 或 usbredir 导出，导出端不需要 root，也不需要 USB/IP 内核模块（安卓/Termux 可用）
 - ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端在 USB/IP 上测试
 - ✅ **虚拟设备**: HID（鼠标、键盘、手柄、触摸屏）、MSC（U盘）、CDC ACM（串口）、CDC ECM/RNDIS（网卡）、UVC（摄像头）、UAC（麦克风、扬声器）、webcam（UVC 摄像头 + UAC 麦克风复合设备）—— 无需 libusb
@@ -124,6 +124,7 @@ int main() {
 | `USBIPDCPP_BUILD_USBIP` | ON | 编译 USB/IP 传输（`usbipdcpp::usbipdcpp`） |
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | 编译进程内回环传输 |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON（Linux 且存在 `raw_gadget.h`） | 编译 raw-gadget 传输 |
+| `USBIPDCPP_BUILD_DCD` | ON | 编译 MCU 设备控制器（DCD）传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 开启时构建 `usbip_libusb`，usbredir 可用时构建 `usbredir_libusb`） |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
@@ -133,7 +134,7 @@ int main() {
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
 
 `asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。这些关掉后，
-core、loopback、raw-gadget 和 libusb 执行器都可以在没有 asio 的环境下编译。
+core、loopback、raw-gadget、DCD 和 libusb 执行器都可以在没有 asio 的环境下编译。
 
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
@@ -380,7 +381,8 @@ target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 `LibusbServer`，依赖 USB/IP + 执行器）和 `usbipdcpp::usbredir_libusb`
 （usbredir 自带的 `LibusbServer`，依赖 usbredir + 执行器）。另有可选传输：
 `usbipdcpp::loopback`（进程内提交 URB）、`usbipdcpp::raw_gadget`（Linux 用户态
-UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖系统
+UDC）、`usbipdcpp::dcd`（MCU 设备控制器，硬件访问由集成方实现
+`dcd::DcdOps`）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖系统
 `usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
 `usbipdcpp::virtual_device` 和实际用到的传输。
 
@@ -398,10 +400,12 @@ UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖�
 | USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server`（虚拟）/ `usbip::LibusbServer`（物理） | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server`（虚拟）/ `usbredir::LibusbServer`（物理） | asio + usbredirparser |
 | raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | Linux 内核 UAPI 头（`linux/usb/raw_gadget.h`） |
+| DCD | 本机总线，作为一个物理 USB 设备 | MCU | `dcd::DcdGadget` + 自己实现的 `dcd::DcdOps` | 无（厂商 DCD SDK） |
 | loopback | 不出现——URB 在进程内直接提交 | 全部 | `loopback::Connection` | 无 |
 
-设备代码在四种传输下完全相同，只有会话/生命周期 API 不同。raw-gadget 要求
-调用方先用 `query_endpoints()` 查端点、用返回的地址创建设备；loopback 没有
+设备代码在五种传输下完全相同，只有会话/生命周期 API 不同。raw-gadget 要求
+调用方先用 `query_endpoints()` 查端点、用返回的地址创建设备；DCD 由集成方在
+自己的 USB 任务里循环调用 `poll()`，中断里只投递事件；loopback 没有
 连接概念（`start()` 即接入，`stop()` 即断开）。
 
 ### 🧩 扩展功能
@@ -833,7 +837,7 @@ raw-gadget、loopback、usbredir 传输。
 
 设备栈（设备模型、传输契约、虚拟设备处理器）与传输无关：它从不包含 USB/IP
 代码。传输适配器实现 `TransferResponder`，把每条请求送进 `receive_urb`；
-因此同一台设备可以通过 USB/IP、usbredir、raw-gadget 或 loopback 导出。
+因此同一台设备可以通过 USB/IP、usbredir、raw-gadget、DCD 或 loopback 导出。
 
 ```mermaid
 flowchart LR
@@ -849,6 +853,7 @@ flowchart LR
         IP["USB/IP"]
         RD["usbredir"]
         RG["raw-gadget"]
+        DC["DCD"]
         LP["loopback"]
     end
     V --> D
@@ -857,6 +862,7 @@ flowchart LR
     C --> IP
     C --> RD
     C --> RG
+    C --> DC
     C --> LP
 ```
 
@@ -906,15 +912,15 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 | GTest | 可选 | 用于编译测试 |
 | miniaudio + stb | 可选 | mock_audio 的音频文件播放（--audio）与 mock_speaker 的本机播放（纯头文件） |
 
-raw-gadget 和 loopback 不依赖任何第三方库；raw-gadget 只使用 Linux 内核
-UAPI（`/dev/raw-gadget`）。
+raw-gadget、DCD 和 loopback 不依赖任何第三方库；raw-gadget 只使用 Linux 内核
+UAPI（`/dev/raw-gadget`），DCD 由集成方的厂商 SDK 提供硬件访问。
 
 ### 🖥️ 平台支持
 
 | 平台 | 虚拟设备 | 物理设备 (libusb) | 传输 | 备注 |
 |------|----------|-------------------|------|------|
 | Windows | ✅ | ⚠️ 需安装WinUSB驱动 | USB/IP、usbredir、loopback | 适合虚拟HID设备 |
-| Linux | ✅ | ✅ | USB/IP、usbredir、raw-gadget、loopback | 完全支持 |
+| Linux | ✅ | ✅ | USB/IP、usbredir、raw-gadget、DCD、loopback | 完全支持 |
 | macOS | ✅ | ✅ | USB/IP、usbredir、loopback | 完全支持 |
 | Android (Termux) | ✅ | ✅ 通过termux-usb | USB/IP、usbredir、loopback | 支持非root访问 |
 | ESP32 | ✅ | ✅ | USB/IP（网络） | 使用ESP-IDF和asio组件 |
@@ -930,6 +936,8 @@ usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
 | `usbip::Session` | USB/IP 客户端连接，处理 USB/IP 协议 |
 | `loopback::Connection` | 进程内传输：把 URB 直接提交给设备 |
 | `raw_gadget::Gadget` | Linux raw-gadget 传输：把设备枚举到本机 UDC |
+| `dcd::DcdGadget` | MCU 设备控制器传输：把设备呈现在 MCU 的 USB 设备口 |
+| `dcd::DcdOps` | 集成方实现的硬件接口（EP0/端点读写、halt、set_address 等） |
 | `usbredir::Server` | QEMU / SPICE 的 usbredir 设备侧 |
 | `UsbDevice` | USB设备描述符和配置 |
 | `AbstDeviceHandler` | 所有设备处理器的抽象基类 |

@@ -63,6 +63,13 @@ if (TARGET usbipdcpp_raw_gadget)
     target_include_directories(test_raw_gadget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/transport/raw_gadget)
 endif ()
 
+# DCD 后端：用 MockDcd 覆盖控制传输、端点开关、ZLP、halt 和总线事件，
+# 不依赖真实硬件
+if (TARGET usbipdcpp_dcd AND TARGET usbipdcpp_virtual_device)
+    add_test_file(test_dcd_gadget)
+    target_link_libraries(test_dcd_gadget PRIVATE usbipdcpp_dcd usbipdcpp_virtual_device)
+endif ()
+
 # ==================== usbredir ====================
 # usbredir 传输：本机回环 TCP + 协议对端（support/usbredir_client），
 # 覆盖控制/批量往返、配置/alt setting、中断 IN 流和非法端点

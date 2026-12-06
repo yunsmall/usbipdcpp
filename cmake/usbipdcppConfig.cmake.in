@@ -45,6 +45,12 @@ if (raw_gadget IN_LIST usbipdcpp_FIND_COMPONENTS)
     endif()
 endif ()
 
+if (dcd IN_LIST usbipdcpp_FIND_COMPONENTS)
+    if(TARGET usbipdcpp::dcd)
+        set(usbipdcpp_dcd_FOUND TRUE)
+    endif()
+endif ()
+
 if (usbredir IN_LIST usbipdcpp_FIND_COMPONENTS)
     if(TARGET usbipdcpp::usbredir)
         set(usbipdcpp_usbredir_FOUND TRUE)

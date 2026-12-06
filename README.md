@@ -2,11 +2,11 @@
 
 **A complete C++ USB device stack for user space** — model USB devices, let the
 library answer standard and class requests, and export them over USB/IP,
-usbredir, Linux raw-gadget, or an in-process loopback connection.
+usbredir, Linux raw-gadget, an MCU DCD, or an in-process loopback connection.
 
 | 🧠 Device side | 🔌 Transports | 🧪 Ready-made devices | 🖥️ Physical devices |
 |---|---|---|---|
-| EP0, standard requests, descriptors, BOS/MS OS, class requests | USB/IP · usbredir · raw-gadget · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb passthrough — no root, no kernel module |
+| EP0, standard requests, descriptors, BOS/MS OS, class requests | USB/IP · usbredir · raw-gadget · DCD · loopback | HID · MSC · CDC ECM/RNDIS · UAC · UVC · webcam | libusb passthrough — no root, no kernel module |
 
 > [中文文档](README.zh.md)
 
@@ -14,7 +14,7 @@ usbredir, Linux raw-gadget, or an in-process loopback connection.
 
 - ✅ **Complete device-side stack**: descriptors, the USB 2.0/3.0 standard-request state machine, string/BOS/MS OS descriptors and class requests are all handled by the library — no kernel or MCU USB stack required
 - ✅ **Transport-agnostic device stack**: the same `UsbDevice` + handler works over every transport; switching transports does not touch device code
-- ✅ **Multiple transports**: USB/IP (Linux vhci / usbip-win2), usbredir (QEMU / SPICE usb-redir, device side), raw-gadget (Linux userspace UDC, enumerated on the local bus), and loopback (in-process URB submission for tests/embedded)
+- ✅ **Multiple transports**: USB/IP (Linux vhci / usbip-win2), usbredir (QEMU / SPICE usb-redir, device side), raw-gadget (Linux userspace UDC, enumerated on the local bus), DCD (MCU device controller; hardware access only needs a `dcd::DcdOps` implementation), and loopback (in-process URB submission for tests/embedded)
 - ✅ **Physical USB device forwarding**: export local devices over USB/IP or usbredir via libusb — no root and no USB/IP kernel module on the exporting machine (works on Android / Termux)
 - ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working over USB/IP through the libusb backend
 - ✅ **Virtual devices**: HID (mouse, keyboard, gamepad, digitizer), MSC (USB flash drive), CDC ACM (serial port), CDC ECM/RNDIS (ethernet), UVC (camera), UAC (microphone, speaker), webcam (UVC camera + UAC microphone composite) — no libusb dependency
@@ -128,6 +128,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_USBIP` | ON | Build the USB/IP transport (`usbipdcpp::usbipdcpp`) |
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | Build the in-process loopback transport |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux with `raw_gadget.h`) | Build the raw-gadget transport |
+| `USBIPDCPP_BUILD_DCD` | ON | Build the MCU device-controller (DCD) transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is on, usbredir's as `usbredir_libusb` when usbredir is available) |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
@@ -137,7 +138,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
 
 `asio` is only required when USB/IP, usbredir or the virtual-device component is
-built. With those disabled, core, loopback, raw-gadget and the libusb executor
+built. With those disabled, core, loopback, raw-gadget, DCD and the libusb executor
 build without asio.
 
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
@@ -392,10 +393,11 @@ and the physical-device factory `make_host_device`; links core + libusb),
 executor) and `usbipdcpp::usbredir_libusb` (usbredir's `LibusbServer`, links
 usbredir + the executor).
 Optional transports are `usbipdcpp::loopback` (in-process URB submission),
-`usbipdcpp::raw_gadget` (Linux userspace UDC) and `usbipdcpp::usbredir` (device
-side for SPICE / QEMU usb-redir; requires the system `usbredirparser` and is
-skipped when it is not found). Virtual-device applications link
-`usbipdcpp::virtual_device` plus the transport they use.
+`usbipdcpp::raw_gadget` (Linux userspace UDC), `usbipdcpp::dcd` (MCU device
+controller; the integrator implements `dcd::DcdOps` for the hardware) and
+`usbipdcpp::usbredir` (device side for SPICE / QEMU usb-redir; requires the
+system `usbredirparser` and is skipped when it is not found). Virtual-device
+applications link `usbipdcpp::virtual_device` plus the transport they use.
 
 Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnostic,
 `usbipdcpp/usbipdcpp_device.h` adds the virtual device models,
@@ -412,12 +414,14 @@ belongs to `usbip_libusb`; `transport/usbredir/LibusbServer.h` belongs to
 | USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` (virtual) / `usbip::LibusbServer` (physical) | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` (virtual) / `usbredir::LibusbServer` (physical) | asio + usbredirparser |
 | raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | Linux kernel UAPI headers (`linux/usb/raw_gadget.h`) |
+| DCD | this machine's bus, as a physical USB device | MCU | `dcd::DcdGadget` + your `dcd::DcdOps` implementation | none (vendor DCD SDK) |
 | loopback | nowhere — URBs are submitted in-process | all | `loopback::Connection` | none |
 
 The device code is identical across transports; only the session/lifecycle API
 changes. raw-gadget requires the caller to choose endpoint addresses from
-`query_endpoints()` before building the device; loopback has no connection
-concept at all (`start()` = attach, `stop()` = detach).
+`query_endpoints()` before building the device; DCD is driven by calling
+`poll()` in your USB task, with interrupts only posting events; loopback has no
+connection concept at all (`start()` = attach, `stop()` = detach).
 
 ### 🧩 Extending Functionality
 
@@ -880,7 +884,7 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
 The device stack (device model, transfer contracts, virtual-device handlers) is
 transport-agnostic: it never includes USB/IP code. A transport adapter implements
 `TransferResponder` and pushes each request into `receive_urb`; the same device
-can therefore be exported over USB/IP, usbredir, raw-gadget or loopback.
+can therefore be exported over USB/IP, usbredir, raw-gadget, DCD or loopback.
 
 ```mermaid
 flowchart LR
@@ -896,6 +900,7 @@ flowchart LR
         IP["USB/IP"]
         RD["usbredir"]
         RG["raw-gadget"]
+        DC["DCD"]
         LP["loopback"]
     end
     V --> D
@@ -904,6 +909,7 @@ flowchart LR
     C --> IP
     C --> RD
     C --> RG
+    C --> DC
     C --> LP
 ```
 
@@ -954,15 +960,16 @@ Embedded backends that need small buffers should pull the `TransferSource` in ch
 | GTest | Optional | For building tests |
 | miniaudio + stb | Optional | For mock_audio audio file playback (`--audio`) and mock_speaker local playback (header-only) |
 
-raw-gadget and loopback require no third-party dependency; raw-gadget only uses
-the Linux kernel UAPI (`/dev/raw-gadget`).
+raw-gadget, DCD and loopback require no third-party dependency; raw-gadget only
+uses the Linux kernel UAPI (`/dev/raw-gadget`), while DCD gets hardware access
+from the integrator's vendor SDK.
 
 ### 🖥️ Platform Support
 
 | Platform | Virtual Devices | Physical Devices (libusb) | Transports | Notes |
 |----------|-----------------|---------------------------|------------|-------|
 | Windows | ✅ | ⚠️ Requires WinUSB driver | USB/IP, usbredir, loopback | Ideal for virtual HID devices |
-| Linux | ✅ | ✅ | USB/IP, usbredir, raw-gadget, loopback | Full support |
+| Linux | ✅ | ✅ | USB/IP, usbredir, raw-gadget, DCD, loopback | Full support |
 | macOS | ✅ | ✅ | USB/IP, usbredir, loopback | Full support |
 | Android (Termux) | ✅ | ✅ via termux-usb | USB/IP, usbredir, loopback | Non-root access supported |
 | ESP32 | ✅ | ✅ | USB/IP (network) | Use ESP-IDF with asio component |
@@ -979,6 +986,8 @@ to OFF.
 | `usbip::Session` | USB/IP client connection, handles the USB/IP protocol |
 | `loopback::Connection` | In-process transport: submit URBs directly to a device |
 | `raw_gadget::Gadget` | Linux raw-gadget transport: enumerate a device on the local UDC |
+| `dcd::DcdGadget` | MCU device-controller transport: present a device on the MCU's USB device port |
+| `dcd::DcdOps` | Hardware interface implemented by the integrator (EP0/endpoint I/O, halt, set_address, ...) |
 | `usbredir::Server` | usbredir device side for QEMU / SPICE |
 | `UsbDevice` | USB device descriptor and configuration |
 | `AbstDeviceHandler` | Abstract base class for all device handlers |

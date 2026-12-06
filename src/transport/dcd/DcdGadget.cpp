@@ -1,0 +1,1013 @@
+#include "usbipdcpp/transport/dcd/DcdGadget.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <spdlog/spdlog.h>
+
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
+#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/utils/SmallVector.h"
+
+#include "../device_core/DeviceControl.h"
+
+namespace usbipdcpp::dcd {
+
+namespace {
+
+using device_core::ControlStage;
+
+/// 事件队列容量；必须大于一次 poll 最多处理的事件数，留出中断批量投递的余量
+constexpr std::size_t event_queue_capacity = 32;
+constexpr std::size_t max_events_per_poll = 16;
+constexpr std::size_t max_completions_per_poll = 16;
+
+/**
+ * @brief 控制器中断投递给 USB 任务的事件
+ *
+ * 固定大小的 POD，事件队列不分配内存。
+ */
+struct HardwareEvent {
+    enum class Type : std::uint8_t {
+        Setup,
+        XferComplete,
+        BusReset,
+        Suspend,
+        Resume,
+        Unplug
+    };
+
+    Type type = Type::Suspend;
+    std::uint8_t address = 0;
+    std::uint8_t speed = 0;
+    std::uint16_t length = 0;
+    std::int32_t status = 0;
+    std::uint8_t setup[8] = {};
+};
+
+/**
+ * @brief 单生产者（中断）/单消费者（USB 任务）的无锁事件队列
+ *
+ * 容量留一个空位区分满/空。溢出不阻塞中断，只置标志；消费者发现后把
+ * 设备标记为停止请求，避免在丢了 setup/完成事件后继续跑一个必然卡住的会话。
+ */
+class EventQueue {
+public:
+    bool push(const HardwareEvent &event) {
+        const auto tail = tail_.load(std::memory_order_relaxed);
+        const auto next = (tail + 1) % event_queue_capacity;
+        if (next == head_.load(std::memory_order_acquire)) {
+            overflowed_.store(true, std::memory_order_relaxed);
+            return false;
+        }
+        slots_[tail] = event;
+        tail_.store(next, std::memory_order_release);
+        return true;
+    }
+
+    bool pop(HardwareEvent &event) {
+        const auto head = head_.load(std::memory_order_relaxed);
+        if (head == tail_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        event = slots_[head];
+        head_.store((head + 1) % event_queue_capacity, std::memory_order_release);
+        return true;
+    }
+
+    [[nodiscard]] bool overflowed() const noexcept {
+        return overflowed_.load(std::memory_order_acquire);
+    }
+
+    void reset_overflow() noexcept {
+        overflowed_.store(false, std::memory_order_release);
+    }
+
+private:
+    std::array<HardwareEvent, event_queue_capacity> slots_{};
+    std::atomic<std::size_t> head_{0};
+    std::atomic<std::size_t> tail_{0};
+    std::atomic<bool> overflowed_{false};
+};
+
+/// 一条已提交给设备模型、等待完成消息的传输
+struct PendingTransfer {
+    enum class Kind : std::uint8_t {
+        Control,
+        In,
+        Out
+    };
+
+    std::uint32_t id = 0;
+    std::uint8_t endpoint_address = 0;
+    Kind kind = Kind::Control;
+    SetupPacket setup{};
+    ControlStage stage = ControlStage::NoData;
+    bool completion_ready = false;
+    TransferCompletion completion;
+};
+
+/// 一个已启用的数据端点
+struct EndpointRuntime {
+    UsbEndpoint endpoint;
+    std::uint8_t interface_number = 0;
+    /// 硬件上有一笔在途传输
+    bool hw_in_flight = false;
+    /// 已提交给设备模型，等完成消息
+    bool waiting_model = false;
+    /// 设备判定 STALL，等 CLEAR_FEATURE(HALT)
+    bool halted = false;
+    /// 等待中的模型传输 id（端点关闭时用来取消）
+    std::uint32_t pending_id = 0;
+    /// IN：待发送数据；OUT：接收缓冲
+    std::vector<std::uint8_t> buffer;
+};
+
+} // namespace
+
+class DcdGadget::Impl {
+public:
+    Impl(std::shared_ptr<UsbDevice> device, DcdOps &ops, DcdGadgetOptions options);
+    ~Impl();
+
+    void start(usbipdcpp::error_code &ec);
+    void stop();
+    [[nodiscard]] bool is_started() const noexcept {
+        return started_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool stop_requested() const noexcept {
+        return stop_requested_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool overflowed() const noexcept {
+        return queue_.overflowed();
+    }
+    [[nodiscard]] const UsbDevice &device() const noexcept {
+        return *device_;
+    }
+
+    void poll();
+    void post_setup(const std::uint8_t *setup_bytes);
+    void post_xfer_complete(std::uint8_t address, std::uint16_t actual_length, std::int32_t status);
+    void post_bus_reset(UsbSpeed speed);
+    void post_suspend();
+    void post_resume();
+    void post_unplug();
+
+private:
+    /// 设备 handler 提交完成消息用的应答接口
+    class Responder;
+
+    void handle_event(const HardwareEvent &event);
+    void handle_setup(const std::uint8_t *setup_bytes);
+    void handle_xfer_complete(std::uint8_t address, std::uint16_t actual_length, std::int32_t status);
+    void reset_to_default();
+
+    void submit_control(const SetupPacket &setup, ControlStage stage, const std::vector<std::uint8_t> &out_data);
+    void submit_in(EndpointRuntime &runtime);
+    void submit_out(EndpointRuntime &runtime, std::uint16_t actual_length);
+
+    void drain_completions(std::size_t budget);
+    bool take_completed(PendingTransfer &out);
+    void on_transfer_completed(TransferCompletion &&completion);
+    void request_stop();
+
+    void handle_control_completion(PendingTransfer &pending);
+    void handle_in_completion(PendingTransfer &pending);
+    void handle_out_completion(PendingTransfer &pending);
+
+    void issue_in(EndpointRuntime &runtime);
+    void issue_out(EndpointRuntime &runtime);
+
+    void enable_endpoint(const device_core::EndpointBinding &binding);
+    void teardown_all_endpoints();
+    void teardown_interface_endpoints(std::uint8_t interface_number);
+    void close_runtime(EndpointRuntime &runtime);
+    [[nodiscard]] EndpointRuntime *find_runtime(std::uint8_t address);
+
+    void apply_standard_endpoint_changes(const SetupPacket &setup);
+    void update_endpoint_halt(std::uint8_t address, bool halt);
+
+    void abort_all_pending();
+    void remove_pending(std::uint32_t id);
+
+    std::shared_ptr<UsbDevice> device_;
+    DcdOps &ops_;
+    DcdGadgetOptions options_;
+
+    std::uint8_t current_configuration_ = 0;
+    bool control_busy_ = false;
+    bool overflow_reported_ = false;
+
+    std::atomic<bool> started_{false};
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<std::uint32_t> next_id_{1};
+
+    EventQueue queue_;
+    std::unique_ptr<Responder> responder_;
+
+    /// EP0 控制传输的数据缓冲。只有 EP0 串行（USB 协议规定），数据端点各自
+    /// 有独立的状态和缓冲；复用这一块容量避免每笔控制传输重新分配
+    std::vector<std::uint8_t> control_buffer_;
+
+    /// 设备模型完成消息可能来自其它线程，必须加锁
+    std::mutex pending_mutex_;
+    SmallVector<PendingTransfer, 8> pending_;
+
+    SmallVector<EndpointRuntime, 8> endpoints_;
+};
+
+class DcdGadget::Impl::Responder final : public TransferResponder {
+public:
+    explicit Responder(Impl &owner) : owner_(owner) {
+    }
+
+    void submit(TransferCompletion &&completion) override {
+        owner_.on_transfer_completed(std::move(completion));
+    }
+
+    void stop_transfer() override {
+        owner_.request_stop();
+    }
+
+private:
+    Impl &owner_;
+};
+
+DcdGadget::Impl::Impl(std::shared_ptr<UsbDevice> device, DcdOps &ops, DcdGadgetOptions options) :
+    device_(std::move(device)), ops_(ops), options_(options) {
+}
+
+DcdGadget::Impl::~Impl() {
+    stop();
+}
+
+void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
+    ec.clear();
+    if (started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!device_ || !device_->handler) {
+        ec = make_error_code(ErrorType::INVALID_ARG);
+        SPDLOG_ERROR("dcd: 设备或 handler 为空");
+        return;
+    }
+
+    // 清掉上一轮残留：事件、完成消息和端点状态都不能跨会话复用
+    HardwareEvent stale;
+    while (queue_.pop(stale)) {
+    }
+    queue_.reset_overflow();
+    overflow_reported_ = false;
+    control_busy_ = false;
+    current_configuration_ = 0;
+    stop_requested_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(pending_mutex_);
+        pending_.clear();
+    }
+
+    if (!ops_.init(static_cast<UsbSpeed>(device_->speed))) {
+        ec = std::make_error_code(std::errc::resource_unavailable_try_again);
+        SPDLOG_ERROR("dcd: 控制器初始化失败");
+        return;
+    }
+
+    // 先绑会话再软连接：主机一旦看到设备，setup 就必须能交给 handler
+    responder_ = std::make_unique<Responder>(*this);
+    device_->handler->on_new_connection(*responder_, ec);
+    if (ec) {
+        SPDLOG_ERROR("dcd: 设备会话建立失败：{}", ec.message());
+        responder_.reset();
+        ops_.deinit();
+        return;
+    }
+
+    started_.store(true, std::memory_order_release);
+    ops_.connect(true);
+}
+
+void DcdGadget::Impl::stop() {
+    if (!started_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    reset_to_default();
+
+    if (device_ && device_->handler) {
+        error_code ec;
+        device_->handler->on_disconnection(ec);
+    }
+    ops_.connect(false);
+    ops_.deinit();
+    responder_.reset();
+
+    HardwareEvent stale;
+    while (queue_.pop(stale)) {
+    }
+    control_busy_ = false;
+}
+
+void DcdGadget::Impl::poll() {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (queue_.overflowed() && !overflow_reported_) {
+        overflow_reported_ = true;
+        SPDLOG_ERROR("dcd: 事件队列溢出，硬件事件丢失，停止会话");
+        stop_requested_.store(true, std::memory_order_release);
+    }
+
+    HardwareEvent event;
+    for (std::size_t i = 0; i < max_events_per_poll; ++i) {
+        if (!queue_.pop(event)) {
+            break;
+        }
+        handle_event(event);
+    }
+    drain_completions(max_completions_per_poll);
+}
+
+void DcdGadget::Impl::handle_event(const HardwareEvent &event) {
+    switch (event.type) {
+        case HardwareEvent::Type::Setup:
+            handle_setup(event.setup);
+            break;
+        case HardwareEvent::Type::XferComplete:
+            handle_xfer_complete(event.address, event.length, event.status);
+            break;
+        case HardwareEvent::Type::BusReset:
+            SPDLOG_INFO("dcd: USB 总线复位（速度 {}）", event.speed);
+            reset_to_default();
+            break;
+        case HardwareEvent::Type::Suspend:
+            SPDLOG_DEBUG("dcd: 主机挂起总线");
+            break;
+        case HardwareEvent::Type::Resume:
+            SPDLOG_DEBUG("dcd: 主机恢复总线");
+            break;
+        case HardwareEvent::Type::Unplug:
+            SPDLOG_INFO("dcd: 主机断开");
+            reset_to_default();
+            break;
+    }
+}
+
+void DcdGadget::Impl::handle_setup(const std::uint8_t *setup_bytes) {
+    if (control_busy_) {
+        // 上一笔控制传输还没完成主机就发了新 setup，违反 USB 协议；
+        // 不排队，直接 STALL，避免把 EP0 状态机搞乱
+        SPDLOG_WARN("dcd: 控制传输未完成时收到新的 SETUP，返回 STALL");
+        ops_.ep0_stall();
+        return;
+    }
+
+    SetupPacket::array_storage raw_setup{};
+    std::memcpy(raw_setup.data(), setup_bytes, raw_setup.size());
+    const SetupPacket setup = SetupPacket::parse(raw_setup);
+    const auto stage = device_core::control_stage(setup);
+
+    control_buffer_.clear();
+    if (stage == ControlStage::OutData) {
+        control_buffer_.resize(setup.length);
+        const int got = ops_.ep0_read(control_buffer_.data(), setup.length);
+        if (got < 0) {
+            SPDLOG_ERROR("dcd: EP0 OUT 数据阶段读取失败：{}", std::strerror(-got));
+            ops_.ep0_stall();
+            return;
+        }
+        control_buffer_.resize(static_cast<std::size_t>(got));
+    }
+
+    submit_control(setup, stage, control_buffer_);
+}
+
+void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stage,
+                                     const std::vector<std::uint8_t> &out_data) {
+    PendingTransfer pending;
+    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    pending.endpoint_address = setup.calc_ep0_address();
+    pending.kind = PendingTransfer::Kind::Control;
+    pending.setup = setup;
+    pending.stage = stage;
+    const std::uint32_t id = pending.id;
+    {
+        std::lock_guard lock(pending_mutex_);
+        pending_.push_back(std::move(pending));
+    }
+
+    TransferRequest request{};
+    request.id = id;
+    request.endpoint = setup.calc_ep0_address();
+    // IN 的缓冲长度是主机 wLength，OUT 是实际取到的数据长度
+    request.transfer_buffer_length = stage == ControlStage::InData
+                                             ? static_cast<std::uint32_t>(setup.length)
+                                             : static_cast<std::uint32_t>(out_data.size());
+    request.setup = setup;
+
+    const UsbEndpoint &endpoint = request.endpoint == 0x80 ? device_->ep0_in : device_->ep0_out;
+    MemoryTransferSource source(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(out_data.data()), out_data.size()));
+
+    control_busy_ = true;
+    error_code ec;
+    device_->handler->receive_urb(request, source, endpoint, ec);
+    if (ec) {
+        control_busy_ = false;
+        remove_pending(id);
+        SPDLOG_ERROR("dcd: 控制请求 0x{:02x} 处理失败：{}", setup.request, ec.message());
+        ops_.ep0_stall();
+    }
+}
+
+void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
+    PendingTransfer pending;
+    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    pending.endpoint_address = runtime.endpoint.address;
+    pending.kind = PendingTransfer::Kind::In;
+    const std::uint32_t id = pending.id;
+    {
+        std::lock_guard lock(pending_mutex_);
+        pending_.push_back(std::move(pending));
+    }
+    runtime.pending_id = id;
+    runtime.waiting_model = true;
+
+    TransferRequest request{};
+    request.id = id;
+    request.endpoint = runtime.endpoint.address;
+    request.transfer_buffer_length =
+            std::max<std::uint32_t>(runtime.endpoint.max_packet_size, options_.in_request_length);
+
+    MemoryTransferSource source;
+    error_code ec;
+    device_->handler->receive_urb(request, source, runtime.endpoint, ec);
+    if (ec) {
+        runtime.waiting_model = false;
+        runtime.pending_id = 0;
+        remove_pending(id);
+        SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 提交失败：{}", runtime.endpoint.address, ec.message());
+    }
+}
+
+void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_length) {
+    PendingTransfer pending;
+    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    pending.endpoint_address = runtime.endpoint.address;
+    pending.kind = PendingTransfer::Kind::Out;
+    const std::uint32_t id = pending.id;
+    {
+        std::lock_guard lock(pending_mutex_);
+        pending_.push_back(std::move(pending));
+    }
+    runtime.pending_id = id;
+    runtime.waiting_model = true;
+
+    TransferRequest request{};
+    request.id = id;
+    request.endpoint = runtime.endpoint.address;
+    request.transfer_buffer_length = actual_length;
+
+    MemoryTransferSource source(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length));
+    error_code ec;
+    device_->handler->receive_urb(request, source, runtime.endpoint, ec);
+    if (ec) {
+        runtime.waiting_model = false;
+        runtime.pending_id = 0;
+        remove_pending(id);
+        SPDLOG_ERROR("dcd: OUT 端点 0x{:02x} 提交失败：{}", runtime.endpoint.address, ec.message());
+        issue_out(runtime);
+    }
+}
+
+void DcdGadget::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t actual_length,
+                                           std::int32_t status) {
+    if ((address & 0x7F) == 0) {
+        // EP0 的完成由 ep0_read/write/status 同步返回，不走事件
+        SPDLOG_DEBUG("dcd: 忽略 EP0 传输完成事件");
+        return;
+    }
+    EndpointRuntime *runtime = find_runtime(address);
+    if (!runtime) {
+        // 端点已随配置切换/复位关闭，硬件完成事件是清理过程中的残留
+        return;
+    }
+    runtime->hw_in_flight = false;
+    if (runtime->halted) {
+        // SET_FEATURE(HALT) 之后到达的硬件完成事件：数据不再发送/接收，
+        // 等 CLEAR_FEATURE 重新拉起端点
+        return;
+    }
+
+    if (status != 0) {
+        if (status == static_cast<std::int32_t>(UrbStatusType::StatusEPIPE)) {
+            update_endpoint_halt(address, true);
+        }
+        else {
+            // 非 STALL 的硬件错误无法判断传输进行到哪一步，继续跑只会丢数据；
+            // 结束会话让主机重新枚举
+            SPDLOG_ERROR("dcd: 端点 0x{:02x} 传输失败：{}", address, status);
+            stop_requested_.store(true, std::memory_order_release);
+        }
+        return;
+    }
+
+    if (runtime->endpoint.is_in()) {
+        issue_in(*runtime);
+        return;
+    }
+
+    const auto length = static_cast<std::uint16_t>(
+            std::min<std::size_t>(actual_length, runtime->buffer.size()));
+    submit_out(*runtime, length);
+}
+
+void DcdGadget::Impl::drain_completions(std::size_t budget) {
+    PendingTransfer completed;
+    while (budget-- > 0 && take_completed(completed)) {
+        switch (completed.kind) {
+            case PendingTransfer::Kind::Control:
+                handle_control_completion(completed);
+                break;
+            case PendingTransfer::Kind::In:
+                handle_in_completion(completed);
+                break;
+            case PendingTransfer::Kind::Out:
+                handle_out_completion(completed);
+                break;
+        }
+    }
+}
+
+bool DcdGadget::Impl::take_completed(PendingTransfer &out) {
+    std::lock_guard lock(pending_mutex_);
+    const auto it = std::find_if(pending_.begin(), pending_.end(),
+                                 [](const PendingTransfer &pending) { return pending.completion_ready; });
+    if (it == pending_.end()) {
+        return false;
+    }
+    out = std::move(*it);
+    pending_.erase(it);
+    return true;
+}
+
+void DcdGadget::Impl::on_transfer_completed(TransferCompletion &&completion) {
+    std::lock_guard lock(pending_mutex_);
+    const auto it = std::find_if(pending_.begin(), pending_.end(),
+                                 [&completion](const PendingTransfer &pending) {
+                                     return pending.id == completion.id;
+                                 });
+    if (it == pending_.end()) {
+        // 端点关闭/复位时已取消，完成消息晚到，直接丢弃
+        return;
+    }
+    it->completion = std::move(completion);
+    it->completion_ready = true;
+}
+
+void DcdGadget::Impl::request_stop() {
+    stop_requested_.store(true, std::memory_order_release);
+}
+
+void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
+    control_busy_ = false;
+    const SetupPacket &setup = pending.setup;
+
+    if (pending.completion.status != 0) {
+        if (pending.stage == ControlStage::OutData) {
+            // 数据阶段已经取走，DCD 若无法再把状态阶段改成 STALL，只能记日志
+            SPDLOG_WARN("dcd: OUT 数据阶段的控制请求 0x{:02x} 被设备拒绝（{}）", setup.request,
+                        static_cast<std::int32_t>(pending.completion.status));
+        }
+        ops_.ep0_stall();
+        return;
+    }
+
+    switch (pending.stage) {
+        case ControlStage::InData: {
+            error_code read_ec;
+            control_buffer_.clear();
+            read_completion_data(pending.completion, control_buffer_, read_ec);
+            if (read_ec) {
+                SPDLOG_ERROR("dcd: 读取控制完成数据失败：{}", read_ec.message());
+                ops_.ep0_stall();
+                return;
+            }
+            if (control_buffer_.size() > setup.length) {
+                control_buffer_.resize(setup.length);
+            }
+            const int ret = ops_.ep0_write(control_buffer_.empty() ? nullptr : control_buffer_.data(),
+                                           static_cast<std::uint16_t>(control_buffer_.size()));
+            if (ret < 0) {
+                SPDLOG_DEBUG("dcd: EP0 IN 数据阶段发送失败：{}", ret);
+            }
+            return;
+        }
+        case ControlStage::NoData: {
+            // SET_CONFIGURATION/SET_INTERFACE 必须在状态阶段返回前生效
+            apply_standard_endpoint_changes(setup);
+            const int ret = ops_.ep0_status();
+            if (ret < 0) {
+                SPDLOG_DEBUG("dcd: EP0 状态阶段失败：{}", ret);
+            }
+            if (device_core::is_set_address(setup)) {
+                const auto address = static_cast<std::uint8_t>(setup.value & 0x7F);
+                ops_.set_address(address);
+            }
+            return;
+        }
+        case ControlStage::OutData:
+            // 数据已由 ep0_read 取走，这里补状态阶段
+            apply_standard_endpoint_changes(setup);
+            if (ops_.ep0_status() < 0) {
+                SPDLOG_DEBUG("dcd: EP0 状态阶段失败");
+            }
+            return;
+    }
+}
+
+void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
+    EndpointRuntime *runtime = find_runtime(pending.endpoint_address);
+    if (!runtime) {
+        return;
+    }
+    runtime->waiting_model = false;
+    runtime->pending_id = 0;
+
+    if (runtime->halted) {
+        // HALT 期间产出的数据丢弃，等 CLEAR_FEATURE 重新拉起端点
+        return;
+    }
+
+    if (pending.completion.status != 0) {
+        if (pending.completion.status == static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE)) {
+            update_endpoint_halt(runtime->endpoint.address, true);
+        }
+        else {
+            SPDLOG_DEBUG("dcd: IN 端点 0x{:02x} 完成状态 {}", runtime->endpoint.address,
+                         static_cast<std::int32_t>(pending.completion.status));
+        }
+        return;
+    }
+
+    error_code read_ec;
+    runtime->buffer.clear();
+    read_completion_data(pending.completion, runtime->buffer, read_ec);
+    if (read_ec) {
+        SPDLOG_ERROR("dcd: 读取 IN 完成数据失败：{}", read_ec.message());
+        return;
+    }
+    if (runtime->buffer.size() > 0xFFFF) {
+        runtime->buffer.resize(0xFFFF);
+    }
+    const bool zero = device_core::needs_zero_length_packet(runtime->buffer.size(),
+                                                             runtime->endpoint.max_packet_size);
+    runtime->hw_in_flight = ops_.ep_queue_in(
+            runtime->endpoint.address,
+            runtime->buffer.empty() ? nullptr : runtime->buffer.data(),
+            static_cast<std::uint16_t>(runtime->buffer.size()), zero);
+    if (!runtime->hw_in_flight) {
+        SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 启动传输失败", runtime->endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+    }
+}
+
+void DcdGadget::Impl::handle_out_completion(PendingTransfer &pending) {
+    EndpointRuntime *runtime = find_runtime(pending.endpoint_address);
+    if (!runtime) {
+        return;
+    }
+    runtime->waiting_model = false;
+    runtime->pending_id = 0;
+
+    if (pending.completion.status != 0) {
+        if (pending.completion.status == static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE)) {
+            update_endpoint_halt(runtime->endpoint.address, true);
+            return;
+        }
+        SPDLOG_DEBUG("dcd: OUT 端点 0x{:02x} 完成状态 {}", runtime->endpoint.address,
+                     static_cast<std::int32_t>(pending.completion.status));
+    }
+    issue_out(*runtime);
+}
+
+void DcdGadget::Impl::issue_in(EndpointRuntime &runtime) {
+    if (!started_.load(std::memory_order_acquire) || runtime.halted || runtime.waiting_model ||
+        runtime.hw_in_flight) {
+        return;
+    }
+    submit_in(runtime);
+}
+
+void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
+    if (!started_.load(std::memory_order_acquire) || runtime.halted || runtime.waiting_model ||
+        runtime.hw_in_flight) {
+        return;
+    }
+    const std::size_t packet = runtime.endpoint.max_packet_size;
+    if (packet == 0) {
+        SPDLOG_ERROR("dcd: 端点 0x{:02x} 的包长为 0", runtime.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+    // 缓冲必须是包长整数倍：DCD 以非整包结束接收时，主机的 OUT 请求会被
+    // 提前按短包完成；与 raw-gadget 后端的缓冲规则保持一致
+    std::size_t size = std::max<std::size_t>(options_.out_buffer_length, packet);
+    size = std::min<std::size_t>(size, 0xFFFF);
+    size -= size % packet;
+    runtime.buffer.resize(size);
+    runtime.hw_in_flight = ops_.ep_queue_out(runtime.endpoint.address, runtime.buffer.data(),
+                                             static_cast<std::uint16_t>(size));
+    if (!runtime.hw_in_flight) {
+        SPDLOG_ERROR("dcd: OUT 端点 0x{:02x} 启动接收失败", runtime.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+    }
+}
+
+void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &binding) {
+    if (binding.endpoint.max_packet_size == 0) {
+        SPDLOG_ERROR("端点 0x{:02x} 的 wMaxPacketSize 为 0，DCD 无法启用", binding.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+    if (!ops_.ep_open(binding.endpoint)) {
+        SPDLOG_ERROR("dcd: 启用端点 0x{:02x} 失败", binding.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+
+    EndpointRuntime runtime;
+    runtime.endpoint = binding.endpoint;
+    runtime.interface_number = binding.interface_number;
+    endpoints_.push_back(std::move(runtime));
+    EndpointRuntime &raw = endpoints_.back();
+
+    if (raw.endpoint.is_in()) {
+        issue_in(raw);
+    }
+    else {
+        issue_out(raw);
+    }
+}
+
+void DcdGadget::Impl::close_runtime(EndpointRuntime &runtime) {
+    if (runtime.pending_id != 0) {
+        const std::uint32_t id = runtime.pending_id;
+        runtime.pending_id = 0;
+        runtime.waiting_model = false;
+        remove_pending(id);
+        if (device_ && device_->handler) {
+            device_->handler->cancel_transfer(id, 0);
+        }
+    }
+    ops_.ep_close(runtime.endpoint.address);
+    runtime.hw_in_flight = false;
+}
+
+void DcdGadget::Impl::teardown_all_endpoints() {
+    for (auto &runtime: endpoints_) {
+        close_runtime(runtime);
+    }
+    endpoints_.clear();
+}
+
+void DcdGadget::Impl::teardown_interface_endpoints(std::uint8_t interface_number) {
+    for (auto it = endpoints_.begin(); it != endpoints_.end();) {
+        if (it->interface_number != interface_number) {
+            ++it;
+            continue;
+        }
+        close_runtime(*it);
+        it = endpoints_.erase(it);
+    }
+}
+
+EndpointRuntime *DcdGadget::Impl::find_runtime(std::uint8_t address) {
+    const auto it = std::find_if(endpoints_.begin(), endpoints_.end(),
+                                 [address](const EndpointRuntime &runtime) {
+                                     return runtime.endpoint.address == address;
+                                 });
+    return it == endpoints_.end() ? nullptr : &*it;
+}
+
+void DcdGadget::Impl::apply_standard_endpoint_changes(const SetupPacket &setup) {
+    const auto change = device_core::classify_endpoint_change(setup);
+    switch (change.kind) {
+        case device_core::EndpointChange::Kind::None:
+            return;
+        case device_core::EndpointChange::Kind::SetConfiguration:
+            current_configuration_ = change.configuration;
+            teardown_all_endpoints();
+            if (current_configuration_ != 0) {
+                for (const auto &binding: device_core::collect_active_endpoints(*device_)) {
+                    enable_endpoint(binding);
+                }
+            }
+            return;
+        case device_core::EndpointChange::Kind::SetInterface:
+            teardown_interface_endpoints(change.interface_number);
+            if (current_configuration_ != 0) {
+                for (const auto &binding: device_core::collect_interface_endpoints(*device_,
+                                                                                   change.interface_number)) {
+                    enable_endpoint(binding);
+                }
+            }
+            return;
+        case device_core::EndpointChange::Kind::SetEndpointHalt:
+            update_endpoint_halt(change.endpoint_address, change.halt);
+            return;
+    }
+}
+
+void DcdGadget::Impl::update_endpoint_halt(std::uint8_t address, bool halt) {
+    EndpointRuntime *runtime = find_runtime(address);
+    if (!runtime) {
+        return;
+    }
+    runtime->halted = halt;
+    if (halt && runtime->waiting_model && runtime->pending_id != 0) {
+        // 设备模型里还挂着一笔数据，不能让它在 HALT 之后继续发出去
+        const std::uint32_t id = runtime->pending_id;
+        runtime->pending_id = 0;
+        runtime->waiting_model = false;
+        remove_pending(id);
+        if (device_ && device_->handler) {
+            device_->handler->cancel_transfer(id, 0);
+        }
+    }
+    ops_.ep_set_halt(address, halt);
+    if (!halt) {
+        // 清除 HALT 后恢复该端点的数据流
+        if (runtime->endpoint.is_in()) {
+            issue_in(*runtime);
+        }
+        else {
+            issue_out(*runtime);
+        }
+    }
+}
+
+void DcdGadget::Impl::abort_all_pending() {
+    SmallVector<uint32_t, 8> ids;
+    {
+        std::lock_guard lock(pending_mutex_);
+        for (const auto &pending: pending_) {
+            ids.push_back(pending.id);
+        }
+        pending_.clear();
+    }
+    if (device_ && device_->handler) {
+        for (const auto id: ids) {
+            device_->handler->cancel_transfer(id, 0);
+        }
+    }
+}
+
+void DcdGadget::Impl::remove_pending(std::uint32_t id) {
+    std::lock_guard lock(pending_mutex_);
+    const auto it = std::find_if(pending_.begin(), pending_.end(),
+                                 [id](const PendingTransfer &pending) { return pending.id == id; });
+    if (it != pending_.end()) {
+        pending_.erase(it);
+    }
+}
+
+void DcdGadget::Impl::reset_to_default() {
+    teardown_all_endpoints();
+    abort_all_pending();
+    current_configuration_ = 0;
+    control_busy_ = false;
+}
+
+void DcdGadget::Impl::post_setup(const std::uint8_t *setup_bytes) {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::Setup;
+    std::memcpy(event.setup, setup_bytes, sizeof(event.setup));
+    queue_.push(event);
+}
+
+void DcdGadget::Impl::post_xfer_complete(std::uint8_t address, std::uint16_t actual_length,
+                                         std::int32_t status) {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::XferComplete;
+    event.address = address;
+    event.length = actual_length;
+    event.status = status;
+    queue_.push(event);
+}
+
+void DcdGadget::Impl::post_bus_reset(UsbSpeed speed) {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::BusReset;
+    event.speed = static_cast<std::uint8_t>(speed);
+    queue_.push(event);
+}
+
+void DcdGadget::Impl::post_suspend() {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::Suspend;
+    queue_.push(event);
+}
+
+void DcdGadget::Impl::post_resume() {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::Resume;
+    queue_.push(event);
+}
+
+void DcdGadget::Impl::post_unplug() {
+    if (!started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    HardwareEvent event;
+    event.type = HardwareEvent::Type::Unplug;
+    queue_.push(event);
+}
+
+// ========== 公开接口：全部转发到 Impl ==========
+
+DcdGadget::DcdGadget(std::shared_ptr<UsbDevice> device, DcdOps &ops, DcdGadgetOptions options) :
+    impl_(std::make_unique<Impl>(std::move(device), ops, options)) {
+}
+
+DcdGadget::~DcdGadget() = default;
+
+void DcdGadget::start(usbipdcpp::error_code &ec) {
+    impl_->start(ec);
+}
+
+void DcdGadget::stop() {
+    impl_->stop();
+}
+
+bool DcdGadget::is_started() const noexcept {
+    return impl_->is_started();
+}
+
+bool DcdGadget::stop_requested() const noexcept {
+    return impl_->stop_requested();
+}
+
+const UsbDevice &DcdGadget::device() const noexcept {
+    return impl_->device();
+}
+
+void DcdGadget::poll() {
+    impl_->poll();
+}
+
+bool DcdGadget::overflowed() const noexcept {
+    return impl_->overflowed();
+}
+
+void DcdGadget::post_setup(const std::uint8_t *setup_bytes) {
+    impl_->post_setup(setup_bytes);
+}
+
+void DcdGadget::post_xfer_complete(std::uint8_t address, std::uint16_t actual_length,
+                                   std::int32_t status) {
+    impl_->post_xfer_complete(address, actual_length, status);
+}
+
+void DcdGadget::post_bus_reset(UsbSpeed speed) {
+    impl_->post_bus_reset(speed);
+}
+
+void DcdGadget::post_suspend() {
+    impl_->post_suspend();
+}
+
+void DcdGadget::post_resume() {
+    impl_->post_resume();
+}
+
+void DcdGadget::post_unplug() {
+    impl_->post_unplug();
+}
+
+} // namespace usbipdcpp::dcd

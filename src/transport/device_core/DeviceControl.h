@@ -90,6 +90,19 @@ inline EndpointChange classify_endpoint_change(const SetupPacket &setup) {
 }
 
 /**
+ * @brief 是否为 SET_ADDRESS
+ * @param setup setup 包
+ * @return 是标准设备请求 SET_ADDRESS 时返回 true
+ *
+ * SET_ADDRESS 必须在状态阶段完成之后再切换控制器地址。
+ */
+inline bool is_set_address(const SetupPacket &setup) {
+    return setup.calc_request_type() == static_cast<std::uint8_t>(RequestType::Standard) &&
+           static_cast<StandardRequest>(setup.request) == StandardRequest::SetAddress &&
+           setup.calc_recipient() == static_cast<std::uint8_t>(RequestRecipient::Device);
+}
+
+/**
  * @brief 设备当前配置下应启用的数据端点及其所属接口
  */
 struct EndpointBinding {
