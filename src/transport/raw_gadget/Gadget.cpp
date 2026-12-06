@@ -18,6 +18,10 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/utils.h"
 
+// 必须在 Internal.h 之前包含：Internal.h 里的内核 ch9.h 宏会破坏
+// SetupPacket 的同名静态常量
+#include "../device_core/DeviceControl.h"
+
 #include "Internal.h"
 
 namespace usbipdcpp::raw_gadget {
@@ -35,10 +39,6 @@ constexpr std::uint32_t min_in_request_length = 4096;
 
 /// OUT 读缓冲下限（必须是端点包长的整数倍，见 run_out_worker）
 constexpr std::size_t min_out_buffer_length = 4096;
-
-/// USB_ENDPOINT_HALT 的取值。内核 ch9.h 有同名宏，这里不能用
-/// SetupPacket::USB_ENDPOINT_HALT（包含顺序会让宏展开）
-constexpr std::uint8_t endpoint_halt_selector = 0;
 
 void disable_cancellation() {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
@@ -394,18 +394,13 @@ void Gadget::Impl::handle_event(std::uint32_t type, const std::uint8_t *data, st
 }
 
 void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
-    const SetupPacket setup{
-            .request_type = ctrl.bRequestType,
-            .request = ctrl.bRequest,
-            .value = le16toh(ctrl.wValue),
-            .index = le16toh(ctrl.wIndex),
-            .length = le16toh(ctrl.wLength),
-    };
-    // wLength>0 且方向为 IN 才有 IN 数据阶段；wLength==0 只有状态阶段（按 OUT 走）
-    const bool in_stage = !setup.is_out();
+    SetupPacket::array_storage raw_setup{};
+    std::memcpy(raw_setup.data(), &ctrl, sizeof(ctrl));
+    const SetupPacket setup = SetupPacket::parse(raw_setup);
+    const auto stage = device_core::control_stage(setup);
 
     std::vector<std::uint8_t> out_data;
-    if (!in_stage && setup.length != 0) {
+    if (stage == device_core::ControlStage::OutData) {
         // OUT 数据阶段：数据在 UDC 里，必须先取出来才能交给设备。EP0_READ 在
         // 取完数据时一并完成状态阶段，所以这笔请求如果设备随后判定 STALL，
         // 已经无法再通知主机（raw-gadget 的接口限制，见类注释）
@@ -449,7 +444,7 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
     }
 
     if (completion.status != 0) {
-        if (in_stage || setup.length == 0) {
+        if (stage != device_core::ControlStage::OutData) {
             ep0_stall();
         }
         else {
@@ -461,7 +456,7 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
         return;
     }
 
-    if (in_stage) {
+    if (stage == device_core::ControlStage::InData) {
         data_type data;
         error_code read_ec;
         read_completion_data(completion, data, read_ec);
@@ -478,7 +473,7 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
             return;
         }
     }
-    else if (setup.length == 0) {
+    else if (stage == device_core::ControlStage::NoData) {
         // 无数据阶段的 OUT（SET_CONFIGURATION/SET_INTERFACE 等）：必须在
         // 完成状态阶段之前让新配置在 UDC 上生效。USB 2.0 §9.4.7 要求设备
         // 在状态阶段返回时配置已应用；否则主机紧接着提交的数据请求会落到
@@ -496,33 +491,29 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
 }
 
 void Gadget::Impl::apply_standard_endpoint_changes(const SetupPacket &setup) {
-    if (setup.calc_request_type() != static_cast<std::uint8_t>(RequestType::Standard)) {
-        return;
-    }
-    const auto request = static_cast<StandardRequest>(setup.request);
-    const auto recipient = static_cast<RequestRecipient>(setup.calc_recipient());
-
-    if (request == StandardRequest::SetConfiguration && recipient == RequestRecipient::Device) {
-        // 设备侧已经把接口 alt/halt 复位到默认值，这里只同步 UDC 端点
-        current_configuration_ = static_cast<std::uint8_t>(setup.value & 0xFF);
-        rebuild_endpoints();
-        if (current_configuration_ != 0) {
-            if (::ioctl(fd_, USB_RAW_IOCTL_CONFIGURE, 0) < 0) {
-                SPDLOG_DEBUG("USB_RAW_IOCTL_CONFIGURE 失败：{}", std::strerror(errno));
+    const auto change = device_core::classify_endpoint_change(setup);
+    switch (change.kind) {
+        case device_core::EndpointChange::Kind::None:
+            return;
+        case device_core::EndpointChange::Kind::SetConfiguration:
+            // 设备侧已经把接口 alt/halt 复位到默认值，这里只同步 UDC 端点
+            current_configuration_ = change.configuration;
+            rebuild_endpoints();
+            if (current_configuration_ != 0) {
+                if (::ioctl(fd_, USB_RAW_IOCTL_CONFIGURE, 0) < 0) {
+                    SPDLOG_DEBUG("USB_RAW_IOCTL_CONFIGURE 失败：{}", std::strerror(errno));
+                }
+                if (::ioctl(fd_, USB_RAW_IOCTL_VBUS_DRAW, options_.max_power_ma / 2) < 0) {
+                    SPDLOG_DEBUG("USB_RAW_IOCTL_VBUS_DRAW 失败：{}", std::strerror(errno));
+                }
             }
-            if (::ioctl(fd_, USB_RAW_IOCTL_VBUS_DRAW, options_.max_power_ma / 2) < 0) {
-                SPDLOG_DEBUG("USB_RAW_IOCTL_VBUS_DRAW 失败：{}", std::strerror(errno));
-            }
-        }
-        return;
-    }
-    if (request == StandardRequest::SetInterface && recipient == RequestRecipient::Interface) {
-        rebuild_interface_endpoints(static_cast<std::uint8_t>(setup.index & 0xFF));
-        return;
-    }
-    if ((request == StandardRequest::SetFeature || request == StandardRequest::ClearFeature) &&
-        recipient == RequestRecipient::Endpoint && setup.value == endpoint_halt_selector) {
-        update_udc_halt(static_cast<std::uint8_t>(setup.index), request == StandardRequest::SetFeature);
+            return;
+        case device_core::EndpointChange::Kind::SetInterface:
+            rebuild_interface_endpoints(change.interface_number);
+            return;
+        case device_core::EndpointChange::Kind::SetEndpointHalt:
+            update_udc_halt(change.endpoint_address, change.halt);
+            return;
     }
 }
 
@@ -531,12 +522,8 @@ void Gadget::Impl::rebuild_endpoints() {
     if (current_configuration_ == 0) {
         return;
     }
-    for (auto &intf: device_->interfaces) {
-        for (const auto &endpoint: intf.current_endpoints()) {
-            if (!endpoint.is_ep0()) {
-                enable_endpoint(endpoint, intf.interface_number);
-            }
-        }
+    for (const auto &binding: device_core::collect_active_endpoints(*device_)) {
+        enable_endpoint(binding.endpoint, binding.interface_number);
     }
 }
 
@@ -547,17 +534,8 @@ void Gadget::Impl::rebuild_interface_endpoints(std::uint8_t interface_number) {
     if (current_configuration_ == 0) {
         return;
     }
-    const auto it = std::find_if(device_->interfaces.begin(), device_->interfaces.end(),
-                                 [interface_number](const UsbInterface &intf) {
-                                     return intf.interface_number == interface_number;
-                                 });
-    if (it == device_->interfaces.end()) {
-        return;
-    }
-    for (const auto &endpoint: it->current_endpoints()) {
-        if (!endpoint.is_ep0()) {
-            enable_endpoint(endpoint, interface_number);
-        }
+    for (const auto &binding: device_core::collect_interface_endpoints(*device_, interface_number)) {
+        enable_endpoint(binding.endpoint, interface_number);
     }
 }
 
@@ -741,7 +719,7 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
             SPDLOG_ERROR("读取 IN 完成数据失败：{}", read_ec.message());
             break;
         }
-        const bool zero = !data.empty() && data.size() % endpoint.max_packet_size == 0;
+        const bool zero = device_core::needs_zero_length_packet(data.size(), endpoint.max_packet_size);
         io_storage.resize(sizeof(usb_raw_ep_io) + data.size());
         if (!data.empty()) {
             std::memcpy(io_data(io_storage), data.data(), data.size());
@@ -959,27 +937,7 @@ int Gadget::Impl::ep0_stall() {
 }
 
 usbipdcpp::error_code Gadget::Impl::validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const {
-    struct Need {
-        std::uint8_t address;
-        std::uint8_t attributes;
-        std::uint16_t max_packet;
-    };
-    std::vector<Need> needs;
-    for (const auto &intf: device_->interfaces) {
-        for (const auto &alt: intf.endpoints) {
-            for (const auto &endpoint: alt) {
-                if (endpoint.is_ep0()) {
-                    continue;
-                }
-                const bool exists = std::any_of(needs.begin(), needs.end(), [&endpoint](const Need &need) {
-                    return need.address == endpoint.address;
-                });
-                if (!exists) {
-                    needs.push_back({endpoint.address, endpoint.attributes, endpoint.max_packet_size});
-                }
-            }
-        }
-    }
+    const auto needs = device_core::collect_required_endpoints(*device_);
 
     std::vector<bool> used(udc_endpoints.size(), false);
     for (const auto &need: needs) {
@@ -990,7 +948,7 @@ usbipdcpp::error_code Gadget::Impl::validate_endpoints(const std::vector<Endpoin
                          need.address);
             return std::make_error_code(std::errc::operation_not_supported);
         }
-        if (need.max_packet == 0) {
+        if (need.max_packet_size == 0) {
             SPDLOG_ERROR("端点 0x{:02x} 的 wMaxPacketSize 为 0", need.address);
             return make_error_code(ErrorType::INVALID_ARG);
         }
@@ -998,7 +956,7 @@ usbipdcpp::error_code Gadget::Impl::validate_endpoints(const std::vector<Endpoin
         int matched = -1;
         for (std::size_t i = 0; i < udc_endpoints.size(); ++i) {
             const auto &udc_endpoint = udc_endpoints[i];
-            if (used[i] || !udc_endpoint.supports(type, in, need.max_packet)) {
+            if (used[i] || !udc_endpoint.supports(type, in, need.max_packet_size)) {
                 continue;
             }
             if (!udc_endpoint.address_is_assignable &&
@@ -1015,7 +973,7 @@ usbipdcpp::error_code Gadget::Impl::validate_endpoints(const std::vector<Endpoin
             SPDLOG_ERROR("UDC {} 上没有能承载端点 0x{:02x}（类型 {}，{}，{} 字节）的端点；"
                          "请先 query_endpoints() 查 UDC 支持哪些端点再创建设备",
                          options_.udc.udc_name, need.address, static_cast<int>(type),
-                         in ? "IN" : "OUT", need.max_packet);
+                         in ? "IN" : "OUT", need.max_packet_size);
             return std::make_error_code(std::errc::operation_not_supported);
         }
         used[static_cast<std::size_t>(matched)] = true;
