@@ -8,9 +8,16 @@ include(CMakeFindDependencyMacro)
 
 find_dependency(spdlog)
 # asio 只被 USB/IP、usbredir 和虚拟设备库的调度器使用；只链接 core /
-# loopback / raw_gadget 时不要求安装 asio
+# loopback / raw_gadget 时不要求安装 asio。
+# 构建时用 pkgconf 找的 asio，导出目标引用 PkgConfig::asio，消费方必须用
+# 同样的方式创建同名目标（apt 的 libasio-dev 只有 .pc，没有 CMake config）
 if (TARGET usbipdcpp::usbipdcpp OR TARGET usbipdcpp::usbredir OR TARGET usbipdcpp::virtual_device)
-    find_dependency(asio)
+    if (@USBIPDCPP_CONFIG_ASIO_PKGCONF@)
+        find_dependency(PkgConfig)
+        pkg_check_modules(asio REQUIRED IMPORTED_TARGET asio)
+    else ()
+        find_dependency(asio)
+    endif ()
 endif ()
 
 # 如果 usbipdcpp::libusb 目标存在，无论是否请求组件都要创建 PkgConfig::libusb

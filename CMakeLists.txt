@@ -82,13 +82,23 @@ option(USBIPDCPP_BUILD_USBIP "Build USB/IP transport" ON)
 option(USBIPDCPP_BUILD_VIRTUAL_DEVICE "Build virtual device component" ON)
 option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build libusb component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)
-# raw-gadget 依赖内核 uapi（linux/usb/raw_gadget.h），只在 Linux 构建
+# raw-gadget 依赖内核 uapi（linux/usb/raw_gadget.h，内核 5.7+）。不能只看
+# CMAKE_SYSTEM_NAME：Termux/老发行版的 UAPI 头可能没有这个文件。默认值按
+# 头文件是否存在决定，显式打开但头缺失时直接报错
+include(CheckIncludeFileCXX)
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(USBIPDCPP_BUILD_RAW_GADGET_DEFAULT ON)
+    check_include_file_cxx("linux/usb/raw_gadget.h" USBIPDCPP_HAVE_RAW_GADGET_HEADER)
 else ()
-    set(USBIPDCPP_BUILD_RAW_GADGET_DEFAULT OFF)
+    set(USBIPDCPP_HAVE_RAW_GADGET_HEADER OFF)
 endif ()
-option(USBIPDCPP_BUILD_RAW_GADGET "Build raw-gadget transport (Linux only)" ${USBIPDCPP_BUILD_RAW_GADGET_DEFAULT})
+option(USBIPDCPP_BUILD_RAW_GADGET "Build raw-gadget transport (Linux only)"
+        ${USBIPDCPP_HAVE_RAW_GADGET_HEADER})
+if (USBIPDCPP_BUILD_RAW_GADGET AND NOT USBIPDCPP_HAVE_RAW_GADGET_HEADER)
+    message(FATAL_ERROR
+            "USBIPDCPP_BUILD_RAW_GADGET=ON but linux/usb/raw_gadget.h was not found "
+            "(needs Linux kernel UAPI headers from 5.7+; install newer kernel headers "
+            "or set USBIPDCPP_BUILD_RAW_GADGET=OFF)")
+endif ()
 
 # usbredir 设备侧只依赖系统的 usbredirparser（不需要 usbredirhost）。
 # 没装就默认不构建这个组件；显式打开但找不到时直接报错，避免半开状态
@@ -462,6 +472,10 @@ if (IS_TOP_LEVEL)
 
 
     include(CMakePackageConfigHelpers)
+
+    # 导出时告诉 Config.cmake 用哪种方式找 asio：pkgconf 模式下导出目标
+    # 引用的是 PkgConfig::asio，消费方也必须用 pkg_check_modules 创建同名目标
+    set(USBIPDCPP_CONFIG_ASIO_PKGCONF ${USBIPDCPP_USE_PKGCONF_ASIO})
 
     configure_package_config_file(
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/${PROJECT_NAME}Config.cmake.in"
