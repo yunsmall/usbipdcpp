@@ -258,8 +258,12 @@ if (TARGET usbipdcpp_libusb)
     add_test_file(test_iso_pattern)
 
     # 真机 e2e（FunctionFS 设备 + libusb 客户端）：手动运行，不注册 ctest。
-    # 设备侧依赖 Linux 的 FunctionFS 和 linux/usb/ch9.h（macOS 等 UNIX 上编不了）
+    # 设备侧依赖 Linux 的 FunctionFS 和 linux/usb/ch9.h（macOS 等 UNIX 上编不了）；
+    # 客户端用 cxxopts，依赖缺失时跳过（例如 CI 的最小无 asio 构建不装 examples 依赖）
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_subdirectory(e2e/libusb)
+        find_package(cxxopts QUIET)
+        if (cxxopts_FOUND)
+            add_subdirectory(e2e/libusb)
+        endif ()
     endif ()
 endif ()
