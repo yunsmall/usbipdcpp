@@ -28,9 +28,9 @@ flowchart TD
 
     subgraph transport["transport: adapters"]
         UsbIp["USB/IP (implemented)<br/>Server / Session / protocol"]
-        Redir["usbredir (planned)"]
-        Loop["loopback (planned)"]
-        Raw["raw-gadget (planned)"]
+        Redir["usbredir (implemented)"]
+        Loop["loopback (implemented)"]
+        Raw["raw-gadget (implemented, Linux)"]
     end
 
     subgraph host["host: host-side executors"]
@@ -80,6 +80,9 @@ Current paths before the directory reorganization:
 | device | `include/usbipdcpp/device/` (namespace `usbipdcpp::device`) |
 | transport helpers | `include/usbipdcpp/transport/network.h` |
 | transport/usbip | `include/usbipdcpp/transport/usbip/` (namespace `usbipdcpp::usbip`) |
+| transport/loopback | `include/usbipdcpp/transport/loopback/` (namespace `usbipdcpp::loopback`) |
+| transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/` (namespace `usbipdcpp::raw_gadget`, Linux only) |
+| transport/usbredir | `include/usbipdcpp/transport/usbredir/` (namespace `usbipdcpp::usbredir`) |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
 ## 2. One URB's path
@@ -222,13 +225,27 @@ No device stack, class handler or USB/IP code needs to change. Host-side
 executors (e.g. libusb) follow the same rule: implement `receive_urb` /
 `cancel_transfer` and report results with `TransferCompletion`.
 
-## 7. Planned transports
+## 7. Transport status
 
 | Transport | Use | Status |
 |---|---|---|
 | USB/IP | existing network export, compatible with Linux vhci / usbip-win2 | implemented |
-| loopback | drive devices in-process for tests/embedded, no Server | planned |
-| usbredir | QEMU usb-redir, spice and similar virtualization setups | planned |
-| raw-gadget | Linux userspace UDC, enumerate virtual devices on the local bus | planned |
+| loopback | drive devices in-process for tests/embedded, no Server | implemented |
+| usbredir | QEMU usb-redir, spice and similar virtualization setups | implemented (device side; system `usbredirparser` required) |
+| raw-gadget | Linux userspace UDC, enumerate virtual devices on the local bus | implemented (Linux) |
+
+With raw-gadget the caller must first call `query_endpoints()` and build the
+device with the returned addresses (UDCs with fixed numbering such as dummy_hcd
+only accept their own numbers), then hand it to `raw_gadget::Gadget`; the
+transport never remaps addresses. Isochronous endpoints are not supported yet
+(the kernel raw-gadget API cannot express isochronous packet descriptors).
+
+The usbredir component depends only on the system `usbredirparser` (not
+usbredirhost) and is skipped when it is not found (`USBIPDCPP_BUILD_USBREDIR`).
+The current implementation is the device side: after the handshake it announces
+the device/interface/endpoint information, handles control/bulk/interrupt
+requests, configuration and alt settings, and interrupt IN streams. Isochronous
+transfers, bulk streams, buffered bulk receiving and host-side filtering are
+not supported yet.
 
 They are siblings of USB/IP in the same layer; the device stack does not care.

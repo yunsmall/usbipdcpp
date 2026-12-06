@@ -27,9 +27,9 @@ flowchart TD
 
     subgraph transport["transport：传输适配器"]
         UsbIp["USB/IP（已实现）<br/>Server / Session / protocol"]
-        Redir["usbredir（规划）"]
-        Loop["loopback（规划）"]
-        Raw["raw-gadget（规划）"]
+        Redir["usbredir（已实现）"]
+        Loop["loopback（已实现）"]
+        Raw["raw-gadget（已实现，Linux）"]
     end
 
     subgraph host["host：主机侧执行器"]
@@ -77,6 +77,9 @@ flowchart TD
 | device | `include/usbipdcpp/device/`（命名空间 `usbipdcpp::device`） |
 | transport 通用工具 | `include/usbipdcpp/transport/network.h` |
 | transport/usbip | `include/usbipdcpp/transport/usbip/`（命名空间 `usbipdcpp::usbip`） |
+| transport/loopback | `include/usbipdcpp/transport/loopback/`（命名空间 `usbipdcpp::loopback`） |
+| transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/`（命名空间 `usbipdcpp::raw_gadget`，仅 Linux） |
+| transport/usbredir | `include/usbipdcpp/transport/usbredir/`（命名空间 `usbipdcpp::usbredir`） |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
 ## 2. 一次 URB 的路径
@@ -213,13 +216,23 @@ struct DirectTransferIo {
 不需要改设备栈、类处理器或任何 USB/IP 代码。主机侧执行器（如 libusb）同理：
 只实现 `receive_urb` / `cancel_transfer`，用 `TransferCompletion` 回报结果。
 
-## 7. 规划中的传输
+## 7. 传输实现状态
 
 | 传输 | 用途 | 状态 |
 |---|---|---|
 | USB/IP | 现有网络导出，兼容 Linux vhci / usbip-win2 | 已实现 |
-| loopback | 进程内驱动设备，单测/嵌入式，不再起 Server | 规划 |
-| usbredir | QEMU usb-redir、spice 等虚拟化场景 | 规划 |
-| raw-gadget | Linux 用户态 UDC，把虚拟设备直接枚举到本机总线 | 规划 |
+| loopback | 进程内驱动设备，单测/嵌入式，不再起 Server | 已实现 |
+| usbredir | QEMU usb-redir、spice 等虚拟化场景 | 已实现（设备侧；依赖系统 `usbredirparser`） |
+| raw-gadget | Linux 用户态 UDC，把虚拟设备直接枚举到本机总线 | 已实现（Linux） |
+
+raw-gadget 的调用方必须先 `query_endpoints()` 查 UDC 端点，用返回的地址
+创建设备（固定编号的 UDC 如 dummy_hcd 只接受自己的编号），再交给
+`raw_gadget::Gadget`；传输层不做地址重映射。等时端点暂不支持（内核
+raw-gadget 无法表达等时包描述符）。
+
+usbredir 组件只依赖系统的 `usbredirparser`（不需要 usbredirhost），找不到
+时默认不构建（`USBIPDCPP_BUILD_USBREDIR`）。当前实现是设备侧：握手后通告
+设备/接口/端点信息，处理控制/批量/中断请求、配置与 alt setting、中断 IN
+流；等时传输、bulk streams、buffered bulk receiving 和主机侧过滤暂不支持。
 
 它们与 USB/IP 是同一层的兄弟实现，设备栈无需感知。

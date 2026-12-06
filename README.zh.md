@@ -335,7 +335,10 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 库按依赖方向拆成四个目标：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
 `usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::virtual_device`
 （纯软件设备，只依赖 core）和 `usbipdcpp::libusb`（libusb 执行器 + USB/IP）。
-虚拟设备程序同时链接 `usbipdcpp::usbipdcpp` 与 `usbipdcpp::virtual_device`。
+另有可选传输：`usbipdcpp::loopback`（进程内提交 URB）、`usbipdcpp::raw_gadget`
+（Linux 用户态 UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，
+依赖系统 `usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
+`usbipdcpp::virtual_device` 和实际用到的传输。
 
 ### 扩展功能
 

@@ -341,8 +341,12 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 The library is split by dependency direction: `usbipdcpp::core` (device model and
 transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links core),
 `usbipdcpp::virtual_device` (software devices, links only core) and
-`usbipdcpp::libusb` (libusb executor over USB/IP). Virtual-device applications
-link both `usbipdcpp::usbipdcpp` and `usbipdcpp::virtual_device`.
+`usbipdcpp::libusb` (libusb executor over USB/IP). Optional transports are
+`usbipdcpp::loopback` (in-process URB submission), `usbipdcpp::raw_gadget`
+(Linux userspace UDC) and `usbipdcpp::usbredir` (device side for SPICE / QEMU
+usb-redir; requires the system `usbredirparser` and is skipped when it is not
+found). Virtual-device applications link `usbipdcpp::virtual_device` plus the
+transport they use.
 
 ### Extending Functionality
 
