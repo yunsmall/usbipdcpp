@@ -424,7 +424,10 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
     TransferRequest request{};
     request.id = id;
     request.endpoint = setup.calc_ep0_address();
-    request.transfer_buffer_length = static_cast<std::uint32_t>(out_data.size());
+    // IN 的缓冲长度是主机 wLength，OUT 是实际取到的数据长度
+    request.transfer_buffer_length = stage == device_core::ControlStage::InData
+                                             ? static_cast<std::uint32_t>(setup.length)
+                                             : static_cast<std::uint32_t>(out_data.size());
     request.setup = setup;
 
     const UsbEndpoint &ep = request.endpoint == 0x80 ? device_->ep0_in : device_->ep0_out;
