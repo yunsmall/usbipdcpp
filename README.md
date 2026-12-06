@@ -79,7 +79,7 @@ int main() {
         std::cerr << "Failed to start server: " << ec.message() << std::endl;
         return 1;
     }
-    // Attach from another machine:  usbip attach -r <host> -b 1-1
+    // Attach from another machine:  usbip -t 53240 attach -r <host> -b 1-1
     // Once attached, the KeyboardHandler can be driven from any thread,
     // e.g. kb->press_key(HIDKey::A) / kb->release_key(HIDKey::A)
 
@@ -127,7 +127,7 @@ There are multiple CMake options to control which parts are compiled:
 |--------|---------|-------------|
 | `USBIPDCPP_BUILD_USBIP` | ON | Build the USB/IP transport (`usbipdcpp::usbipdcpp`) |
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | Build the in-process loopback transport |
-| `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux) | Build the raw-gadget transport (Linux only) |
+| `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux with `raw_gadget.h`) | Build the raw-gadget transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build libusb-based server components (requires `USBIPDCPP_BUILD_USBIP`) |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
@@ -137,9 +137,10 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
 
 `asio` is only required when USB/IP, usbredir or the virtual-device component is
-built. Disabling all three (`USBIPDCPP_BUILD_USBIP=OFF`,
-`USBIPDCPP_BUILD_USBREDIR=OFF`, `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`) lets
-core, loopback and raw-gadget build without asio.
+built. Disabling those and the libusb components (`USBIPDCPP_BUILD_USBIP=OFF`,
+`USBIPDCPP_BUILD_USBREDIR=OFF`, `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`,
+`USBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF`) lets core, loopback and raw-gadget
+build without asio.
 
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
 do not carry an unbundled runtime dependency on `libusbredirparser`; build from
@@ -158,7 +159,7 @@ Install dependencies directly via apt:
 sudo apt install libspdlog-dev
 
 # Required for USB/IP, usbredir or the virtual-device component
-sudo apt install libasio-dev
+sudo apt install libasio-dev pkg-config
 
 # If building examples (USBIPDCPP_BUILD_EXAMPLES=ON by default)
 sudo apt install libcxxopts-dev
@@ -171,6 +172,9 @@ sudo apt install libusb-1.0-0-dev
 
 # If building the usbredir transport (optional)
 sudo apt install libusbredirparser-dev
+
+# Optional examples: libevdev_mouse / mock_uvc_ffmpeg (skipped automatically when missing)
+sudo apt install libevdev-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
 
 # For mock_audio --audio file playback / mock_speaker local playback (optional, universe repository; skipped automatically when missing)
 sudo apt install libminiaudio-dev
@@ -229,7 +233,7 @@ Install the dependencies:
 
 ```bash
 pkg update
-pkg install clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++
+pkg install clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++ libusbredir
 ```
 
 `cxxopts` is not available in the Termux repositories. To build the examples, install it manually (here it is installed to `$PREFIX/opt/cxxopts`):
@@ -399,7 +403,7 @@ Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnosti
 |-----------|--------------------------|----------|-------------|------------------|
 | USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` | asio + usbredirparser |
-| raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | none (kernel raw-gadget UAPI) |
+| raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | Linux kernel UAPI headers (`linux/usb/raw_gadget.h`) |
 | loopback | nowhere — URBs are submitted in-process | all | `loopback::Connection` | none |
 
 The device code is identical across transports; only the session/lifecycle API
@@ -502,9 +506,10 @@ int main() {
     // auto dev = LibusbServer::find_by_busid("1-2");
     // if (dev) server.bind_host_device(dev); // takes ownership of the reference
 
-    // On the client: usbip attach -r <this-host> -b 1-2
+    // On the client: usbip -t 53240 attach -r <this-host> -b 1-2
     std::cin.get();
     server.stop();
+    libusb_exit(nullptr);
 }
 ```
 
@@ -549,7 +554,7 @@ attach by busid, and a virtual device's default busid (often `"1-1"`) can collid
 with a real device's bus path. Give virtual devices a distinct busid before
 mixing.
 
-### 🖥️ Platform notes
+### 🖥️ Platform-specific notes
 
 - **Linux / macOS**: install the libusb development package (Linux also needs
   read/write access to `/dev/bus/usb/...` — usually a udev rule, or run as
@@ -910,6 +915,10 @@ the Linux kernel UAPI (`/dev/raw-gadget`).
 | Android (Termux) | ✅ | ✅ via termux-usb | USB/IP, usbredir, loopback | Non-root access supported |
 | ESP32 | ✅ | ✅ | USB/IP (network) | Use ESP-IDF with asio component |
 
+usbredir additionally needs the platform's `usbredirparser` development package
+(on Termux: `pkg install libusbredir`); when it is missing the component defaults
+to OFF.
+
 ### 🧬 Core Classes
 
 | Class | Description |
@@ -934,7 +943,7 @@ Once a device is physically removed (`AbstDeviceHandler::is_device_removed()` re
 
 ### 🚚 Transfer Data Carrier
 
-Transfer data is managed via [`TransferHandle`](include/protocol.h), an RAII wrapper that automatically frees the transfer handle on destruction. Supports move semantics for ownership transfer. Note that `release()` gives up ownership and requires manual cleanup.
+Transfer data is managed via [`TransferHandle`](include/usbipdcpp/core/transfer/TransferHandle.h), an RAII wrapper that automatically frees the transfer handle on destruction. Supports move semantics for ownership transfer. Note that `release()` gives up ownership and requires manual cleanup.
 
 ### 🧰 Utility Classes
 

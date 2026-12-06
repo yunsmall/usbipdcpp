@@ -76,7 +76,7 @@ int main() {
         std::cerr << "服务器启动失败: " << ec.message() << std::endl;
         return 1;
     }
-    // 客户端连接: usbip attach -r <主机> -b 1-1
+    // 客户端连接: usbip -t 53240 attach -r <主机> -b 1-1
     // 连接后可在任意线程驱动 KeyboardHandler，
     // 例如 kb->press_key(HIDKey::A) / kb->release_key(HIDKey::A)
 
@@ -123,7 +123,7 @@ int main() {
 |------|--------|------|
 | `USBIPDCPP_BUILD_USBIP` | ON | 编译 USB/IP 传输（`usbipdcpp::usbipdcpp`） |
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | 编译进程内回环传输 |
-| `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux) | 编译 raw-gadget 传输（仅 Linux） |
+| `USBIPDCPP_BUILD_RAW_GADGET` | ON（Linux 且存在 `raw_gadget.h`） | 编译 raw-gadget 传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译基于libusb的服务器组件（依赖 `USBIPDCPP_BUILD_USBIP`） |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
@@ -132,10 +132,10 @@ int main() {
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
 
-`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。三者全部关闭
-（`USBIPDCPP_BUILD_USBIP=OFF`、`USBIPDCPP_BUILD_USBREDIR=OFF`、
-`USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`）时，core、loopback、raw-gadget 可以在
-没有 asio 的环境下编译。
+`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。把这些和 libusb 组件
+一起关闭（`USBIPDCPP_BUILD_USBIP=OFF`、`USBIPDCPP_BUILD_USBREDIR=OFF`、
+`USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`、`USBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF`）
+时，core、loopback、raw-gadget 可以在没有 asio 的环境下编译。
 
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
@@ -154,7 +154,7 @@ usbredir 开发包后自行构建）。
 sudo apt install libspdlog-dev
 
 # USB/IP、usbredir 或虚拟设备组件需要
-sudo apt install libasio-dev
+sudo apt install libasio-dev pkg-config
 
 # 如果需要编译示例（默认 USBIPDCPP_BUILD_EXAMPLES=ON）
 sudo apt install libcxxopts-dev
@@ -167,6 +167,9 @@ sudo apt install libusb-1.0-0-dev
 
 # 如果需要 usbredir 传输（可选）
 sudo apt install libusbredirparser-dev
+
+# 可选示例：libevdev_mouse / mock_uvc_ffmpeg（缺依赖时自动跳过）
+sudo apt install libevdev-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
 
 # 如果需要 mock_audio 的 --audio 音频文件播放 / mock_speaker 的本机播放（可选，位于 universe 软件源；不装则自动跳过）
 sudo apt install libminiaudio-dev
@@ -223,7 +226,7 @@ Termux 使用 clang 编译，不受上文 gcc13 版本限制。
 
 ```bash
 pkg update
-pkg install clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++
+pkg install clang cmake ninja pkg-config libasio libspdlog googletest libusb libc++ libusbredir
 ```
 
 Termux 仓库中没有 `cxxopts`。如需编译示例，请手动安装（以下以安装到 `$PREFIX/opt/cxxopts` 为例）：
@@ -386,7 +389,7 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::libusb)
 |------|----------------|------|------|----------|
 | USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server` | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server` | asio + usbredirparser |
-| raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | 无（内核 raw-gadget UAPI） |
+| raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | Linux 内核 UAPI 头（`linux/usb/raw_gadget.h`） |
 | loopback | 不出现——URB 在进程内直接提交 | 全部 | `loopback::Connection` | 无 |
 
 设备代码在四种传输下完全相同，只有会话/生命周期 API 不同。raw-gadget 要求
@@ -482,9 +485,10 @@ int main() {
     // auto dev = LibusbServer::find_by_busid("1-2");
     // if (dev) server.bind_host_device(dev); // 接管该引用的所有权
 
-    // 客户端：usbip attach -r <本机> -b 1-2
+    // 客户端：usbip -t 53240 attach -r <本机> -b 1-2
     std::cin.get();
     server.stop();
+    libusb_exit(nullptr);
 }
 ```
 
@@ -522,7 +526,7 @@ server.get_server().add_device(virtual_device);
 busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设备的总线路径
 冲突，混用前给虚拟设备指定一个不冲突的 busid。
 
-### 🖥️ 平台说明
+### 🖥️ 各平台说明
 
 - **Linux / macOS**：安装 libusb 开发包；Linux 还需要 `/dev/bus/usb/...` 的
   读写权限（通常配一条 udev 规则，测试时可直接用 root）。
@@ -865,6 +869,9 @@ UAPI（`/dev/raw-gadget`）。
 | Android (Termux) | ✅ | ✅ 通过termux-usb | USB/IP、usbredir、loopback | 支持非root访问 |
 | ESP32 | ✅ | ✅ | USB/IP（网络） | 使用ESP-IDF和asio组件 |
 
+usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
+`pkg install libusbredir`）；找不到时该组件默认关闭。
+
 ### 🧬 核心类
 
 | 类 | 说明 |
@@ -889,7 +896,7 @@ UAPI（`/dev/raw-gadget`）。
 
 ### 🚚 传输数据载体
 
-传输数据通过 [`TransferHandle`](include/protocol.h) 类管理，这是一个 RAII 包装类，析构时自动释放传输句柄。支持移动语义转移所有权，注意 `release()` 方法会放弃所有权，需手动释放。
+传输数据通过 [`TransferHandle`](include/usbipdcpp/core/transfer/TransferHandle.h) 类管理，这是一个 RAII 包装类，析构时自动释放传输句柄。支持移动语义转移所有权，注意 `release()` 方法会放弃所有权，需手动释放。
 
 ### 🧰 工具类
 
