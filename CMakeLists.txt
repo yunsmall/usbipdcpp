@@ -88,6 +88,23 @@ else ()
     set(USBIPDCPP_BUILD_RAW_GADGET_DEFAULT OFF)
 endif ()
 option(USBIPDCPP_BUILD_RAW_GADGET "Build raw-gadget transport (Linux only)" ${USBIPDCPP_BUILD_RAW_GADGET_DEFAULT})
+
+# usbredir 设备侧只依赖系统的 usbredirparser（不需要 usbredirhost）。
+# 没装就默认不构建这个组件；显式打开但找不到时直接报错，避免半开状态
+find_path(USBREDIR_INCLUDE_DIR usbredirparser.h)
+find_library(USBREDIRPARSER_LIBRARY NAMES usbredirparser)
+if (USBREDIR_INCLUDE_DIR AND USBREDIRPARSER_LIBRARY)
+    set(USBIPDCPP_BUILD_USBREDIR_DEFAULT ON)
+else ()
+    set(USBIPDCPP_BUILD_USBREDIR_DEFAULT OFF)
+endif ()
+option(USBIPDCPP_BUILD_USBREDIR "Build usbredir transport (requires system usbredirparser)"
+        ${USBIPDCPP_BUILD_USBREDIR_DEFAULT})
+if (USBIPDCPP_BUILD_USBREDIR AND NOT (USBREDIR_INCLUDE_DIR AND USBREDIRPARSER_LIBRARY))
+    message(FATAL_ERROR
+            "USBIPDCPP_BUILD_USBREDIR=ON but usbredirparser was not found "
+            "(install the usbredir development package or set USBIPDCPP_BUILD_USBREDIR=OFF)")
+endif ()
 option(USBIPDCPP_BUILD_TESTS "Build tests" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
 option(USBIPDCPP_BUILD_SHARED_LIBS "Build as shared library (recommended for LGPL compliance)" ON)
@@ -155,6 +172,7 @@ endif ()
 file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
 file(GLOB LOOPBACK_SRC_FILES CONFIGURE_DEPENDS src/transport/loopback/*.cpp)
 file(GLOB RAW_GADGET_SRC_FILES CONFIGURE_DEPENDS src/transport/raw_gadget/*.cpp)
+file(GLOB USBREDIR_SRC_FILES CONFIGURE_DEPENDS src/transport/usbredir/*.cpp)
 
 # 控制编译动态库还是静态库
 set(LIB_TYPE STATIC)
@@ -243,6 +261,24 @@ if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(${PROJECT_NAME}_raw_gadget PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif ()
 
+# usbredir 传输：设备侧协议实现基于系统的 usbredirparser
+if (USBIPDCPP_BUILD_USBREDIR)
+    add_library(${PROJECT_NAME}_usbredir ${LIB_TYPE} ${USBREDIR_SRC_FILES})
+    set_target_properties(${PROJECT_NAME}_usbredir PROPERTIES EXPORT_NAME usbredir)
+    if (USBIPDCPP_BUILD_SHARED_LIBS)
+        target_compile_definitions(${PROJECT_NAME}_usbredir PRIVATE USBIPDCPP_USBREDIR_EXPORTS)
+    endif ()
+    target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC ${PROJECT_NAME}_core)
+    if (USBIPDCPP_USE_PKGCONF_ASIO)
+        target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC PkgConfig::asio)
+    else ()
+        target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC asio::asio)
+    endif ()
+    target_include_directories(${PROJECT_NAME}_usbredir PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    target_include_directories(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
+    target_link_libraries(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIRPARSER_LIBRARY})
+endif ()
+
 # 虚拟设备库：只依赖核心库（设备模型），不依赖任何传输
 if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
     add_library(${PROJECT_NAME}_virtual_device ${LIB_TYPE} ${VIRTUAL_DEVICE_SRC_FILES} ${VIRTUAL_DEVICE_DEVICES_SRC_FILES} ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES} ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES} ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
@@ -302,6 +338,9 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_raw_gadget)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_raw_gadget)
     endif ()
+    if (TARGET ${PROJECT_NAME}_usbredir)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbredir)
+    endif ()
     if (TARGET ${PROJECT_NAME}_virtual_device)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_virtual_device)
     endif ()
@@ -325,17 +364,24 @@ if (IS_TOP_LEVEL)
     else ()
         set(RAW_GADGET_HEADER_EXCLUDE PATTERN "raw_gadget" EXCLUDE)
     endif ()
+    if (USBIPDCPP_BUILD_USBREDIR)
+        set(USBREDIR_HEADER_EXCLUDE)
+    else ()
+        set(USBREDIR_HEADER_EXCLUDE PATTERN "usbredir" EXCLUDE)
+    endif ()
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE})
+                    ${RAW_GADGET_HEADER_EXCLUDE}
+                    ${USBREDIR_HEADER_EXCLUDE})
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
                     ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE})
+                    ${RAW_GADGET_HEADER_EXCLUDE}
+                    ${USBREDIR_HEADER_EXCLUDE})
         endif ()
     else ()
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
@@ -343,7 +389,8 @@ if (IS_TOP_LEVEL)
                     PATTERN "device" EXCLUDE
                     PATTERN "usbipdcpp_device.h" EXCLUDE
                     ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE})
+                    ${RAW_GADGET_HEADER_EXCLUDE}
+                    ${USBREDIR_HEADER_EXCLUDE})
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "device" EXCLUDE
@@ -351,7 +398,8 @@ if (IS_TOP_LEVEL)
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
                     ${LOOPBACK_HEADER_EXCLUDE}
-                    ${RAW_GADGET_HEADER_EXCLUDE})
+                    ${RAW_GADGET_HEADER_EXCLUDE}
+                    ${USBREDIR_HEADER_EXCLUDE})
         endif ()
     endif ()
 
@@ -384,6 +432,14 @@ if (IS_TOP_LEVEL)
     endif ()
     if (TARGET ${PROJECT_NAME}_raw_gadget)
         install(TARGETS ${PROJECT_NAME}_raw_gadget
+                EXPORT ${PROJECT_NAME}Targets
+                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        )
+    endif ()
+    if (TARGET ${PROJECT_NAME}_usbredir)
+        install(TARGETS ${PROJECT_NAME}_usbredir
                 EXPORT ${PROJECT_NAME}Targets
                 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
                 LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

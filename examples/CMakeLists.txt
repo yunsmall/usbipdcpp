@@ -67,15 +67,17 @@ if (cxxopts_FOUND)
         add_subdirectory(custom_function)
     endif ()
 
-    # 非 USB/IP 传输示例：loopback 进程内提交 URB（任何平台）
-    if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND TARGET usbipdcpp_loopback)
-        add_subdirectory(loopback_keyboard)
-    endif ()
-
-    # 非 USB/IP 传输示例：raw-gadget 直接枚举到本机 UDC（Linux）
+    # 非 USB/IP 传输示例：raw-gadget 直接枚举到本机 UDC（Linux），
+    # loopback 进程内提交 URB（任何平台）
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND TARGET usbipdcpp_raw_gadget)
         add_subdirectory(raw_gadget_keyboard)
         add_subdirectory(raw_gadget_pipe)
+    endif ()
+    if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND TARGET usbipdcpp_loopback)
+        add_subdirectory(loopback_keyboard)
+    endif ()
+    if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND TARGET usbipdcpp_usbredir)
+        add_subdirectory(usbredir_pipe)
     endif ()
 
     if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_LIBUSB_SERVER)
@@ -171,5 +173,8 @@ if(USBIPDCPP_INSTALL_EXAMPLES)
     endif()
     if(TARGET loopback_keyboard)
         install(TARGETS loopback_keyboard RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+    if(TARGET usbredir_pipe)
+        install(TARGETS usbredir_pipe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 endif()

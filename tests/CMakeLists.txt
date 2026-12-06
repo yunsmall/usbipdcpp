@@ -46,6 +46,16 @@ if (TARGET usbipdcpp_raw_gadget)
     # 测试 EPS_INFO 解析（组件内部接口，不在公开头文件里）
     target_include_directories(test_raw_gadget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/transport/raw_gadget)
 endif ()
+
+# usbredir 传输：本机回环 TCP + 协议对端（support/usbredir_client），
+# 覆盖控制/批量往返、配置/alt setting、中断 IN 流和非法端点
+if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test_file(test_usbredir)
+    target_sources(test_usbredir PRIVATE support/usbredir_client.cpp)
+    # 测试客户端自己也用 usbredirparser 实现主机侧
+    target_link_libraries(test_usbredir PRIVATE usbipdcpp_usbredir usbipdcpp_virtual_device ${USBREDIRPARSER_LIBRARY})
+    target_include_directories(test_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
+endif ()
 add_test_file(test_generic_transfer)
 add_test_file(test_transfer_direction)
 add_test_file(test_reuse_map)
