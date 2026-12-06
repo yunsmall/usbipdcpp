@@ -1,37 +1,10 @@
 # usbipdcpp
 
-A complete C++ USB device stack: model USB devices in user space, let the stack
-answer the full standard-request set (descriptors, device/configuration/
-interface state, USB 2.0/3.0 control plane, strings, BOS, MS OS descriptors),
-handle class requests with ready-made HID / MSC / CDC / UAC / UVC handlers, and
-expose the device through USB/IP, usbredir, Linux raw-gadget, or an in-process
-loopback connection.
-
-It is the user-space equivalent of a device-side USB stack (like TinyUSB): the
-device model owns EP0 and the standard requests, while transports (USB/IP,
-usbredir, raw-gadget, loopback) and host-side executors (libusb) are separate,
-optional layers.
+A complete C++ USB device stack for user space. Model USB devices, let the
+library handle standard and class requests, and export them over USB/IP,
+usbredir, Linux raw-gadget, or an in-process loopback connection.
 
 > [中文文档](README.zh.md)
-
-## Why this library exists
-
-It started with a narrow need: forward a local USB device to another machine over
-the network **without root and, more importantly, without the kernel USB/IP
-modules** (`usbip_host` / `vhci_hcd`). Android in particular ships no USB/IP
-kernel modules, so the kernel USB/IP server is simply not an option there; a
-libusb-based user-space server needs neither root nor any USB/IP kernel module on
-the exporting machine. No ready-to-use library existed, so this project
-implemented one.
-
-Once the data path went over a network, exporting software-defined devices was
-the natural next step. Virtual devices kept growing until the library contained a
-complete device-side stack — EP0, the standard requests, descriptors, strings,
-BOS/MS OS and class requests. People then started using it for work that only a
-device stack can do, which made the real scope clear: it is not a USB/IP server
-that happens to have virtual devices, but a user-space USB device stack for which
-USB/IP is one transport among several. usbredir, raw-gadget and loopback followed
-from that.
 
 ## Features
 
@@ -1081,6 +1054,26 @@ closed. Deployments reachable from untrusted networks should cap concurrent conn
 the accept/firewall layer; `set_connection_filter()` can be used for source filtering.
 
 ---
+
+## Background
+
+The project started with a narrow need: forward a local USB device to another
+machine over the network **without root and without kernel USB/IP modules**
+(`usbip_host` / `vhci_hcd`). Android ships no USB/IP kernel modules, and the
+kernel USB/IP server requires root to bind a device, so the kernel route was not
+an option there. No ready-to-use library existed, so this project implemented a
+user-space server on top of libusb.
+
+Once the data path went over the network, exporting software-defined devices was
+the natural next step. Virtual devices kept being added — HID, MSC, CDC ECM /
+RNDIS, UAC, UVC, webcam and more — until the library had grown a complete
+device-side stack: EP0, the standard requests, descriptors, strings, BOS/MS OS
+and class requests.
+
+People then started using it for work that only a device stack can do, which made
+the real scope clear: it is not a USB/IP server that happens to have virtual
+devices, but a user-space USB device stack, with USB/IP as one transport among
+several. usbredir, raw-gadget and loopback followed from that.
 
 ## Contributing
 

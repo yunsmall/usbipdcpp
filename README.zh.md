@@ -1,29 +1,9 @@
 # usbipdcpp
 
-一套完整的 C++ USB 设备栈：在用户态建模 USB 设备，由库处理完整的标准请求
-（描述符、设备/配置/接口状态、USB 2.0/3.0 控制面、字符串、BOS、MS OS 描述符），
-用现成的 HID / MSC / CDC / UAC / UVC 处理器响应类请求，再通过 USB/IP、usbredir、
-Linux raw-gadget 或进程内回环把设备导出。
-
-它就是设备侧 USB 协议栈（类似 TinyUSB）的用户态实现：EP0 和标准请求归设备
-模型所有，传输（USB/IP、usbredir、raw-gadget、loopback）与主机侧执行器
-（libusb）是独立的可选层。
+完整的用户态 C++ USB 设备栈：建模 USB 设备，由库处理标准/类请求，再通过
+USB/IP、usbredir、Linux raw-gadget 或进程内回环导出。
 
 > [English Documentation](README.md)
-
-## 为什么会有这个库
-
-最初只是为了解决一个很窄的需求：把本机 USB 设备通过网络转发给另一台机器，
-而且**既没有 root、也没有内核 USB/IP 模块**（`usbip_host` / `vhci_hcd`）。
-安卓系统根本不带 USB/IP 内核模块，内核方案在那里完全不可用；基于 libusb 的
-用户态服务器在导出端既不需要 root，也不需要任何 USB/IP 内核模块。当时找不到
-现成好用的库，于是自己写了一个。
-
-数据面既然已经走网络，把软件定义的设备也导出就很自然了。虚拟设备越写越多，
-最后库里长出了一整套设备侧协议栈——EP0、标准请求、描述符、字符串、BOS/MS OS
-和类请求。后来有人拿它做只有设备栈才能做的事，这才让定位真正清晰：它不是
-“附带虚拟设备的 USB/IP 服务器”，而是一套完整的用户态 USB 设备栈，USB/IP 只是
-其中一种传输。usbredir、raw-gadget、loopback 都是在这之后补上的。
 
 ## 功能特性
 
@@ -1022,6 +1002,22 @@ SuperSpeed 根集线器上枚举（用 `mock_msc --super` 做过端到端验证�
 `set_connection_filter()`。
 
 ---
+
+## 背景
+
+项目最初只解决一个很窄的需求：把本机 USB 设备通过网络转发给另一台机器，
+而且**没有 root、也没有内核 USB/IP 模块**（`usbip_host` / `vhci_hcd`）。
+安卓系统根本不带 USB/IP 内核模块，内核 USB/IP 服务器又需要 root 才能绑定
+设备，这条路在安卓上完全走不通。当时没有现成好用的库，于是基于 libusb
+自己写了一个用户态服务器。
+
+数据面既然已经走网络，把软件定义的设备也导出就很自然了。虚拟设备越写越多
+——HID、MSC、CDC ECM/RNDIS、UAC、UVC、webcam 等等——最后库里长出了一整套
+设备侧协议栈：EP0、标准请求、描述符、字符串、BOS/MS OS 和类请求。
+
+后来有人拿它做只有设备栈才能做的事，这才让定位真正清晰：它不是“附带虚拟
+设备的 USB/IP 服务器”，而是一套完整的用户态 USB 设备栈，USB/IP 只是其中
+一种传输。usbredir、raw-gadget、loopback 都是在这之后补上的。
 
 ## 贡献指南
 
