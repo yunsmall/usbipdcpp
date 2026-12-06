@@ -10,20 +10,55 @@
 
 using namespace usbipdcpp;
 
+namespace {
+
+/// 池里每槽最多保留的 payload 容量。超过这个值的缓冲（UVC 大帧等）
+/// 在归还时释放，避免一个偶尔的大传输永久占住槽位
+constexpr std::size_t max_cached_transfer_bytes = 64 * 1024;
+
+/**
+ * @brief 把复用的 GenericTransfer 重置成本次请求需要的状态
+ * @param trx 池里取出的对象
+ * @param request 本次传输请求
+ *
+ * clear() 保留 payload 容量，resize() 在容量足够时不分配；超大缓冲直接
+ * 释放，不让它常驻池中。
+ */
+void prepare_transfer(GenericTransfer &trx, const TransferRequest &request) {
+    if (trx.data.capacity() > max_cached_transfer_bytes) {
+        data_type().swap(trx.data);
+    }
+    else {
+        trx.data.clear();
+    }
+    trx.data.resize(request.transfer_buffer_length);
+    trx.iso_descriptors.clear();
+    trx.iso_descriptors.resize(static_cast<std::size_t>(request.iso_packet_count()));
+    trx.actual_length = 0;
+    trx.data_offset = 0;
+    trx.is_in = request.is_in();
+}
+
+} // namespace
+
 // ========== GenericTransferOperator 实现 ==========
 
 void *GenericTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
-    auto *trx = new GenericTransfer{};
-    trx->data.resize(request.transfer_buffer_length);
-    trx->iso_descriptors.resize(static_cast<std::size_t>(request.iso_packet_count()));
-    // 方向由请求确定，供 transfer_is_in 查询
-    // （OUT 应答无数据回发，传输适配器按此计算发送 length）
-    trx->is_in = request.is_in();
+    auto *trx = pool_.alloc();
+    if (!trx) {
+        // 池满（同时在途的传输超过槽位数）：回退到普通分配
+        trx = new GenericTransfer{};
+    }
+    prepare_transfer(*trx, request);
     return trx;
 }
 
 void GenericTransferOperator::free_transfer_handle(void *handle) {
-    delete GenericTransfer::from_handle(handle);
+    auto *trx = GenericTransfer::from_handle(handle);
+    if (!pool_.free(trx)) {
+        // 不是池里的对象（池满时的回退分配）
+        delete trx;
+    }
 }
 
 bool GenericTransferOperator::transfer_is_in(void *handle) {

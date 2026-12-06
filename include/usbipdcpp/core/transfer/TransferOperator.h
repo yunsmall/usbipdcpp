@@ -7,6 +7,7 @@
 
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/type.h"
+#include "usbipdcpp/utils/ObjectPool.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
 namespace usbipdcpp {
@@ -188,6 +189,12 @@ public:
     void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
                              std::error_code &ec) override;
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
+
+private:
+    /// 对象池槽位数；池满时 alloc 回退到 new
+    static constexpr std::size_t transfer_pool_size = 8;
+    /// alloc 和 free 可能来自不同线程（提交线程/完成消费者线程）
+    StaticObjectPool<GenericTransfer, transfer_pool_size, true> pool_;
 };
 
 } // namespace usbipdcpp
