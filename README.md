@@ -581,7 +581,10 @@ libusb_exit(nullptr);
 On Android / Termux use `set_device_by_fd(fd)` (the fd comes from `termux-usb`);
 there is no hotplug without root, so unplug is detected when the next transfer
 returns `NO_DEVICE`. `notify_device_removed()` marks the handler, stops the
-current session and calls the application callback.
+current session and calls the application callback. Before closing, the device
+side sends the protocol-level `device_disconnect` packet (same as upstream
+`usbredirhost`), so QEMU detaches the virtual device; `device_disconnect_ack` is
+awaited only if the peer advertises it (QEMU currently does not).
 
 For a custom transport, assemble the pieces yourself:
 

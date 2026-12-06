@@ -552,7 +552,10 @@ libusb_exit(nullptr);
 
 Android / Termux 用 `set_device_by_fd(fd)`（fd 由 `termux-usb` 传入）；无 root
 时没有 hotplug，拔出要等下一次传输返回 `NO_DEVICE` 才发现。
-`notify_device_removed()` 会标记 handler、停止当前会话并调用应用回调。
+`notify_device_removed()` 会标记 handler、停止当前会话并调用应用回调。关闭
+会话前，设备侧按协议发送 `device_disconnect`（与上游 `usbredirhost` 一致），
+QEMU 收到后 detach 虚拟设备；只有对端声明了 `device_disconnect_ack` 能力才等
+ack（QEMU 当前不声明）。
 
 要接自定义传输时再自己拼底层零件：
 
