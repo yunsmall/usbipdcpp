@@ -12,6 +12,7 @@
 #include <spdlog/spdlog.h>
 
 #include "usbipdcpp/core/error.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/core/SetupPacket.h"
@@ -72,21 +73,15 @@ void MscBulkOnlyHandler::on_setup_interface_handlers() {
 
 void MscBulkOnlyHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
-    state_ = BotState::Idle;
-    current_cbw_ = {};
-    staging_data_.clear();
-    staging_offset_ = 0;
-    data_residue_ = 0;
-    command_failed_ = false;
-    data_out_unmap_ = false;
-    data_out_write_same_ = false;
-    read_mmap_base_ = nullptr;
-    read_total_size_ = 0;
-    write_mmap_base_ = nullptr;
-    write_accumulated_ = 0;
+    reset_bot_state();
 }
 
 void MscBulkOnlyHandler::on_disconnection(error_code &ec) {
+    reset_bot_state(); // 挂起的 IN URB 在 reset 里释放，不向已断开的会话应答
+    VirtualInterfaceHandler::on_disconnection(ec);
+}
+
+void MscBulkOnlyHandler::reset_bot_state() {
     state_ = BotState::Idle;
     current_cbw_ = {};
     staging_data_.clear();
@@ -99,7 +94,11 @@ void MscBulkOnlyHandler::on_disconnection(error_code &ec) {
     read_total_size_ = 0;
     write_mmap_base_ = nullptr;
     write_accumulated_ = 0;
-    VirtualInterfaceHandler::on_disconnection(ec);
+    pending_in_.clear();
+}
+
+bool MscBulkOnlyHandler::cancel_pending_urb(std::uint32_t transfer_id) {
+    return pending_in_.cancel_by_seqnum(transfer_id);
 }
 
 void MscBulkOnlyHandler::handle_non_standard_request_type_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep,
@@ -107,7 +106,44 @@ void MscBulkOnlyHandler::handle_non_standard_request_type_control_urb(std::uint3
                                                                       std::uint32_t transfer_buffer_length,
                                                                       const SetupPacket &setup_packet,
                                                                       TransferHandle transfer, std::error_code &ec) {
-    responder->submit(TransferCompletion::stalled(seqnum, 0));
+    (void) ep;
+    (void) transfer_flags;
+    (void) ec;
+    constexpr std::uint8_t get_max_lun = 0xFE;
+    constexpr std::uint8_t bulk_only_reset = 0xFF;
+
+    switch (setup_packet.request) {
+        case get_max_lun: {
+            // BOT 1.0 §3.2：单 LUN 设备返回 0（STALL 也允许，但 Windows
+            // 的后续恢复流程会踩到 EP0 请求，返回 0 更稳）
+            auto *trx = GenericTransfer::from_handle(transfer.get());
+            const auto length = std::min<std::uint32_t>(transfer_buffer_length, 1);
+            trx->data.assign(length, 0);
+            trx->actual_length = length;
+            responder->submit(TransferCompletion::with_transfer(
+                    seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
+                    static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
+            return;
+        }
+
+        case bulk_only_reset: {
+            // BOT 1.0 §3.1：保留 bulk 端点的 toggle/STALL，只让协议状态机
+            // 回到 Idle。上一笔命令挂起的 IN URB 属于旧状态，必须结束掉，
+            // 不能留给下一条命令误当 CSW；主机 Reset Recovery 会清 HALT
+            while (auto pending = pending_in_.dequeue_any()) {
+                send_stall(pending->second.seqnum);
+            }
+            reset_bot_state();
+            responder->submit(
+                    TransferCompletion::with_status(seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
+                                                    transfer_buffer_length));
+            return;
+        }
+
+        default:
+            responder->submit(TransferCompletion::stalled(seqnum, 0));
+            return;
+    }
 }
 
 /** 为 OUT 传输提供目标缓冲区，由 StorageTransferOperator::alloc_transfer_handle 调用。
@@ -184,6 +220,7 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
                 SPDLOG_ERROR("CBW 太短: {} 字节", trx->fallback_data.size());
                 command_failed_ = true;
                 state_ = BotState::Status;
+                serve_pending_in();
                 return;
             }
             std::memcpy(&current_cbw_, trx->fallback_data.data(), sizeof(CBW));
@@ -192,6 +229,7 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
                 SPDLOG_ERROR("无效 CBW 签名: 0x{:08X}", current_cbw_.dCBWSignature);
                 command_failed_ = true;
                 state_ = BotState::Status;
+                serve_pending_in();
                 return;
             }
 
@@ -700,6 +738,9 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
         default:
             break;
     }
+
+    // CBW/数据收完后状态可能已变成 DataIn/Status：把预挂的 IN URB 接上
+    serve_pending_in();
 }
 
 void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
@@ -709,96 +750,123 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
                  static_cast<int>(state_));
 
     if (ep.is_in()) {
-        switch (state_) {
-            case BotState::DataIn: {
-                auto total = read_mmap_base_ ? read_total_size_ : staging_data_.size();
-                auto remaining = total - staging_offset_;
-                auto len = std::min(static_cast<std::size_t>(transfer_buffer_length), remaining);
-                if (len > 0) {
-                    auto *trx = StorageIoTransfer::from_handle(transfer.get());
-                    if (read_mmap_base_) {
-                        // 零拷贝发送：external_buf 直指 mmap，file_lba/file_offset 供 send_direct
-                        trx->direct_io = true;
-                        trx->external_buf = static_cast<char *>(read_mmap_base_) + staging_offset_;
-                        trx->file_lba = read_lba_;
-                        trx->file_offset = staging_offset_;
-                        SPDLOG_DEBUG("MSC::hb IN mmap handle={:p} lba={} offset={} len={}",
-                                     static_cast<const void *>(transfer.get()), read_lba_, staging_offset_, len);
-                    }
-                    else {
-                        // staging 数据归 handler 所有：断连/重连的 on_disconnection、
-                        // on_new_connection 会清空它，而 RET_SUBMIT 入队后由 sender
-                        // 线程异步读取。指向 staging 会让 sender 读到已释放内存，
-                        // 拷贝到 transfer 自有缓冲，生命周期跟随 transfer
-                        trx->fallback_data.assign(staging_data_.begin() + static_cast<std::ptrdiff_t>(staging_offset_),
-                                                  staging_data_.begin() +
-                                                          static_cast<std::ptrdiff_t>(staging_offset_ + len));
-                        trx->external_buf = trx->fallback_data.data();
-                        SPDLOG_DEBUG("MSC::hb IN staging handle={:p} offset={} len={}",
-                                     static_cast<const void *>(transfer.get()), staging_offset_, len);
-                    }
-                    trx->actual_length = len;
-                    staging_offset_ += len;
-                    responder->submit(TransferCompletion::with_transfer(
-                            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
-                            static_cast<std::uint32_t>(len), std::move(transfer)));
-                }
-                else {
-                    responder->submit(TransferCompletion::with_status(
-                            seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0));
-                }
-                // 全部发完 → Status，不清 staging/mmap（sender 还在排队发送）
-                if (staging_offset_ >= total) {
-                    // BOT 1.0 §6.2：真正的 dCSWDataResidue 是
-                    // dCBWDataTransferLength - 实际传输字节数。主机请求的长度
-                    // 可能大于设备实际返回的数据（如 VPD 页按 255 分配）
-                    auto requested = current_cbw_.dCBWDataTransferLength;
-                    data_residue_ = requested > total ? requested - static_cast<std::uint32_t>(total) : 0;
-                    staging_offset_ = 0;
-                    state_ = BotState::Status;
-                }
-                break;
-            }
-
-            case BotState::Status: {
-                CSW csw{};
-                csw.dCSWSignature = CSW_SIGNATURE;
-                csw.dCSWTag = current_cbw_.dCBWTag;
-                if (command_failed_) {
-                    // 对齐内核 fsg：失败时 residue = 应传未传字节数。本项目失败
-                    // 均发生在数据阶段前（实际传了 0 字节），故 = dCBWDataTransferLength
-                    csw.dCSWDataResidue = current_cbw_.dCBWDataTransferLength;
-                    csw.bCSWStatus = 1;
-                    command_failed_ = false;
-                }
-                else {
-                    csw.dCSWDataResidue = data_residue_;
-                }
-
-                auto *trx = StorageIoTransfer::from_handle(transfer.get());
-                SPDLOG_DEBUG("MSC::hb Status handle={:p} CSW_tag=0x{:08X} status={}",
-                             static_cast<const void *>(transfer.get()), csw.dCSWTag, csw.bCSWStatus);
-                trx->fallback_data.resize(sizeof(CSW));
-                std::memcpy(trx->fallback_data.data(), &csw, sizeof(CSW));
-                trx->external_buf = trx->fallback_data.data();
-                trx->actual_length = sizeof(CSW);
-                responder->submit(TransferCompletion::with_transfer(
-                        seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), sizeof(CSW), std::move(transfer)));
-                // CSW 入队后切回 Idle，旧 staging 延迟到下一个 CBW 的 Idle 分支清空，
-                // 保证 sender 线程有足够时间消费完外部指针（avoid use-after-free）
-                state_ = BotState::Idle;
-                break;
-            }
-
-            default:
-                send_stall(seqnum);
-                break;
+        // 没有数据可发时挂起 URB（真实总线上由控制器 NAK）。不能回 STALL：
+        // DCD 在 SET_CONFIGURATION 后会预挂 IN，STALL 会被主机当成端点 halt，
+        // BOT 的主机侧只会在 CBW 之后才来取数据
+        if (state_ == BotState::Idle || state_ == BotState::DataOut) {
+            pending_in_.enqueue(ep.address, EndpointRequestQueue::Request{
+                                                    .seqnum = seqnum,
+                                                    .length = transfer_buffer_length,
+                                                    .transfer = std::move(transfer),
+                                            });
+            return;
         }
+        serve_in(seqnum, transfer_buffer_length, std::move(transfer));
+        serve_pending_in();
     }
     else {
         SPDLOG_DEBUG("MSC::hb OUT drop handle={:p}", static_cast<const void *>(transfer.get()));
         responder->submit(TransferCompletion::with_status(
                 seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
+    }
+}
+
+void MscBulkOnlyHandler::serve_in(std::uint32_t seqnum, std::uint32_t transfer_buffer_length,
+                                  TransferHandle transfer) {
+    switch (state_) {
+        case BotState::DataIn: {
+            auto total = read_mmap_base_ ? read_total_size_ : staging_data_.size();
+            auto remaining = total - staging_offset_;
+            auto len = std::min(static_cast<std::size_t>(transfer_buffer_length), remaining);
+            if (len > 0) {
+                auto *trx = StorageIoTransfer::from_handle(transfer.get());
+                if (read_mmap_base_) {
+                    // 零拷贝发送：external_buf 直指 mmap，file_lba/file_offset 供 send_direct
+                    trx->direct_io = true;
+                    trx->external_buf = static_cast<char *>(read_mmap_base_) + staging_offset_;
+                    trx->file_lba = read_lba_;
+                    trx->file_offset = staging_offset_;
+                    SPDLOG_DEBUG("MSC::hb IN mmap handle={:p} lba={} offset={} len={}",
+                                 static_cast<const void *>(transfer.get()), read_lba_, staging_offset_, len);
+                }
+                else {
+                    // staging 数据归 handler 所有：断连/重连的 on_disconnection、
+                    // on_new_connection 会清空它，而 RET_SUBMIT 入队后由 sender
+                    // 线程异步读取。指向 staging 会让 sender 读到已释放内存，
+                    // 拷贝到 transfer 自有缓冲，生命周期跟随 transfer
+                    trx->fallback_data.assign(staging_data_.begin() + static_cast<std::ptrdiff_t>(staging_offset_),
+                                              staging_data_.begin() +
+                                                      static_cast<std::ptrdiff_t>(staging_offset_ + len));
+                    trx->external_buf = trx->fallback_data.data();
+                    SPDLOG_DEBUG("MSC::hb IN staging handle={:p} offset={} len={}",
+                                 static_cast<const void *>(transfer.get()), staging_offset_, len);
+                }
+                trx->actual_length = len;
+                staging_offset_ += len;
+                responder->submit(TransferCompletion::with_transfer(
+                        seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
+                        static_cast<std::uint32_t>(len), std::move(transfer)));
+            }
+            else {
+                responder->submit(TransferCompletion::with_status(
+                        seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), 0));
+            }
+            // 全部发完 → Status，不清 staging/mmap（sender 还在排队发送）
+            if (staging_offset_ >= total) {
+                // BOT 1.0 §6.2：真正的 dCSWDataResidue 是
+                // dCBWDataTransferLength - 实际传输字节数。主机请求的长度
+                // 可能大于设备实际返回的数据（如 VPD 页按 255 分配）
+                auto requested = current_cbw_.dCBWDataTransferLength;
+                data_residue_ = requested > total ? requested - static_cast<std::uint32_t>(total) : 0;
+                staging_offset_ = 0;
+                state_ = BotState::Status;
+            }
+            break;
+        }
+
+        case BotState::Status: {
+            CSW csw{};
+            csw.dCSWSignature = CSW_SIGNATURE;
+            csw.dCSWTag = current_cbw_.dCBWTag;
+            if (command_failed_) {
+                // 对齐内核 fsg：失败时 residue = 应传未传字节数。本项目失败
+                // 均发生在数据阶段前（实际传了 0 字节），故 = dCBWDataTransferLength
+                csw.dCSWDataResidue = current_cbw_.dCBWDataTransferLength;
+                csw.bCSWStatus = 1;
+                command_failed_ = false;
+            }
+            else {
+                csw.dCSWDataResidue = data_residue_;
+            }
+
+            auto *trx = StorageIoTransfer::from_handle(transfer.get());
+            SPDLOG_DEBUG("MSC::hb Status handle={:p} CSW_tag=0x{:08X} status={}",
+                         static_cast<const void *>(transfer.get()), csw.dCSWTag, csw.bCSWStatus);
+            trx->fallback_data.resize(sizeof(CSW));
+            std::memcpy(trx->fallback_data.data(), &csw, sizeof(CSW));
+            trx->external_buf = trx->fallback_data.data();
+            trx->actual_length = sizeof(CSW);
+            responder->submit(TransferCompletion::with_transfer(
+                    seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), sizeof(CSW), std::move(transfer)));
+            // CSW 入队后切回 Idle，旧 staging 延迟到下一个 CBW 的 Idle 分支清空，
+            // 保证 sender 线程有足够时间消费完外部指针（avoid use-after-free）
+            state_ = BotState::Idle;
+            break;
+        }
+
+        default:
+            send_stall(seqnum);
+            break;
+    }
+}
+
+void MscBulkOnlyHandler::serve_pending_in() {
+    while (state_ == BotState::DataIn || state_ == BotState::Status) {
+        auto pending = pending_in_.dequeue_any();
+        if (!pending) {
+            break;
+        }
+        serve_in(pending->second.seqnum, pending->second.length, std::move(pending->second.transfer));
     }
 }
 

@@ -419,8 +419,11 @@ public:
         assert(transfer.get_operator() != nullptr);
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
         this->space_cv.notify_one(); // 消息取走腾出空位，唤醒阻塞的 push_blocking
-        this->responder->submit(TransferCompletion::ok_with_transfer(
-                seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
+        auto completion = TransferCompletion::ok_with_transfer(
+                seqnum, static_cast<std::uint32_t>(written), std::move(transfer));
+        // 流式/消息式端点的数据块：整包长度时由控制器后端补 ZLP 结束主机 URB
+        completion.zero_packet = true;
+        this->responder->submit(std::move(completion));
     }
 
     void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
@@ -613,8 +616,11 @@ public:
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
         // 缓冲腾出空间，唤醒阻塞等待的写者
         this->space_cv.notify_one();
-        this->responder->submit(TransferCompletion::ok_with_transfer(
-                seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
+        auto completion = TransferCompletion::ok_with_transfer(
+                seqnum, static_cast<std::uint32_t>(written), std::move(transfer));
+        // 流式/消息式端点的数据块：整包长度时由控制器后端补 ZLP 结束主机 URB
+        completion.zero_packet = true;
+        this->responder->submit(std::move(completion));
     }
 
     void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
@@ -639,8 +645,11 @@ public:
         // 数据填充由 op 完成（前置条件见 try_send_one）
         assert(transfer.get_operator() != nullptr);
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
-        this->responder->submit(TransferCompletion::ok_with_transfer(
-                seqnum, static_cast<std::uint32_t>(written), std::move(transfer)));
+        auto completion = TransferCompletion::ok_with_transfer(
+                seqnum, static_cast<std::uint32_t>(written), std::move(transfer));
+        // 流式/消息式端点的数据块：整包长度时由控制器后端补 ZLP 结束主机 URB
+        completion.zero_packet = true;
+        this->responder->submit(std::move(completion));
         if (pulled.size() > send_len) {
             buffer.write(pulled.data() + send_len, pulled.size() - send_len);
         }

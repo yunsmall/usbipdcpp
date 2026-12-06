@@ -174,6 +174,34 @@ private:
     std::unique_ptr<MemoryBackend> inner_;
 };
 
+/// 把一条 URB 交给设备级 handler（走真实的 VirtualDeviceHandler 入口，
+/// 覆盖 StorageTransferOperator 的方向处理和 MSC 的挂起逻辑）
+void deliver_control_urb(MscFixture &fixture, std::uint32_t seqnum, UsbIpDirection direction,
+                         const SetupPacket &setup, usbipdcpp::error_code &ec) {
+    const bool in = direction == UsbIpDirection::In;
+    auto cmd = make_cmd_submit(seqnum, 0x00, direction, setup.length, setup, {});
+    deliver_urb(fixture.device->handler, cmd, in ? fixture.device->ep0_in : fixture.device->ep0_out, ec);
+}
+
+void deliver_bulk_out_urb(MscFixture &fixture, std::uint32_t seqnum, const data_type &payload,
+                          usbipdcpp::error_code &ec) {
+    auto cmd = make_cmd_submit(seqnum, static_cast<std::uint8_t>(fixture.ep_out.address & 0x7F),
+                               UsbIpDirection::Out, payload.size(), {}, payload);
+    deliver_urb(fixture.device->handler, cmd, fixture.ep_out, ec);
+}
+
+void deliver_bulk_in_urb(MscFixture &fixture, std::uint32_t seqnum, std::uint32_t length,
+                         usbipdcpp::error_code &ec) {
+    auto cmd = make_cmd_submit(seqnum, static_cast<std::uint8_t>(fixture.ep_in.address & 0x7F),
+                               UsbIpDirection::In, length, {}, {});
+    deliver_urb(fixture.device->handler, cmd, fixture.ep_in, ec);
+}
+
+data_type generic_completion_data(const TransferCompletion &completion) {
+    auto *trx = GenericTransfer::from_handle(completion.transfer.get());
+    return trx->data;
+}
+
 } // namespace
 
 TEST(TestMscHandler, Read10ServesBlocksThenCsw) {
@@ -314,8 +342,9 @@ TEST(TestMscHandler, TestUnitReadyCompletesWithoutDataStage) {
     fixture.msc->on_disconnection(ec);
 }
 
-TEST(TestMscHandler, InRequestBeforeCbwStalls) {
-    // 未收 CBW（Idle 状态）时的 IN 请求：回 EPIPE（状态机不认这个阶段）
+TEST(TestMscHandler, InRequestBeforeCbwIsHeld) {
+    // 未收 CBW（Idle 状态）时的 IN 请求：真实总线上是 NAK，模型层挂起该
+    // URB，不能 STALL（DCD 预挂 IN 会被主机当成端点 halt）
     auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
 
     CaptureResponder stub;
@@ -325,13 +354,14 @@ TEST(TestMscHandler, InRequestBeforeCbwStalls) {
 
     deliver_in_request(*fixture.msc, 1, 512, fixture.ep_in, ec);
     ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
 
-    ASSERT_EQ(stub.submits.size(), 1u);
-    EXPECT_EQ(stub.submits[0].id, 1u);
-    EXPECT_EQ(stub.submits[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
-    EXPECT_EQ(stub.submits[0].actual_length, 0u);
+    // 主机 UNLINK 时取消挂起；重复取消返回 false
+    EXPECT_TRUE(fixture.msc->cancel_pending_urb(1));
+    EXPECT_FALSE(fixture.msc->cancel_pending_urb(1));
 
     fixture.msc->on_disconnection(ec);
+    EXPECT_TRUE(stub.submits.empty());
 }
 
 TEST(TestMscHandler, OutRequestAcknowledgedWithoutData) {
@@ -1312,4 +1342,292 @@ TEST(TestMscHandler, RawImageBackendInvalidPathIsSafe) {
     EXPECT_EQ(backend.write(0, 1, buf.data()), 0u);
     backend.punch_hole(0, 1); // 不能崩
     EXPECT_EQ(backend.get_direct_buffer(0), nullptr);
+}
+
+namespace {
+
+const TransferCompletion *find_submit(const CaptureResponder &stub, std::uint32_t id) {
+    const auto it = std::find_if(stub.submits.begin(), stub.submits.end(),
+                                 [id](const TransferCompletion &completion) { return completion.id == id; });
+    return it == stub.submits.end() ? nullptr : &*it;
+}
+
+} // namespace
+
+TEST(TestMscHandler, InUrbBeforeCbwIsHeldUntilCommand) {
+    // DCD 会在 SET_CONFIGURATION 后预挂 IN。没有 CBW 时设备必须挂起该 URB
+    // （真实总线 NAK），不能 STALL，也不能把它当成 0 字节 CBW 解析
+    auto backend = std::make_unique<MemoryBackend>(8);
+    data_type pattern(1024);
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        pattern[i] = static_cast<std::uint8_t>(i * 5 + 1);
+    }
+    std::memcpy(backend->get_direct_buffer(2), pattern.data(), pattern.size());
+    auto fixture = make_msc_device(std::move(backend));
+
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    deliver_bulk_in_urb(fixture, 10, 4096, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
+
+    // CBW 到达后，挂起的 IN 被服务成 READ10 数据；CBW 自身的 OUT 也正常 ack
+    deliver_bulk_out_urb(fixture, 11, make_cbw(0x1111, 0x80, read10_cdb(2, 2), 1024), ec);
+    ASSERT_FALSE(ec);
+    const auto *data_submit = find_submit(stub, 10);
+    ASSERT_NE(data_submit, nullptr);
+    EXPECT_EQ(data_submit->status, 0u);
+    EXPECT_EQ(data_submit->actual_length, 1024u);
+    EXPECT_EQ(data_from_submit(*data_submit), pattern);
+    ASSERT_NE(find_submit(stub, 11), nullptr);
+    EXPECT_EQ(find_submit(stub, 11)->status, 0u);
+
+    // 下一笔 IN 才是 CSW，tag 必须属于刚收到的 CBW
+    deliver_bulk_in_urb(fixture, 12, 13, ec);
+    ASSERT_FALSE(ec);
+    const auto csw = csw_from_submit(*find_submit(stub, 12));
+    EXPECT_EQ(csw.dCSWSignature, CSW_SIGNATURE);
+    EXPECT_EQ(csw.dCSWTag, 0x1111u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, GetMaxLunReturnsZero) {
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    const SetupPacket setup{
+            .request_type = 0xA1, // Class | Interface | device-to-host
+            .request = 0xFE,      // Get Max LUN
+            .value = 0,
+            .index = 0,
+            .length = 1,
+    };
+    deliver_control_urb(fixture, 1, UsbIpDirection::In, setup, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_EQ(stub.submits.size(), 1u);
+    EXPECT_EQ(stub.submits[0].status, 0u);
+    EXPECT_EQ(stub.submits[0].actual_length, 1u);
+    EXPECT_EQ(generic_completion_data(stub.submits[0]), data_type{0});
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, BulkOnlyResetAbortsPendingInAndResetsState) {
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // 预挂 IN 没有数据，处于挂起状态
+    deliver_bulk_in_urb(fixture, 10, 4096, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
+
+    const SetupPacket reset{
+            .request_type = 0x21, // Class | Interface | host-to-device
+            .request = 0xFF,      // Bulk-Only Mass Storage Reset
+            .value = 0,
+            .index = 0,
+            .length = 0,
+    };
+    deliver_control_urb(fixture, 11, UsbIpDirection::Out, reset, ec);
+    ASSERT_FALSE(ec);
+
+    // 旧命令的 IN 被 STALL 结束；Reset 本身成功
+    const auto *old_in = find_submit(stub, 10);
+    ASSERT_NE(old_in, nullptr);
+    EXPECT_EQ(old_in->status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
+    const auto *reset_ack = find_submit(stub, 11);
+    ASSERT_NE(reset_ack, nullptr);
+    EXPECT_EQ(reset_ack->status, 0u);
+
+    // 状态机已回到 Idle：新的 TestUnitReady 能得到自己的 CSW
+    deliver_bulk_out_urb(fixture, 12, make_cbw(0x2222, 0x00, {}, 0), ec);
+    ASSERT_FALSE(ec);
+    deliver_bulk_in_urb(fixture, 13, 13, ec);
+    ASSERT_FALSE(ec);
+    const auto *csw_submit = find_submit(stub, 13);
+    ASSERT_NE(csw_submit, nullptr);
+    const auto csw = csw_from_submit(*csw_submit);
+    EXPECT_EQ(csw.dCSWTag, 0x2222u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, Ep0StandardEndpointRequestsSucceed) {
+    // USB 2.0 §9.4.5：默认控制管道收到 GetStatus/SetFeature/ClearFeature
+    // 不应 STALL。Windows 在类请求被 STALL 后会来清 EP0 halt
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    const SetupPacket clear{
+            .request_type = 0x02, // Standard | Endpoint | host-to-device
+            .request = 0x01,      // CLEAR_FEATURE
+            .value = 0,           // ENDPOINT_HALT
+            .index = 0,           // EP0
+            .length = 0,
+    };
+    deliver_control_urb(fixture, 1, UsbIpDirection::Out, clear, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_NE(find_submit(stub, 1), nullptr);
+    EXPECT_EQ(find_submit(stub, 1)->status, 0u);
+
+    const SetupPacket get_status{
+            .request_type = 0x82, // Standard | Endpoint | device-to-host
+            .request = 0x00,      // GET_STATUS
+            .value = 0,
+            .index = 0,
+            .length = 2,
+    };
+    deliver_control_urb(fixture, 2, UsbIpDirection::In, get_status, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_NE(find_submit(stub, 2), nullptr);
+    EXPECT_EQ(find_submit(stub, 2)->status, 0u);
+    EXPECT_EQ(generic_completion_data(*find_submit(stub, 2)), (data_type{0, 0}));
+
+    const SetupPacket set{
+            .request_type = 0x02,
+            .request = 0x03, // SET_FEATURE
+            .value = 0,
+            .index = 0,
+            .length = 0,
+    };
+    deliver_control_urb(fixture, 3, UsbIpDirection::Out, set, ec);
+    ASSERT_FALSE(ec);
+    ASSERT_NE(find_submit(stub, 3), nullptr);
+    EXPECT_EQ(find_submit(stub, 3)->status, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, ResetRecoverySequenceThenNewCommand) {
+    auto backend = std::make_unique<MemoryBackend>(8);
+    auto fixture = make_msc_device(std::move(backend));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // 一笔正常 READ10：数据 + CSW
+    deliver_bulk_in_urb(fixture, 10, 1024, ec);
+    deliver_bulk_out_urb(fixture, 11, make_cbw(0x3333, 0x80, read10_cdb(3, 2), 1024), ec);
+    deliver_bulk_in_urb(fixture, 12, 13, ec);
+    ASSERT_NE(find_submit(stub, 12), nullptr);
+    EXPECT_EQ(csw_from_submit(*find_submit(stub, 12)).dCSWTag, 0x3333u);
+
+    // BOT Reset Recovery：(a) Reset (b) ClearFeature HALT Bulk-In (c) Bulk-Out
+    const SetupPacket reset{.request_type = 0x21, .request = 0xFF, .value = 0, .index = 0, .length = 0};
+    deliver_control_urb(fixture, 20, UsbIpDirection::Out, reset, ec);
+    ASSERT_NE(find_submit(stub, 20), nullptr);
+    EXPECT_EQ(find_submit(stub, 20)->status, 0u);
+
+    for (std::uint32_t seqnum = 21; seqnum <= 22; ++seqnum) {
+        const auto index = static_cast<std::uint16_t>(seqnum == 21 ? fixture.ep_in.address : fixture.ep_out.address);
+        const SetupPacket clear{
+                .request_type = 0x02,
+                .request = 0x01,
+                .value = 0,
+                .index = index,
+                .length = 0,
+        };
+        deliver_control_urb(fixture, seqnum, UsbIpDirection::Out, clear, ec);
+        ASSERT_NE(find_submit(stub, seqnum), nullptr);
+        EXPECT_EQ(find_submit(stub, seqnum)->status, 0u) << "endpoint 0x" << std::hex << index;
+    }
+
+    // 恢复后新命令仍能正常完成
+    deliver_bulk_out_urb(fixture, 30, make_cbw(0x4444, 0x00, {}, 0), ec);
+    deliver_bulk_in_urb(fixture, 31, 13, ec);
+    ASSERT_NE(find_submit(stub, 31), nullptr);
+    const auto csw = csw_from_submit(*find_submit(stub, 31));
+    EXPECT_EQ(csw.dCSWTag, 0x4444u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, MultiplePendingInRequestsServedInOrder) {
+    // 主机流水线提交多笔 IN（BOT 主机不会这样，但传输层可能预挂）：
+    // 按 FIFO 依次用数据/CSW 应答，不能乱序
+    auto backend = std::make_unique<MemoryBackend>(8);
+    data_type pattern(1024, 0x6B);
+    std::memcpy(backend->get_direct_buffer(1), pattern.data(), pattern.size());
+    auto fixture = make_msc_device(std::move(backend));
+
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    deliver_bulk_in_urb(fixture, 10, 4096, ec);
+    deliver_bulk_in_urb(fixture, 11, 13, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
+
+    deliver_bulk_out_urb(fixture, 12, make_cbw(0x5555, 0x80, read10_cdb(1, 2), 1024), ec);
+    ASSERT_FALSE(ec);
+
+    const auto *data_submit = find_submit(stub, 10);
+    ASSERT_NE(data_submit, nullptr);
+    EXPECT_EQ(data_submit->actual_length, 1024u);
+    EXPECT_EQ(data_from_submit(*data_submit), pattern);
+    const auto *csw_submit = find_submit(stub, 11);
+    ASSERT_NE(csw_submit, nullptr);
+    EXPECT_EQ(csw_from_submit(*csw_submit).dCSWTag, 0x5555u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, WriteCommandWithPreArmedInServesCswAfterData) {
+    // WRITE10：预挂 IN 在 DataOut 阶段继续挂起，数据收完进入 Status 后才
+    // 用 CSW 应答，不能提前回
+    auto backend = std::make_unique<MemoryBackend>(8);
+    auto fixture = make_msc_device(std::move(backend));
+
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    deliver_bulk_in_urb(fixture, 10, 4096, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
+
+    // CBW WRITE10（OUT 方向），数据阶段随后到达
+    deliver_bulk_out_urb(fixture, 11, make_cbw(0x6666, 0x00, write10_cdb(1, 1), 512), ec);
+    ASSERT_FALSE(ec);
+    EXPECT_EQ(find_submit(stub, 10), nullptr);
+
+    data_type payload(512, 0x9C);
+    deliver_bulk_out_urb(fixture, 12, payload, ec);
+    ASSERT_FALSE(ec);
+
+    const auto *csw_submit = find_submit(stub, 10);
+    ASSERT_NE(csw_submit, nullptr);
+    EXPECT_EQ(csw_submit->actual_length, 13u);
+    const auto csw = csw_from_submit(*csw_submit);
+    EXPECT_EQ(csw.dCSWTag, 0x6666u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
 }

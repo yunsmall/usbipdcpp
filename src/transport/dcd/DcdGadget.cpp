@@ -855,7 +855,10 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
     }
 
     if (!runtime->is_iso) {
+        // ZLP 由设备类决定（对应 usb_request.zero）：MSC 等协议的数据后面
+        // 紧跟下一阶段数据，补零会污染主机下一笔 URB
         runtime->zlp_pending =
+                pending.completion.zero_packet &&
                 device_core::needs_zero_length_packet(runtime->buffer.size(), runtime->endpoint.max_packet_size);
     }
     // 等时的空包是合法的一帧，不能补 ZLP；ZLP 只属于块/中断传输

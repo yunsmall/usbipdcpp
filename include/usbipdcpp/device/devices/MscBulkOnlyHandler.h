@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+#include "usbipdcpp/core/transfer/TransferHandle.h"
+#include "usbipdcpp/device/InEndpointChannel.h"
 #include "usbipdcpp/device/MscConstants.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
@@ -24,9 +26,10 @@ struct MscConfig {
 
 /** MSC Bulk-Only Transport 协议处理器。
  *
- * BOT 是同步协议（CBW→Data→CSW），所有 IN 数据在收到 CBW 时已就绪，
- * 主机 IN 请求立即可响应，因此无需 EndpointRequestQueue（对比 HID/CDC ACM
- * 等异步产生数据的设备，需要队列暂存 IN 请求等待数据就绪）。 */
+ * BOT 数据路径是同步的（CBW→Data→CSW），但真实控制器（DCD）会在
+ * SET_CONFIGURATION 后预挂 IN：没有 CBW 时必须把请求挂起（等价硬件 NAK），
+ * 不能 STALL。因此用 EndpointRequestQueue 暂存请求；数据仍按 BOT 状态直接
+ * 产生，不复用通道的缓冲/pull 机制。 */
 class USBIPDCPP_API MscBulkOnlyHandler : public VirtualInterfaceHandler {
 public:
     explicit MscBulkOnlyHandler(UsbInterface &handle_interface, std::unique_ptr<StorageBackend> backend,
@@ -85,6 +88,9 @@ public:
     /** 客户端断开时重置 BOT 状态机 */
     void on_disconnection(error_code &ec) override;
 
+    /** 取消挂起的 IN URB（连接断开/主机 UNLINK） */
+    bool cancel_pending_urb(std::uint32_t transfer_id) override;
+
 private:
     std::unique_ptr<StorageBackend> backend_;
     bool read_only_ = false;
@@ -132,6 +138,17 @@ private:
     std::size_t write_accumulated_ = 0;
 
     void send_stall(std::uint32_t seqnum);
+
+    /// 按当前 BOT 状态回复一个 IN URB（DataIn 发数据 / Status 发 CSW）
+    void serve_in(std::uint32_t seqnum, std::uint32_t transfer_buffer_length, TransferHandle transfer);
+    /// 状态变成 DataIn/Status 后，把挂起的 IN URB 依次回复
+    void serve_pending_in();
+    /// 清空 BOT 状态机（连接建立/断开/复位共用）
+    void reset_bot_state();
+
+    /// 已挂起、等待数据就绪的 IN URB（复用通道组件的请求队列，数据仍由
+    /// MSC 按 BOT 状态直接产生，不走通道的缓冲/pull 机制）
+    EndpointRequestQueue pending_in_;
 
     /** 记录失败命令的 sense，REQUEST SENSE 原样返回 */
     void set_sense(std::uint8_t key, std::uint8_t asc, std::uint8_t ascq = 0) {

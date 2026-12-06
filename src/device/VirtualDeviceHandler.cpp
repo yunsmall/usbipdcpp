@@ -754,6 +754,46 @@ void VirtualDeviceHandler::handle_control_urb(std::uint32_t seqnum, const UsbEnd
                 // （内核用 (w_index & 0x80) >> 3 | (w_index & 0x0f) 取端点号）
                 auto find_ret = handle_device.find_ep(setup_packet.index);
                 if (find_ret) [[likely]] {
+                    if (find_ret->first.is_ep0()) {
+                        // USB 2.0 §9.4.5：默认控制管道不要求实现 Halt feature，
+                        // 收到 GetStatus/SetFeature/ClearFeature 时不应 STALL。
+                        // 主机（尤其 Windows 在类请求 STALL 后）会来清 EP0 halt，
+                        // 这里必须成功应答，否则枚举直接失败
+                        const auto std_request =
+                                static_cast<StandardRequest>(setup_packet.calc_standard_request());
+                        if (setup_packet.is_out()) {
+                            switch (std_request) {
+                                case StandardRequest::ClearFeature:
+                                case StandardRequest::SetFeature:
+                                    status = 0;
+                                    break;
+                                default:
+                                    status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
+                                    break;
+                            }
+                            responder->submit(
+                                    TransferCompletion::with_status(seqnum, status, 0));
+                        }
+                        else {
+                            data_type result{};
+                            if (std_request == StandardRequest::GetStatus) {
+                                // 端点 GET_STATUS 返回 2 字节（bit0 halt 恒 0）
+                                vector_append_to_le(result, static_cast<std::uint16_t>(0));
+                                status = 0;
+                            }
+                            else {
+                                status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
+                            }
+                            clamp_to_wlength(result);
+                            trx->data = std::move(result);
+                            trx->actual_length = trx->data.size();
+                            trx->data_offset = 0;
+                            responder->submit(TransferCompletion::with_transfer(
+                                    seqnum, status, static_cast<std::uint32_t>(trx->actual_length),
+                                    std::move(transfer)));
+                        }
+                        break;
+                    }
                     auto *handler = handler_for_endpoint(find_ret->first.address);
                     if (handler) [[likely]] {
                             StandardRequest std_request =

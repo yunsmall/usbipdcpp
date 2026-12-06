@@ -115,6 +115,15 @@ struct USBIPDCPP_CORE_API TransferCompletion {
     /// 取消令牌：0 = 正常完成；非 0 = 这笔传输被 cancel_transfer 取消，
     /// 值是取消方传入的令牌（USB/IP 适配器用 CMD_UNLINK 的 seqnum）
     std::uint32_t cancel_token = 0;
+    /**
+     * IN 传输结束时是否允许控制器后端在整包长度后补一个零长度包。
+     *
+     * 这是设备类按自己的协议决定的（对应 USB gadget 的 usb_request.zero）：
+     * 流式/消息式端点在数据恰好是 wMaxPacketSize 整数倍时需要 ZLP 让主机
+     * 结束当前 URB；BOT 的数据后面紧跟 CSW，补零会污染下一笔传输，MSC 必须
+     * 保持 false。USB/IP、usbredir 等线协议没有这个概念，忽略本字段。
+     */
+    bool zero_packet = false;
     /// IN 数据载体；OUT 或无数据阶段时为空
     TransferHandle transfer;
 

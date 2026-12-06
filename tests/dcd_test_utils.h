@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -60,12 +61,12 @@ public:
 
     void ep_close(std::uint8_t address) override {
         closed.push_back(address);
-        pending_out_valid = false;
+        pending_outs.erase(address);
     }
 
     void ep_close_all() override {
         ++close_all_calls;
-        pending_out_valid = false;
+        pending_outs.clear();
     }
 
     bool ep_xfer(const DcdXfer &xfer) override {
@@ -92,10 +93,8 @@ public:
         record.length = xfer.length;
         record.kind = xfer.kind;
         xfers.push_back(std::move(record));
-        pending_out_address = xfer.address;
-        pending_out_buffer = xfer.buffer;
-        pending_out_length = xfer.length;
-        pending_out_valid = true;
+        pending_outs[xfer.address] = PendingOut{xfer.buffer, xfer.length};
+        last_out_address = xfer.address;
         return true;
     }
 
@@ -105,16 +104,20 @@ public:
 
     /// 模拟主机把数据写进最近一次 OUT 传输并完成它
     bool deliver_out(const std::vector<std::uint8_t> &payload, std::int32_t status = 0) {
-        if (!pending_out_valid || payload.size() > pending_out_length) {
+        return deliver_out_for(last_out_address, payload, status);
+    }
+
+    /// 指定端点完成一次 OUT 传输（控制请求会覆盖“最近一次 OUT”，需要定向）
+    bool deliver_out_for(std::uint8_t address, const std::vector<std::uint8_t> &payload, std::int32_t status = 0) {
+        const auto it = pending_outs.find(address);
+        if (it == pending_outs.end() || payload.size() > it->second.length) {
             return false;
         }
         if (!payload.empty()) {
-            std::memcpy(pending_out_buffer, payload.data(), payload.size());
+            std::memcpy(it->second.buffer, payload.data(), payload.size());
         }
-        const auto address = pending_out_address;
-        const auto length = static_cast<std::uint16_t>(payload.size());
-        pending_out_valid = false;
-        gadget->post_xfer_complete(address, length, status);
+        pending_outs.erase(it);
+        gadget->post_xfer_complete(address, static_cast<std::uint16_t>(payload.size()), status);
         return true;
     }
 
@@ -138,10 +141,13 @@ public:
     std::vector<std::uint8_t> addresses;
     int close_all_calls = 0;
 
-    std::uint8_t pending_out_address = 0;
-    std::uint8_t *pending_out_buffer = nullptr;
-    std::uint16_t pending_out_length = 0;
-    bool pending_out_valid = false;
+    struct PendingOut {
+        std::uint8_t *buffer = nullptr;
+        std::uint16_t length = 0;
+    };
+
+    std::unordered_map<std::uint8_t, PendingOut> pending_outs;
+    std::uint8_t last_out_address = 0;
 };
 
 /// 最近一次匹配地址/长度/阶段的传输下标；没有返回 npos

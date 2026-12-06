@@ -724,7 +724,8 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
             SPDLOG_ERROR("读取 IN 完成数据失败：{}", read_ec.message());
             break;
         }
-        const bool zero = device_core::needs_zero_length_packet(data.size(), endpoint.max_packet_size);
+        const bool zero = completion.zero_packet &&
+                          device_core::needs_zero_length_packet(data.size(), endpoint.max_packet_size);
         io_storage.resize(sizeof(usb_raw_ep_io) + data.size());
         if (!data.empty()) {
             std::memcpy(io_data(io_storage), data.data(), data.size());

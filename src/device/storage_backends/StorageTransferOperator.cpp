@@ -87,6 +87,12 @@ void StorageTransferOperator::write_transfer_data(void *handle, TransferDataSink
 
 void StorageTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {
     auto *trx = StorageIoTransfer::from_handle(handle);
+    // IN 方向没有输入数据：数据由 handler 在处理 URB 时生成、写入
+    // write_transfer_data。不能把空 source 当 OUT 交给状态机，否则预挂的
+    // IN URB 会被当成 0 字节 CBW 解析，污染 BOT 状态机（DCD 后端会预挂）
+    if (trx->is_in) {
+        return;
+    }
     auto *backend = handler_->get_backend();
     const auto length = source.remaining();
 
