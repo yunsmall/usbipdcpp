@@ -6,8 +6,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/usbipdcppTargets.cmake")
 
 include(CMakeFindDependencyMacro)
 
-find_dependency(asio)
 find_dependency(spdlog)
+# asio 只被 USB/IP、usbredir 和虚拟设备库的调度器使用；只链接 core /
+# loopback / raw_gadget 时不要求安装 asio
+if (TARGET usbipdcpp::usbipdcpp OR TARGET usbipdcpp::usbredir OR TARGET usbipdcpp::virtual_device)
+    find_dependency(asio)
+endif ()
 
 # 如果 usbipdcpp::libusb 目标存在，无论是否请求组件都要创建 PkgConfig::libusb
 if(TARGET usbipdcpp::libusb)

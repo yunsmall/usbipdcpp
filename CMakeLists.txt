@@ -78,6 +78,7 @@ option(
         ${USBIPDCPP_BUILD_EXAMPLE_LIBUSB_WINDOWS_SERVICE_DEFAULT}
 )
 
+option(USBIPDCPP_BUILD_USBIP "Build USB/IP transport" ON)
 option(USBIPDCPP_BUILD_VIRTUAL_DEVICE "Build virtual device component" ON)
 option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build libusb component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)
@@ -105,6 +106,11 @@ if (USBIPDCPP_BUILD_USBREDIR AND NOT (USBREDIR_INCLUDE_DIR AND USBREDIRPARSER_LI
             "USBIPDCPP_BUILD_USBREDIR=ON but usbredirparser was not found "
             "(install the usbredir development package or set USBIPDCPP_BUILD_USBREDIR=OFF)")
 endif ()
+# LibusbServer 是把物理设备以 USB/IP 导出的组合组件，离不开 USB/IP 传输
+if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND NOT USBIPDCPP_BUILD_USBIP)
+    message(FATAL_ERROR
+            "USBIPDCPP_BUILD_LIBUSB_COMPONENTS=ON requires USBIPDCPP_BUILD_USBIP=ON")
+endif ()
 option(USBIPDCPP_BUILD_TESTS "Build tests" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
 option(USBIPDCPP_BUILD_SHARED_LIBS "Build as shared library (recommended for LGPL compliance)" ON)
@@ -113,11 +119,15 @@ option(USBIPDCPP_INSTALL_EXAMPLES "Install example executables" OFF)
 option(USBIPDCPP_FORCE_TRACK_PACKAGE "Force to track package even in Release build" OFF)
 option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_package" OFF)
 
-if (USBIPDCPP_USE_PKGCONF_ASIO)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(asio REQUIRED IMPORTED_TARGET asio)
-else ()
-    find_package(asio REQUIRED)
+# asio 只被 USB/IP、usbredir 和虚拟设备库的帧调度器使用；
+# core/loopback/raw-gadget 不依赖它，全关掉时无需查找
+if (USBIPDCPP_BUILD_USBIP OR USBIPDCPP_BUILD_USBREDIR OR USBIPDCPP_BUILD_VIRTUAL_DEVICE)
+    if (USBIPDCPP_USE_PKGCONF_ASIO)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(asio REQUIRED IMPORTED_TARGET asio)
+    else ()
+        find_package(asio REQUIRED)
+    endif ()
 endif ()
 find_package(spdlog REQUIRED)
 
@@ -194,6 +204,31 @@ if (USBIPDCPP_BUILD_SHARED_LIBS)
     endif ()
 endif ()
 
+# 传输库共用模板：建 target、设置导出名/导出宏、链接 core、公开头路径。
+# 所有传输（USB/IP、loopback、raw_gadget、usbredir）走这一个入口，避免每个
+# 组件复制同一段 CMake 时漏掉导出宏或 include 目录。
+function(usbipdcpp_add_transport target export_name export_define)
+    add_library(${target} ${LIB_TYPE} ${ARGN})
+    set_target_properties(${target} PROPERTIES EXPORT_NAME ${export_name})
+    if (USBIPDCPP_BUILD_SHARED_LIBS)
+        target_compile_definitions(${target} PRIVATE ${export_define})
+    endif ()
+    target_link_libraries(${target} PUBLIC ${PROJECT_NAME}_core)
+    target_include_directories(${target} PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endfunction()
+
+# 库目标安装/导出共用模板（core 与各组件统一走这里）
+function(usbipdcpp_install_library target)
+    install(TARGETS ${target}
+            EXPORT ${PROJECT_NAME}Targets
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
+endfunction()
+
 # std::signal 在部分嵌入式平台（如 ESP-IDF）的 libc 只有声明没有实现，链接失败。
 # 默认关闭；不经过本 CMakeLists 的构建系统（如 esp32 的 IDF）直接定义
 # USBIPDCPP_DISABLE_SIGNAL 宏即可，效果等同此选项
@@ -220,15 +255,13 @@ if (USBIPDCPP_DISABLE_SIGNAL)
 endif ()
 
 # USB/IP 传输库：USB/IP 线协议、Server/Session 与 Socket 适配层
-add_library(${PROJECT_NAME} ${LIB_TYPE} ${USBIP_SRC_FILES})
-if (USBIPDCPP_BUILD_SHARED_LIBS)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE USBIPDCPP_USBIP_EXPORTS)
-endif ()
-target_link_libraries(${PROJECT_NAME} PUBLIC ${PROJECT_NAME}_core)
-if (USBIPDCPP_USE_PKGCONF_ASIO)
-    target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::asio)
-else ()
-    target_link_libraries(${PROJECT_NAME} PUBLIC asio::asio)
+if (USBIPDCPP_BUILD_USBIP)
+    usbipdcpp_add_transport(${PROJECT_NAME} ${PROJECT_NAME} USBIPDCPP_USBIP_EXPORTS ${USBIP_SRC_FILES})
+    if (USBIPDCPP_USE_PKGCONF_ASIO)
+        target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::asio)
+    else ()
+        target_link_libraries(${PROJECT_NAME} PUBLIC asio::asio)
+    endif ()
 endif ()
 
 # 设置是否强制延时追踪
@@ -241,40 +274,22 @@ endif ()
 
 # 回环传输：进程内直接驱动设备，不依赖网络/asio，也不依赖具体设备实现
 if (USBIPDCPP_BUILD_LOOPBACK)
-    add_library(${PROJECT_NAME}_loopback ${LIB_TYPE} ${LOOPBACK_SRC_FILES})
-    set_target_properties(${PROJECT_NAME}_loopback PROPERTIES EXPORT_NAME loopback)
-    if (USBIPDCPP_BUILD_SHARED_LIBS)
-        target_compile_definitions(${PROJECT_NAME}_loopback PRIVATE USBIPDCPP_LOOPBACK_EXPORTS)
-    endif ()
-    target_link_libraries(${PROJECT_NAME}_loopback PUBLIC ${PROJECT_NAME}_core)
-    target_include_directories(${PROJECT_NAME}_loopback PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    usbipdcpp_add_transport(${PROJECT_NAME}_loopback loopback USBIPDCPP_LOOPBACK_EXPORTS ${LOOPBACK_SRC_FILES})
 endif ()
 
 # raw-gadget 传输：Linux 用户态 UDC，把虚拟设备直接枚举到本机总线
 if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_library(${PROJECT_NAME}_raw_gadget ${LIB_TYPE} ${RAW_GADGET_SRC_FILES})
-    set_target_properties(${PROJECT_NAME}_raw_gadget PROPERTIES EXPORT_NAME raw_gadget)
-    if (USBIPDCPP_BUILD_SHARED_LIBS)
-        target_compile_definitions(${PROJECT_NAME}_raw_gadget PRIVATE USBIPDCPP_RAW_GADGET_EXPORTS)
-    endif ()
-    target_link_libraries(${PROJECT_NAME}_raw_gadget PUBLIC ${PROJECT_NAME}_core)
-    target_include_directories(${PROJECT_NAME}_raw_gadget PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    usbipdcpp_add_transport(${PROJECT_NAME}_raw_gadget raw_gadget USBIPDCPP_RAW_GADGET_EXPORTS ${RAW_GADGET_SRC_FILES})
 endif ()
 
 # usbredir 传输：设备侧协议实现基于系统的 usbredirparser
 if (USBIPDCPP_BUILD_USBREDIR)
-    add_library(${PROJECT_NAME}_usbredir ${LIB_TYPE} ${USBREDIR_SRC_FILES})
-    set_target_properties(${PROJECT_NAME}_usbredir PROPERTIES EXPORT_NAME usbredir)
-    if (USBIPDCPP_BUILD_SHARED_LIBS)
-        target_compile_definitions(${PROJECT_NAME}_usbredir PRIVATE USBIPDCPP_USBREDIR_EXPORTS)
-    endif ()
-    target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC ${PROJECT_NAME}_core)
+    usbipdcpp_add_transport(${PROJECT_NAME}_usbredir usbredir USBIPDCPP_USBREDIR_EXPORTS ${USBREDIR_SRC_FILES})
     if (USBIPDCPP_USE_PKGCONF_ASIO)
         target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC PkgConfig::asio)
     else ()
         target_link_libraries(${PROJECT_NAME}_usbredir PUBLIC asio::asio)
     endif ()
-    target_include_directories(${PROJECT_NAME}_usbredir PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
     target_include_directories(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
     target_link_libraries(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIRPARSER_LIBRARY})
 endif ()
@@ -331,7 +346,10 @@ if (USBIPDCPP_BUILD_PYTHON_BINDINGS AND USBIPDCPP_BUILD_VIRTUAL_DEVICE)
 endif ()
 
 if (IS_TOP_LEVEL)
-    set(EXPORT_TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME})
+    set(EXPORT_TARGETS ${PROJECT_NAME}_core)
+    if (TARGET ${PROJECT_NAME})
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME})
+    endif ()
     if (TARGET ${PROJECT_NAME}_loopback)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_loopback)
     endif ()
@@ -354,6 +372,11 @@ if (IS_TOP_LEVEL)
     )
 
     # 安装头文件
+    if (USBIPDCPP_BUILD_USBIP)
+        set(USBIP_HEADER_EXCLUDE)
+    else ()
+        set(USBIP_HEADER_EXCLUDE PATTERN "usbip" EXCLUDE)
+    endif ()
     if (USBIPDCPP_BUILD_LOOPBACK)
         set(LOOPBACK_HEADER_EXCLUDE)
     else ()
@@ -372,6 +395,7 @@ if (IS_TOP_LEVEL)
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
+                    ${USBIP_HEADER_EXCLUDE}
                     ${LOOPBACK_HEADER_EXCLUDE}
                     ${RAW_GADGET_HEADER_EXCLUDE}
                     ${USBREDIR_HEADER_EXCLUDE})
@@ -379,6 +403,7 @@ if (IS_TOP_LEVEL)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
+                    ${USBIP_HEADER_EXCLUDE}
                     ${LOOPBACK_HEADER_EXCLUDE}
                     ${RAW_GADGET_HEADER_EXCLUDE}
                     ${USBREDIR_HEADER_EXCLUDE})
@@ -388,6 +413,7 @@ if (IS_TOP_LEVEL)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "device" EXCLUDE
                     PATTERN "usbipdcpp_device.h" EXCLUDE
+                    ${USBIP_HEADER_EXCLUDE}
                     ${LOOPBACK_HEADER_EXCLUDE}
                     ${RAW_GADGET_HEADER_EXCLUDE}
                     ${USBREDIR_HEADER_EXCLUDE})
@@ -397,6 +423,7 @@ if (IS_TOP_LEVEL)
                     PATTERN "usbipdcpp_device.h" EXCLUDE
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
+                    ${USBIP_HEADER_EXCLUDE}
                     ${LOOPBACK_HEADER_EXCLUDE}
                     ${RAW_GADGET_HEADER_EXCLUDE}
                     ${USBREDIR_HEADER_EXCLUDE})
@@ -410,57 +437,24 @@ if (IS_TOP_LEVEL)
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}
     )
 
-    install(TARGETS ${PROJECT_NAME}_core
-            EXPORT ${PROJECT_NAME}Targets
-            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    )
-    install(TARGETS ${PROJECT_NAME}
-            EXPORT ${PROJECT_NAME}Targets
-            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    )
+    usbipdcpp_install_library(${PROJECT_NAME}_core)
+    if (TARGET ${PROJECT_NAME})
+        usbipdcpp_install_library(${PROJECT_NAME})
+    endif ()
     if (TARGET ${PROJECT_NAME}_loopback)
-        install(TARGETS ${PROJECT_NAME}_loopback
-                EXPORT ${PROJECT_NAME}Targets
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+        usbipdcpp_install_library(${PROJECT_NAME}_loopback)
     endif ()
     if (TARGET ${PROJECT_NAME}_raw_gadget)
-        install(TARGETS ${PROJECT_NAME}_raw_gadget
-                EXPORT ${PROJECT_NAME}Targets
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+        usbipdcpp_install_library(${PROJECT_NAME}_raw_gadget)
     endif ()
     if (TARGET ${PROJECT_NAME}_usbredir)
-        install(TARGETS ${PROJECT_NAME}_usbredir
-                EXPORT ${PROJECT_NAME}Targets
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+        usbipdcpp_install_library(${PROJECT_NAME}_usbredir)
     endif ()
-    if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
-        install(TARGETS ${PROJECT_NAME}_virtual_device
-                EXPORT ${PROJECT_NAME}Targets
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+    if (TARGET ${PROJECT_NAME}_virtual_device)
+        usbipdcpp_install_library(${PROJECT_NAME}_virtual_device)
     endif ()
-    if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
-        install(TARGETS ${PROJECT_NAME}_libusb
-                EXPORT ${PROJECT_NAME}Targets
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        )
+    if (TARGET ${PROJECT_NAME}_libusb)
+        usbipdcpp_install_library(${PROJECT_NAME}_libusb)
     endif ()
     #install(TARGETS mock_mouse empty_server libusb_server
     #        RUNTIME DESTINATION example

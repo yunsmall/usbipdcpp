@@ -5,6 +5,8 @@ find_package(cxxopts)
 
 if (cxxopts_FOUND)
     message(STATUS "cxxopts found — building examples")
+    # 这些示例都通过 USB/IP 导出设备；USB/IP 组件关闭时整组跳过
+    if (USBIPDCPP_BUILD_USBIP)
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND USBIPDCPP_BUILD_EXAMPLE_LIBEVDEV_MOUSE)
         add_subdirectory(libevdev_mouse)
     endif ()
@@ -66,6 +68,7 @@ if (cxxopts_FOUND)
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND USBIPDCPP_BUILD_EXAMPLE_CUSTOM_FUNCTION)
         add_subdirectory(custom_function)
     endif ()
+    endif () # USBIPDCPP_BUILD_USBIP
 
     # 非 USB/IP 传输示例：raw-gadget 直接枚举到本机 UDC（Linux），
     # loopback 进程内提交 URB（任何平台）
@@ -80,7 +83,7 @@ if (cxxopts_FOUND)
         add_subdirectory(usbredir_pipe)
     endif ()
 
-    if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_LIBUSB_SERVER)
+    if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_USBIP AND USBIPDCPP_BUILD_EXAMPLE_LIBUSB_SERVER)
         add_subdirectory(libusb_server)
     endif ()
 else ()
