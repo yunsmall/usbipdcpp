@@ -371,12 +371,14 @@ target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::usbip_libusb)
 库按依赖方向拆分：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
 `usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::virtual_device`
 （纯软件设备，只依赖 core）、`usbipdcpp::libusb`（传输无关的 libusb 执行器：
-`LibusbDeviceHandler` + 物理设备工厂 `make_host_device`，只依赖 core + libusb）
-和 `usbipdcpp::usbip_libusb`（USB/IP 自带的 `LibusbServer`，依赖 USB/IP +
-执行器）。另有可选传输：`usbipdcpp::loopback`（进程内提交 URB）、
-`usbipdcpp::raw_gadget`（Linux 用户态 UDC）和 `usbipdcpp::usbredir`（SPICE /
-QEMU usb-redir 的设备侧，依赖系统 `usbredirparser`，找不到时默认不构建）。
-虚拟设备程序链接 `usbipdcpp::virtual_device` 和实际用到的传输。
+`LibusbDeviceHandler` 和物理设备工厂 `make_host_device`，
+只依赖 core + libusb）、`usbipdcpp::usbip_libusb`（USB/IP 自带的
+`LibusbServer`，依赖 USB/IP + 执行器）和 `usbipdcpp::usbredir_libusb`
+（usbredir 自带的 `LibusbServer`，依赖 usbredir + 执行器）。另有可选传输：
+`usbipdcpp::loopback`（进程内提交 URB）、`usbipdcpp::raw_gadget`（Linux 用户态
+UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖系统
+`usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
+`usbipdcpp::virtual_device` 和实际用到的传输。
 
 头文件按同样的方式拆分：`usbipdcpp/usbipdcpp_core.h` 传输无关，
 `usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
@@ -530,27 +532,39 @@ busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设
 
 ### 🔀 物理设备走其他传输
 
-`make_host_device()` 与传输无关，同一个物理设备也可以走 usbredir、raw-gadget
-或 loopback：
+现成的路径是 `usbredir::LibusbServer`：内部把设备工厂、libusb 事件循环和
+usbredir 传输组合好了。
 
 ```cpp
-auto *native = usbipdcpp::libusb::find_by_busid("1-2"); // 返回持有引用的设备
-usbipdcpp::libusb::HostDeviceError err;
-auto device = usbipdcpp::libusb::make_host_device(native, {}, err); // 接管引用
-if (!device) {
-    // err: InvalidDevice / DescriptorFailed / ConfigFailed / HubFiltered / Filtered
-}
+libusb_init(nullptr);
 
-usbipdcpp::usbredir::Server server;
-server.set_device(device);
-server.start({asio::ip::tcp::v4(), 4000});
+usbipdcpp::usbredir::LibusbServer server;
+server.set_device_removed_callback([] { /* 设备拔出：关界面/结束会话 */ });
+
+usbipdcpp::libusb::HostDeviceError err;
+if (!server.set_device_by_busid("1-2", err)) { /* err: 无效/描述符/配置... */ }
+if (auto ec = server.start({asio::ip::tcp::v4(), 4000}); ec) { /* 绑定失败 */ }
+
+// ... 运行 ...
+server.stop();
+libusb_exit(nullptr);
 ```
 
-raw-gadget 就把同一个 `device` 交给 `raw_gadget::Gadget`，loopback 交给
-`loopback::Connection`。示例见 `examples/usbredir_libusb`。
+Android / Termux 用 `set_device_by_fd(fd)`（fd 由 `termux-usb` 传入）；无 root
+时没有 hotplug，拔出要等下一次传输返回 `NO_DEVICE` 才发现。
+`notify_device_removed()` 会标记 handler、停止当前会话并调用应用回调。
+
+要接自定义传输时再自己拼底层零件：
+
+- `make_host_device()` / `make_host_device_from_fd()` 构建 `UsbDevice` 模型
+- 调用方必须自己跑 libusb 事件循环（`libusb_handle_events`）派发传输完成；
+  `LibusbDeviceHandler` **不自带**事件循环
+- 把设备交给 `raw_gadget::Gadget`、`loopback::Connection` 或
+  `usbredir::Server`
 
 `find_by_busid()` 只是本机选择设备用的（`lsusb` 的总线路径）；usbredir 本身
 没有 busid 概念，协议和 QEMU 侧都看不到它。
+`examples/usbredir_libusb` 演示现成的服务器，包括 `--list`。
 
 ### 🖥️ 各平台说明
 
@@ -805,15 +819,17 @@ raw-gadget、loopback、usbredir 传输。
 
 **27. usbredir_libusb**
 
-   通过 usbredir 导出**本机物理 USB 设备**：`usbipdcpp::libusb::make_host_device()`
-   从 libusb 描述符构建设备模型并挂上 `LibusbDeviceHandler`，再交给
-   `usbredir::Server` 给 QEMU/SPICE 使用。先运行 `usbredir_libusb --list` 查看本机
-   busid，再 `usbredir_libusb --busid 1-2.3 --port 4000`。
+   通过 usbredir 导出**本机物理 USB 设备**：`usbipdcpp::usbredir::LibusbServer`
+   内部构建设备模型、跑 libusb 事件循环，并交给 QEMU/SPICE。先运行
+   `usbredir_libusb --list` 查看本机 busid，再
+   `usbredir_libusb --busid 1-2.3 --port 4000`。
 
 **28. termux_usbredir**
 
-   `termux-usb` 把设备 fd 作为 `argv[1]` 传进来，程序把该物理设备通过 usbredir
-   导出。用法：`termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`；监听端口取
+   `termux-usb` 把设备 fd 作为 `argv[1]` 传进来，程序用
+   `LibusbServer::set_device_by_fd()` 把该物理设备通过 usbredir 导出。无 root
+   时没有 hotplug，拔出要等下一次传输错误才发现。用法：
+   `termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`；监听端口取
    环境变量 `USBIPDCPP_LISTEN_PORT`（默认 4000）。
 
 ---

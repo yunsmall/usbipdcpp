@@ -383,8 +383,10 @@ The library is split by dependency direction: `usbipdcpp::core` (device model an
 transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links core),
 `usbipdcpp::virtual_device` (software devices, links only core),
 `usbipdcpp::libusb` (transport-independent libusb executor: `LibusbDeviceHandler`
-plus the physical-device factory `make_host_device`; links core + libusb) and
-`usbipdcpp::usbip_libusb` (USB/IP's `LibusbServer`, links USB/IP + the executor).
+and the physical-device factory `make_host_device`; links core + libusb),
+`usbipdcpp::usbip_libusb` (USB/IP's `LibusbServer`, links USB/IP + the
+executor) and `usbipdcpp::usbredir_libusb` (usbredir's `LibusbServer`, links
+usbredir + the executor).
 Optional transports are `usbipdcpp::loopback` (in-process URB submission),
 `usbipdcpp::raw_gadget` (Linux userspace UDC) and `usbipdcpp::usbredir` (device
 side for SPICE / QEMU usb-redir; requires the system `usbredirparser` and is
@@ -558,27 +560,40 @@ mixing.
 
 ### 🔀 Exporting a physical device over other transports
 
-`make_host_device()` is transport-independent, so the same physical device can
-also go through usbredir, raw-gadget or loopback:
+The ready-made path is `usbredir::LibusbServer`: it wires the device factory,
+the libusb event loop and the usbredir transport internally.
 
 ```cpp
-auto *native = usbipdcpp::libusb::find_by_busid("1-2"); // returns a referenced device
-usbipdcpp::libusb::HostDeviceError err;
-auto device = usbipdcpp::libusb::make_host_device(native, {}, err); // takes ownership
-if (!device) {
-    // err: InvalidDevice / DescriptorFailed / ConfigFailed / HubFiltered / Filtered
-}
+libusb_init(nullptr);
 
-usbipdcpp::usbredir::Server server;
-server.set_device(device);
-server.start({asio::ip::tcp::v4(), 4000});
+usbipdcpp::usbredir::LibusbServer server;
+server.set_device_removed_callback([] { /* unplugged: close UI/session */ });
+
+usbipdcpp::libusb::HostDeviceError err;
+if (!server.set_device_by_busid("1-2", err)) { /* err: invalid/descriptor/config/... */ }
+if (auto ec = server.start({asio::ip::tcp::v4(), 4000}); ec) { /* bind failed */ }
+
+// ... run ...
+server.stop();
+libusb_exit(nullptr);
 ```
 
-For raw-gadget pass the same `device` to `raw_gadget::Gadget`, for loopback to
-`loopback::Connection`. See `examples/usbredir_libusb`.
+On Android / Termux use `set_device_by_fd(fd)` (the fd comes from `termux-usb`);
+there is no hotplug without root, so unplug is detected when the next transfer
+returns `NO_DEVICE`. `notify_device_removed()` marks the handler, stops the
+current session and calls the application callback.
+
+For a custom transport, assemble the pieces yourself:
+
+- `make_host_device()` / `make_host_device_from_fd()` build the `UsbDevice` model
+- the caller must run a libusb event loop (`libusb_handle_events`) to dispatch
+  transfer completions; `LibusbDeviceHandler` does **not** run one itself
+- pass the device to `raw_gadget::Gadget`, `loopback::Connection` or
+  `usbredir::Server`
 
 `find_by_busid()` is only a local device selector (the `lsusb` bus path);
 usbredir has no busid concept — the protocol and the QEMU side never see it.
+`examples/usbredir_libusb` shows the ready-made server, including `--list`.
 
 ### 🖥️ Platform-specific notes
 
@@ -849,17 +864,18 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
 
 **27. usbredir_libusb**
 
-   Exports a **physical USB device** over usbredir: `usbipdcpp::libusb::make_host_device()`
-   builds the device model from libusb descriptors and attaches `LibusbDeviceHandler`, then
-   `usbredir::Server` serves it to QEMU/SPICE. Run `usbredir_libusb --list` to see the local
-   busids, then `usbredir_libusb --busid 1-2.3 --port 4000`.
+   Exports a **physical USB device** over usbredir: `usbipdcpp::usbredir::LibusbServer`
+   builds the device model, runs the libusb event loop internally and serves QEMU/SPICE.
+   Run `usbredir_libusb --list` to see the local busids, then
+   `usbredir_libusb --busid 1-2.3 --port 4000`.
 
 **28. termux_usbredir**
 
-   The Termux variant: `termux-usb` passes the device fd as `argv[1]`, and the program
-   exports that physical device over usbredir. Usage:
-   `termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`; the listen port comes from
-   `USBIPDCPP_LISTEN_PORT` (default 4000).
+   The Termux variant: `termux-usb` passes the device fd as `argv[1]`, and
+   `LibusbServer::set_device_by_fd()` exports that physical device over usbredir.
+   Without root there is no hotplug, so unplug is detected on the next transfer error.
+   Usage: `termux-usb -e ./termux_usbredir /dev/bus/usb/001/002`; the listen port comes
+   from `USBIPDCPP_LISTEN_PORT` (default 4000).
 
 ---
 
