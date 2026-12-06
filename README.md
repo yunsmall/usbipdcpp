@@ -15,11 +15,11 @@ usbredir, Linux raw-gadget, or an in-process loopback connection.
 - ✅ **Complete device-side stack**: descriptors, the USB 2.0/3.0 standard-request state machine, string/BOS/MS OS descriptors and class requests are all handled by the library — no kernel or MCU USB stack required
 - ✅ **Transport-agnostic device stack**: the same `UsbDevice` + handler works over every transport; switching transports does not touch device code
 - ✅ **Multiple transports**: USB/IP (Linux vhci / usbip-win2), usbredir (QEMU / SPICE usb-redir, device side), raw-gadget (Linux userspace UDC, enumerated on the local bus), and loopback (in-process URB submission for tests/embedded)
-- ✅ **Physical USB device forwarding**: export local devices over USB/IP via libusb — no root and no USB/IP kernel module on the exporting machine (works on Android / Termux)
-- ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working via libusb backend
+- ✅ **Physical USB device forwarding**: export local devices over USB/IP or usbredir via libusb — no root and no USB/IP kernel module on the exporting machine (works on Android / Termux)
+- ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working over USB/IP through the libusb backend
 - ✅ **Virtual devices**: HID (mouse, keyboard, gamepad, digitizer), MSC (USB flash drive), CDC ACM (serial port), CDC ECM/RNDIS (ethernet), UVC (camera), UAC (microphone, speaker), webcam (UVC camera + UAC microphone composite) — no libusb dependency
 - 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `mock_msc`, `mock_cdc_acm`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, plus transport examples `raw_gadget_keyboard`, `raw_gadget_pipe`, `loopback_keyboard`, `usbredir_pipe` (details in [Examples](#examples))
-- 🔌 **Hot-plug support**: Automatic device insertion/removal detection (LibusbServer)
+- 🔌 **Hot-plug support**: Automatic device insertion/removal detection (`usbip::LibusbServer`, `usbredir::LibusbServer`)
 - 🧩 **Extensible design**: well-defined abstract interfaces for developers to extend
 
 Contributions welcome! 🚀
@@ -94,7 +94,7 @@ live in the library, so replacing `usbip::Server` with `raw_gadget::Gadget`
 (local UDC), `usbredir::Server` (QEMU/SPICE) or `loopback::Connection`
 (in-process) requires no change to the device code.
 
-The library ships two kinds of devices: **virtual devices** (pure software, as above — see `examples/mock_keyboard`, `mock_mouse`, `mock_msc`, ...) and **libusb devices** (share a physical USB device over USB/IP — see `examples/libusb_server`).
+The library ships two kinds of devices: **virtual devices** (pure software, as above — see `examples/mock_keyboard`, `mock_mouse`, `mock_msc`, ...) and **libusb devices** (share a physical USB device over USB/IP via `examples/libusb_server`, or over usbredir via `examples/usbredir_libusb`).
 
 ---
 
@@ -129,7 +129,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | Build the in-process loopback transport |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON (Linux with `raw_gadget.h`) | Build the raw-gadget transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is also on) |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is on, usbredir's as `usbredir_libusb` when usbredir is available) |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | Build as shared library (recommended for LGPL compliance); OFF builds static libraries |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (top-level) | Build all example applications |
@@ -377,6 +377,10 @@ target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcp
 # Physical device over USB/IP (LibusbServer)
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
 target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::usbip_libusb)
+
+# Physical device over usbredir (LibusbServer, QEMU/SPICE)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbredir_libusb)
+target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 ```
 
 The library is split by dependency direction: `usbipdcpp::core` (device model and
@@ -397,16 +401,16 @@ Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnosti
 `usbipdcpp/usbipdcpp_device.h` adds the virtual device models,
 `usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server, and
 `usbipdcpp/usbipdcpp_libusb.h` adds the transport-independent libusb executor
-(`make_host_device`, `LibusbDeviceHandler`). `LibusbServer.h` lives under
-`transport/usbip/` and belongs to the `usbip_libusb` target. Transport headers
-live under `usbipdcpp/transport/<transport>/`.
+(`make_host_device`, `LibusbDeviceHandler`). `transport/usbip/LibusbServer.h`
+belongs to `usbip_libusb`; `transport/usbredir/LibusbServer.h` belongs to
+`usbredir_libusb`. Transport headers live under `usbipdcpp/transport/<transport>/`.
 
 ### 🌐 Transports
 
 | Transport | Where the device appears | Platform | Entry point | Extra dependency |
 |-----------|--------------------------|----------|-------------|------------------|
-| USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` | asio |
-| usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` | asio + usbredirparser |
+| USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` (virtual) / `usbip::LibusbServer` (physical) | asio |
+| usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` (virtual) / `usbredir::LibusbServer` (physical) | asio + usbredirparser |
 | raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | Linux kernel UAPI headers (`linux/usb/raw_gadget.h`) |
 | loopback | nowhere — URBs are submitted in-process | all | `loopback::Connection` | none |
 
@@ -560,14 +564,13 @@ mixing.
 
 ### 🔀 Exporting a physical device over other transports
 
-The ready-made path is `usbredir::LibusbServer`: it wires the device factory,
-the libusb event loop and the usbredir transport internally.
+`usbredir::LibusbServer` wires the libusb executor, event loop and usbredir
+transport:
 
 ```cpp
 libusb_init(nullptr);
-
 usbipdcpp::usbredir::LibusbServer server;
-server.set_device_removed_callback([] { /* unplugged: close UI/session */ });
+server.set_device_removed_callback([] { /* unplugged */ });
 
 usbipdcpp::libusb::HostDeviceError err;
 if (!server.set_device_by_busid("1-2", err)) { /* err: invalid/descriptor/config/... */ }
@@ -578,25 +581,15 @@ server.stop();
 libusb_exit(nullptr);
 ```
 
-On Android / Termux use `set_device_by_fd(fd)` (the fd comes from `termux-usb`);
-there is no hotplug without root, so unplug is detected when the next transfer
-returns `NO_DEVICE`. `notify_device_removed()` marks the handler, stops the
-current session and calls the application callback. Before closing, the device
-side sends the protocol-level `device_disconnect` packet (same as upstream
-`usbredirhost`), so QEMU detaches the virtual device; `device_disconnect_ack` is
-awaited only if the peer advertises it (QEMU currently does not).
+Android / Termux uses `set_device_by_fd(fd)`. Unplug sends `device_disconnect`
+before closing (ack only if the peer advertises it); without hotplug it is
+detected on the next `NO_DEVICE`. ISO, bulk receiving, bulk streams and device
+filtering are not supported and are answered with an error.
 
-For a custom transport, assemble the pieces yourself:
-
-- `make_host_device()` / `make_host_device_from_fd()` build the `UsbDevice` model
-- the caller must run a libusb event loop (`libusb_handle_events`) to dispatch
-  transfer completions; `LibusbDeviceHandler` does **not** run one itself
-- pass the device to `raw_gadget::Gadget`, `loopback::Connection` or
-  `usbredir::Server`
-
-`find_by_busid()` is only a local device selector (the `lsusb` bus path);
-usbredir has no busid concept — the protocol and the QEMU side never see it.
-`examples/usbredir_libusb` shows the ready-made server, including `--list`.
+For a custom transport, `make_host_device()` builds the model, the caller runs
+`libusb_handle_events`, then passes the device to `raw_gadget::Gadget`,
+`loopback::Connection` or `usbredir::Server`. `find_by_busid()` is only a local
+selector; usbredir has no busid. See `examples/usbredir_libusb`.
 
 ### 🖥️ Platform-specific notes
 
@@ -989,7 +982,8 @@ to OFF.
 | `usbredir::Server` | usbredir device side for QEMU / SPICE |
 | `UsbDevice` | USB device descriptor and configuration |
 | `AbstDeviceHandler` | Abstract base class for all device handlers |
-| `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via libusb |
+| `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via USB/IP |
+| `usbredir::LibusbServer` | Server wrapper for physical USB device forwarding via usbredir |
 | `StringPool` | Per-device USB string descriptor table (owned internally by virtual device handlers) |
 
 ### 🗑️ USB/IP Device Removal Semantics
@@ -1065,7 +1059,7 @@ Threads used by a USB/IP server instance:
 1. **Network I/O thread**: One per `Server` — runs `asio::io_context::run()` with the accept coroutine, waiting for client connections
 2. **Session thread**: One per connection — synchronous blocking socket I/O and device handler calls
 3. **Sender thread**: One per active transfer — drains the response queue and writes to the socket
-4. **libusb event thread**: `libusb_handle_events()` loop, only for the libusb backend (`LibusbServer`)
+4. **libusb event thread**: `libusb_handle_events()` loop, used by the libusb-backed servers (`usbip::LibusbServer` and `usbredir::LibusbServer`)
 5. **Main thread**: Calls `start()` / `stop()` and controls the server
 
 Each connection has its own thread so that blocking operations on one connection (e.g. device synchronization) never stall

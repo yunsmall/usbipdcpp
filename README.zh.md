@@ -14,11 +14,11 @@
 - ✅ **完整的设备侧协议栈**: 描述符、USB 2.0/3.0 标准请求状态机、字符串/BOS/MS OS 描述符与类请求全部由库处理——不依赖内核或 MCU 的 USB 栈
 - ✅ **传输无关的设备栈**: 同一套 `UsbDevice` + handler 可运行在任意传输上；换传输不需要改设备代码
 - ✅ **多种传输**: USB/IP（Linux vhci / usbip-win2）、usbredir（QEMU / SPICE usb-redir 设备侧）、raw-gadget（Linux 用户态 UDC，直接枚举到本机总线）、loopback（进程内提交 URB，用于测试/嵌入式）
-- ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 导出，导出端不需要 root，也不需要 USB/IP 内核模块（安卓/Termux 可用）
-- ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端测试
+- ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 或 usbredir 导出，导出端不需要 root，也不需要 USB/IP 内核模块（安卓/Termux 可用）
+- ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端在 USB/IP 上测试
 - ✅ **虚拟设备**: HID（鼠标、键盘、手柄、触摸屏）、MSC（U盘）、CDC ACM（串口）、CDC ECM/RNDIS（网卡）、UVC（摄像头）、UAC（麦克风、扬声器）、webcam（UVC 摄像头 + UAC 麦克风复合设备）—— 无需 libusb
 - 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`mock_msc`、`mock_cdc_acm`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`，以及传输示例 `raw_gadget_keyboard`、`raw_gadget_pipe`、`loopback_keyboard`、`usbredir_pipe`（详见[例子](#例子)）
-- 🔌 **热插拔支持**: 自动检测设备插入/拔出（LibusbServer）
+- 🔌 **热插拔支持**: 自动检测设备插入/拔出（`usbip::LibusbServer`、`usbredir::LibusbServer`）
 - 🧩 **可扩展设计**: 提供完善的抽象接口供开发者扩展
 
 欢迎贡献代码！🚀
@@ -90,7 +90,7 @@ int main() {
 `raw_gadget::Gadget`（本机 UDC）、`usbredir::Server`（QEMU/SPICE）或
 `loopback::Connection`（进程内）不需要改任何设备代码。
 
-本库支持两类设备：**虚拟设备**（纯软件，如上所示——见 `examples/mock_keyboard`、`mock_mouse`、`mock_msc` 等）和 **libusb 设备**（通过 USB/IP 共享物理 USB 设备——见 `examples/libusb_server`）。
+本库支持两类设备：**虚拟设备**（纯软件，如上所示——见 `examples/mock_keyboard`、`mock_mouse`、`mock_msc` 等）和 **libusb 设备**（通过 USB/IP 共享物理 USB 设备——见 `examples/libusb_server`；或通过 usbredir——见 `examples/usbredir_libusb`）。
 
 ---
 
@@ -125,7 +125,7 @@ int main() {
 | `USBIPDCPP_BUILD_LOOPBACK` | ON | 编译进程内回环传输 |
 | `USBIPDCPP_BUILD_RAW_GADGET` | ON（Linux 且存在 `raw_gadget.h`） | 编译 raw-gadget 传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
-| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 的 `LibusbServer` 在 USB/IP 组件也开启时作为 `usbip_libusb` 构建） |
+| `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 开启时构建 `usbip_libusb`，usbredir 可用时构建 `usbredir_libusb`） |
 | `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | 编译为动态库（符合 LGPL 合规要求，推荐）；设为 OFF 编译静态库 |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (顶级项目) | 编译所有示例程序 |
@@ -366,6 +366,10 @@ target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcp
 # 物理设备走 USB/IP（LibusbServer）
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
 target_link_libraries(main PRIVATE usbipdcpp::usbipdcpp usbipdcpp::usbip_libusb)
+
+# 物理设备走 usbredir（LibusbServer，QEMU/SPICE）
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbredir_libusb)
+target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 ```
 
 库按依赖方向拆分：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
@@ -383,16 +387,16 @@ UDC）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖�
 头文件按同样的方式拆分：`usbipdcpp/usbipdcpp_core.h` 传输无关，
 `usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
 增加 USB/IP 服务器，`usbipdcpp/usbipdcpp_libusb.h` 增加传输无关的 libusb
-执行器（`make_host_device`、`LibusbDeviceHandler`）。`LibusbServer.h` 位于
-`transport/usbip/` 下，属于 `usbip_libusb` 目标。各传输的头文件位于
-`usbipdcpp/transport/<传输>/`。
+执行器（`make_host_device`、`LibusbDeviceHandler`）。`transport/usbip/LibusbServer.h`
+属于 `usbip_libusb`，`transport/usbredir/LibusbServer.h` 属于
+`usbredir_libusb`。各传输的头文件位于 `usbipdcpp/transport/<传输>/`。
 
 ### 🌐 传输
 
 | 传输 | 设备出现在哪里 | 平台 | 入口 | 额外依赖 |
 |------|----------------|------|------|----------|
-| USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server` | asio |
-| usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server` | asio + usbredirparser |
+| USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server`（虚拟）/ `usbip::LibusbServer`（物理） | asio |
+| usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server`（虚拟）/ `usbredir::LibusbServer`（物理） | asio + usbredirparser |
 | raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | Linux 内核 UAPI 头（`linux/usb/raw_gadget.h`） |
 | loopback | 不出现——URB 在进程内直接提交 | 全部 | `loopback::Connection` | 无 |
 
@@ -532,14 +536,12 @@ busid attach，虚拟设备默认的 busid（常见 `"1-1"`）可能和真实设
 
 ### 🔀 物理设备走其他传输
 
-现成的路径是 `usbredir::LibusbServer`：内部把设备工厂、libusb 事件循环和
-usbredir 传输组合好了。
+`usbredir::LibusbServer` 内部组合了 libusb 执行器、事件循环和 usbredir 传输：
 
 ```cpp
 libusb_init(nullptr);
-
 usbipdcpp::usbredir::LibusbServer server;
-server.set_device_removed_callback([] { /* 设备拔出：关界面/结束会话 */ });
+server.set_device_removed_callback([] { /* 设备拔出 */ });
 
 usbipdcpp::libusb::HostDeviceError err;
 if (!server.set_device_by_busid("1-2", err)) { /* err: 无效/描述符/配置... */ }
@@ -550,24 +552,14 @@ server.stop();
 libusb_exit(nullptr);
 ```
 
-Android / Termux 用 `set_device_by_fd(fd)`（fd 由 `termux-usb` 传入）；无 root
-时没有 hotplug，拔出要等下一次传输返回 `NO_DEVICE` 才发现。
-`notify_device_removed()` 会标记 handler、停止当前会话并调用应用回调。关闭
-会话前，设备侧按协议发送 `device_disconnect`（与上游 `usbredirhost` 一致），
-QEMU 收到后 detach 虚拟设备；只有对端声明了 `device_disconnect_ack` 能力才等
-ack（QEMU 当前不声明）。
+Android / Termux 用 `set_device_by_fd(fd)`。拔出时会先发 `device_disconnect`
+再关闭（只有对端声明 ack 能力才等）；没有 hotplug 时靠下一次 `NO_DEVICE`
+发现。等时传输、bulk receiving、bulk streams 和设备过滤不支持，会回错误。
 
-要接自定义传输时再自己拼底层零件：
-
-- `make_host_device()` / `make_host_device_from_fd()` 构建 `UsbDevice` 模型
-- 调用方必须自己跑 libusb 事件循环（`libusb_handle_events`）派发传输完成；
-  `LibusbDeviceHandler` **不自带**事件循环
-- 把设备交给 `raw_gadget::Gadget`、`loopback::Connection` 或
-  `usbredir::Server`
-
-`find_by_busid()` 只是本机选择设备用的（`lsusb` 的总线路径）；usbredir 本身
-没有 busid 概念，协议和 QEMU 侧都看不到它。
-`examples/usbredir_libusb` 演示现成的服务器，包括 `--list`。
+接自定义传输时，用 `make_host_device()` 构建模型、调用方自己跑
+`libusb_handle_events`，再把设备交给 `raw_gadget::Gadget`、
+`loopback::Connection` 或 `usbredir::Server`。`find_by_busid()` 只是本机选择
+设备用的，usbredir 本身没有 busid。示例见 `examples/usbredir_libusb`。
 
 ### 🖥️ 各平台说明
 
@@ -941,7 +933,8 @@ usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
 | `usbredir::Server` | QEMU / SPICE 的 usbredir 设备侧 |
 | `UsbDevice` | USB设备描述符和配置 |
 | `AbstDeviceHandler` | 所有设备处理器的抽象基类 |
-| `usbip::LibusbServer` | 物理USB设备转发服务器封装（基于libusb） |
+| `usbip::LibusbServer` | 物理 USB 设备转发服务器封装（USB/IP） |
+| `usbredir::LibusbServer` | 物理 USB 设备转发服务器封装（usbredir） |
 | `StringPool` | 每台虚拟设备内部的 USB 字符串描述符表（由设备 handler 自己持有） |
 
 ### 🗑️ 设备被移除后的释放语义（USB/IP）
@@ -1017,7 +1010,7 @@ AbstDeviceHandler
 1. **网络 I/O 线程**：每个 `Server` 一个——运行 `asio::io_context::run()` 和 accept 协程，等待客户端连接
 2. **Session 线程**：每个连接一个——同步阻塞 socket I/O 和设备处理器调用
 3. **Sender 线程**：每次传输一个——从响应队列取数据写入 socket
-4. **libusb 事件线程**：运行 `libusb_handle_events()` 循环，仅 libusb 后端（`LibusbServer`）使用
+4. **libusb 事件线程**：运行 `libusb_handle_events()` 循环，libusb 后端服务器使用（`usbip::LibusbServer` 和 `usbredir::LibusbServer`）
 5. **主线程**：调用 `start()` / `stop()`，控制服务器
 
 每个连接使用独立线程，保证一个连接上的阻塞操作（如设备同步）不会卡住其他连接。
