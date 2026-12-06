@@ -27,6 +27,12 @@ if (loopback IN_LIST usbipdcpp_FIND_COMPONENTS)
     endif()
 endif ()
 
+if (raw_gadget IN_LIST usbipdcpp_FIND_COMPONENTS)
+    if(TARGET usbipdcpp::raw_gadget)
+        set(usbipdcpp_raw_gadget_FOUND TRUE)
+    endif()
+endif ()
+
 if (libusb IN_LIST usbipdcpp_FIND_COMPONENTS)
     if(TARGET usbipdcpp::libusb)
         set(usbipdcpp_libusb_FOUND TRUE)

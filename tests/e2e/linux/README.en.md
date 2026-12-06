@@ -1,8 +1,13 @@
 # e2e End-to-End Tests
 
-The test scripts in this directory run in WSL2 (Ubuntu): start a mock server →
-attach with the local usbip client → verify the virtual device's behavior
+The test scripts in this directory run in WSL2 (Ubuntu): start a device →
+connect through the system host stack → verify the virtual device's behavior
 (network / serial / block device / HID / audio / video).
+
+The default transport is USB/IP (mock server + `usbip attach`).
+`test_keyboard.sh` and `test_pipe.sh` can also run with
+`E2E_TRANSPORT=raw-gadget`: the device enumerates on the local dummy_hcd
+through raw-gadget, with no network and no attach (see below).
 
 > **Recommendation**: If possible, run these tests inside a VM (the physical
 > Windows disks appear directly under /dev in WSL2 and can be damaged just the
@@ -60,6 +65,32 @@ bash tests/e2e/linux/run_all.sh
 - mock server binaries are looked up in `build_wsl2/` by default (override
   with `BUILD_DIR`, e.g.
   `BUILD_DIR=/path/to/build_wsl2_asan bash tests/e2e/linux/test_msc.sh`)
+
+## raw-gadget transport
+
+With `E2E_TRANSPORT=raw-gadget`, `test_keyboard.sh` / `test_pipe.sh` use the
+`raw_gadget_keyboard` / `raw_gadget_pipe` examples instead: the device
+enumerates on the local UDC (dummy_hcd) through Linux raw-gadget, with no port
+and no `usbip attach`.
+
+```bash
+sudo modprobe dummy_hcd raw_gadget
+ls /sys/class/udc                    # should contain dummy_udc.0
+ls -l /dev/raw-gadget                # root-only by default
+
+# Needs root: /dev/raw-gadget is root-only
+sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+```
+
+- Override the UDC name with `RAW_GADGET_UDC` (default `dummy_udc.0`) and the
+  driver name with `RAW_GADGET_DRIVER` (default `dummy_udc`)
+- Only devices with a raw-gadget variant example are supported (currently the
+  keyboard and the generic pipe); UVC/UAC cannot run this way because
+  dummy_hcd provides no ISO endpoints
+- In raw-gadget mode `test_pipe.sh` skips the `usbip port` assertion; the data
+  plane is still verified by pyusb through usbfs (the host stack enumerates the
+  device on the dummy_hcd bus)
 
 ## Forbidden During Tests
 
@@ -135,14 +166,14 @@ bash tests/e2e/linux/run_all.sh
 | test_msc.sh | USB flash drive | lsblk+dmesg dual confirmation of new disk → size check → sector-100 write/read cmp |
 | test_msc_usb3.sh | USB flash drive (SuperSpeed) | mock_msc --super → speed=5000 / bcdUSB=3.00 → size check → read-only 8 sectors |
 | test_msc_interrupt.sh | USB drive write interruption | detach while writing the block device; server survives, port stays open, re-attach works |
-| test_keyboard.sh | HID keyboard | evtest captures KEY_A events |
+| test_keyboard.sh | HID keyboard | evtest captures KEY_A events; supports `E2E_TRANSPORT=raw-gadget` |
 | test_keyboard_led.sh | HID keyboard LED | host writes capslock brightness → SET_REPORT(Output) → server-side LED state changes |
 | test_mouse.sh | HID mouse | evtest captures REL motion events |
 | test_absolute_mouse.sh | HID absolute mouse | enum only by default; with `HID_EVENTS=1` sends movement and captures EV_ABS (events stay inside the WSL VM and do not affect Windows; on bare-metal Linux they would move the local cursor) |
 | test_gamepad.sh | HID gamepad | evtest captures gamepad events |
 | test_gamepad_out.sh | HID gamepad rumble output | host writes hidraw (HID Output report) → kernel sends it over the interrupt OUT endpoint → server-side motor strength changes. The rumble report uses a vendor-defined usage page, so the kernel does not register a force-feedback device; hidraw is the standard system channel for such Output reports |
 | test_cdc_throttle.sh | Serial (throttled) | ttyACM count report |
-| test_pipe.sh | vendor pipe | pyusb bulk OUT→IN echo + periodic-send logs |
+| test_pipe.sh | vendor pipe | pyusb bulk OUT→IN echo + periodic-send logs; supports `E2E_TRANSPORT=raw-gadget` |
 | test_audio.sh | UAC microphone | arecord actually records for 2 s |
 | test_audio_rates.sh | UAC sample-rate switching | Records at 48k/44.1k back and forth, verifies 440 Hz tone |
 | test_speaker.sh | UAC speaker | aplay plays a 440 Hz sine; received WAV compared at content level (frequency / extrema count) |

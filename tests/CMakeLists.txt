@@ -38,6 +38,14 @@ if (TARGET usbipdcpp_loopback)
     add_test_file(test_loopback)
     target_link_libraries(test_loopback PRIVATE usbipdcpp_loopback)
 endif ()
+# raw-gadget 传输（仅 Linux）：端点分配逻辑与 start 失败路径；真机枚举需要
+# dummy_hcd 和 root，手动验证，不注册进 ctest
+if (TARGET usbipdcpp_raw_gadget)
+    add_test_file(test_raw_gadget)
+    target_link_libraries(test_raw_gadget PRIVATE usbipdcpp_raw_gadget)
+    # 测试 EPS_INFO 解析（组件内部接口，不在公开头文件里）
+    target_include_directories(test_raw_gadget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/transport/raw_gadget)
+endif ()
 add_test_file(test_generic_transfer)
 add_test_file(test_transfer_direction)
 add_test_file(test_reuse_map)

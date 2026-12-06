@@ -15,6 +15,14 @@ HOST_IP="${HOST_IP:-127.0.0.1}"
 WORK_DIR="${WORK_DIR:-/tmp/usbip_e2e}"
 LOG_DIR="${LOG_DIR:-$WORK_DIR/logs}"
 
+# 传输选择：usbip（默认）或 raw-gadget。
+# raw-gadget 模式下设备直接枚举到本机 UDC，不经过网络、不需要 usbip attach；
+# /dev/raw-gadget 默认只有 root 能打开，整个脚本要用 root 跑。
+E2E_TRANSPORT="${E2E_TRANSPORT:-usbip}"
+RAW_GADGET_UDC="${RAW_GADGET_UDC:-dummy_udc.0}"
+RAW_GADGET_DRIVER="${RAW_GADGET_DRIVER:-dummy_udc}"
+RAW_GADGET_PID_FILE=""
+
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -108,12 +116,116 @@ stop_server() {
     wait_port_free || echo "WARN: 端口 $PORT 未释放"
 }
 
-# usbip 客户端 ================================================================
+# 传输抽象 ====================================================================
+# 测试脚本统一调 start_device / attach_device / stop_device，按 E2E_TRANSPORT
+# 选具体实现。raw-gadget 模式没有网络和 attach：启动设备就等于把它枚举到
+# 本机总线，停止进程就等于拔出。
 
-# attach 设备（sudo：vhci 写 /sys 要 root）
-attach_device() { # attach_device <busid>
-    sudo usbip -t "$PORT" attach -r "$HOST_IP" -b "$1"
+device_log() { # device_log <设备名>（不带 mock_/raw_gadget_ 前缀）
+    case "$E2E_TRANSPORT" in
+    usbip) echo "$LOG_DIR/mock_$1.log" ;;
+    raw-gadget) echo "$LOG_DIR/raw_gadget_$1.log" ;;
+    *) return 1 ;;
+    esac
 }
+
+start_device() { # start_device <设备名> [参数...]
+    local kind="$1"
+    shift
+    case "$E2E_TRANSPORT" in
+    usbip)
+        start_server "mock_$kind" "$@"
+        ;;
+    raw-gadget)
+        start_raw_gadget "raw_gadget_$kind" "$@"
+        ;;
+    *)
+        echo "FAIL: 未知 E2E_TRANSPORT=$E2E_TRANSPORT（usbip|raw-gadget）"
+        return 1
+        ;;
+    esac
+}
+
+attach_device() { # attach_device <busid>
+    case "$E2E_TRANSPORT" in
+    usbip)
+        # sudo：vhci 写 /sys 要 root
+        sudo usbip -t "$PORT" attach -r "$HOST_IP" -b "$1"
+        ;;
+    raw-gadget)
+        # 设备启动时已经在本机总线上，等待枚举由测试脚本自己的等待逻辑完成
+        :
+        ;;
+    esac
+}
+
+stop_device() {
+    case "$E2E_TRANSPORT" in
+    usbip) stop_server ;;
+    raw-gadget) stop_raw_gadget ;;
+    esac
+}
+
+# raw-gadget 设备管理 ---------------------------------------------------------
+
+start_raw_gadget() { # start_raw_gadget <二进制名> [参数...]
+    local bin="$1"
+    shift
+    local log
+    log="$(device_log "${bin#raw_gadget_}")"
+
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "FAIL: raw-gadget 模式需要 root（/dev/raw-gadget 默认只有 root 能打开）"
+        return 1
+    fi
+    if [ ! -e /dev/raw-gadget ]; then
+        echo "FAIL: /dev/raw-gadget 不存在（modprobe dummy_hcd raw_gadget？）"
+        return 1
+    fi
+    if [ ! -x "$BUILD_DIR/$bin" ]; then
+        echo "FAIL: 找不到 $BUILD_DIR/$bin（先编译？）"
+        return 1
+    fi
+
+    cd "$WORK_DIR" 2>/dev/null || true
+    setsid "$BUILD_DIR/$bin" --udc "$RAW_GADGET_UDC" --driver "$RAW_GADGET_DRIVER" "$@" \
+        < /dev/null > "$log" 2>&1 &
+    RAW_GADGET_PID_FILE="$WORK_DIR/$bin.pid"
+    echo $! > "$RAW_GADGET_PID_FILE"
+
+    # 示例在 UDC 绑定成功后打印 "device presented on"
+    for _ in $(seq 1 100); do
+        if grep -q "device presented on" "$log" 2>/dev/null; then
+            return 0
+        fi
+        if ! kill -0 "$(cat "$RAW_GADGET_PID_FILE")" 2>/dev/null; then
+            echo "FAIL: $bin 启动后退出（见 $log）"
+            return 1
+        fi
+        sleep 0.1
+    done
+    echo "FAIL: $bin 未在 UDC $RAW_GADGET_UDC 上就绪（见 $log）"
+    return 1
+}
+
+stop_raw_gadget() {
+    local pid
+    pid=$(cat "$RAW_GADGET_PID_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null || sudo kill -TERM "$pid" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                RAW_GADGET_PID_FILE=""
+                return 0
+            fi
+            sleep 0.1
+        done
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    RAW_GADGET_PID_FILE=""
+}
+
+# usbip 客户端 ================================================================
 
 # detach 所有已导入设备（port 列表逐行解析）
 detach_all() {

@@ -1,0 +1,935 @@
+#include "usbipdcpp/transport/raw_gadget/Gadget.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <endian.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <span>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <spdlog/spdlog.h>
+
+#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
+#include "usbipdcpp/transport/MemoryTransferSource.h"
+#include "usbipdcpp/utils/utils.h"
+
+#include "Internal.h"
+
+namespace usbipdcpp::raw_gadget {
+
+namespace {
+
+using detail::errno_code;
+using detail::fill_name;
+using detail::raw_gadget_device_path;
+using detail::to_kernel_speed;
+
+/// 合成 IN 请求的长度下限：一次让设备尽量多产出数据，减少 ioctl 次数。
+/// 设备侧按自己的消息/流规则截断，不影响 USB 协议语义
+constexpr std::uint32_t min_in_request_length = 4096;
+
+/// OUT 读缓冲下限（必须是端点包长的整数倍，见 run_out_worker）
+constexpr std::size_t min_out_buffer_length = 4096;
+
+/// USB_ENDPOINT_HALT 的取值。内核 ch9.h 有同名宏，这里不能用
+/// SetupPacket::USB_ENDPOINT_HALT（包含顺序会让宏展开）
+constexpr std::uint8_t endpoint_halt_selector = 0;
+
+void disable_cancellation() {
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+}
+
+/**
+ * @brief 在阻塞 ioctl 前后切换到"可被异步取消"的状态
+ *
+ * raw-gadget 的 ioctl 内部 wait_for_completion_interruptible，但 glibc 的
+ * ioctl 包装不是取消点，默认的延迟取消只会留下挂起标志、阻塞的 ioctl 不会
+ * 返回（信号处理带 SA_RESTART，等待会被重启）。异步取消类型下信号一到达
+ * 就立即 forced unwind，这是停掉永久阻塞在 EP_READ/EP_WRITE/EVENT_FETCH
+ * 上的线程的唯一手段（raw-gadget 没有 dequeue 接口，EP_DISABLE 又要求
+ * 没有在途请求）。
+ *
+ * 只在 ioctl 调用这一小段启用：调用点不持有任何锁，forced unwind 穿过
+ * 线程栈时只是销毁局部对象。
+ */
+void begin_interruptible_ioctl() {
+    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, nullptr);
+    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, nullptr);
+    // 取消请求可能在取消被禁用期间已经送达（挂起标志已置位）
+    pthread_testcancel();
+}
+
+void end_interruptible_ioctl() {
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
+    pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, nullptr);
+}
+
+/// USB_RAW_IOCTL_EVENT_FETCH 的接收缓冲（控制事件携带 8 字节 setup 包）
+struct EventBuffer {
+    std::uint32_t type;
+    std::uint32_t length;
+    std::uint8_t data[256];
+};
+
+/// ioctl 缓冲首部的 usb_raw_ep_io（柔性数组成员 data[] 紧跟其后）
+usb_raw_ep_io *io_header(std::vector<std::uint8_t> &storage) {
+    return reinterpret_cast<usb_raw_ep_io *>(storage.data());
+}
+
+/// ioctl 缓冲里的数据区
+std::uint8_t *io_data(std::vector<std::uint8_t> &storage) {
+    return io_header(storage)->data;
+}
+
+} // namespace
+
+class Gadget::Responder final : public TransferResponder {
+public:
+    explicit Responder(Gadget &owner) : owner_(owner) {
+    }
+
+    void submit(TransferCompletion &&completion) override {
+        owner_.on_completion(std::move(completion));
+    }
+
+    void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) override {
+        // raw-gadget 没有主机侧 UNLINK 命令，取消由 UDC 复位/断连产生
+        (void) unlink_cmd_id;
+        (void) status;
+    }
+
+    void stop_transfer() override {
+        owner_.request_stop();
+    }
+
+private:
+    Gadget &owner_;
+};
+
+Gadget::Gadget(std::shared_ptr<UsbDevice> device, GadgetOptions options) :
+    device_(std::move(device)), options_(std::move(options)) {
+}
+
+Gadget::~Gadget() {
+    stop();
+}
+
+void Gadget::start(usbipdcpp::error_code &ec) {
+    ec.clear();
+    if (started_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!device_ || !device_->handler) {
+        ec = make_error_code(ErrorType::INVALID_ARG);
+        SPDLOG_ERROR("raw-gadget: 设备或 handler 为空");
+        return;
+    }
+    const auto kernel_speed = to_kernel_speed(static_cast<UsbSpeed>(device_->speed));
+    if (!kernel_speed) {
+        ec = make_error_code(ErrorType::INVALID_ARG);
+        SPDLOG_ERROR("raw-gadget 不支持设备速度 {}", device_->speed);
+        return;
+    }
+
+    fd_ = ::open(raw_gadget_device_path, O_RDWR | O_CLOEXEC);
+    if (fd_ < 0) {
+        ec = errno_code();
+        SPDLOG_ERROR("打开 {} 失败：{}", raw_gadget_device_path, std::strerror(errno));
+        return;
+    }
+
+    usb_raw_init init{};
+    if (!fill_name(init.driver_name, options_.udc.driver_name) ||
+        !fill_name(init.device_name, options_.udc.udc_name)) {
+        ec = make_error_code(ErrorType::INVALID_ARG);
+        SPDLOG_ERROR("UDC 名字过长：driver={} device={}", options_.udc.driver_name, options_.udc.udc_name);
+        close_device();
+        return;
+    }
+    init.speed = *kernel_speed;
+    if (::ioctl(fd_, USB_RAW_IOCTL_INIT, &init) < 0) {
+        ec = errno_code();
+        SPDLOG_ERROR("USB_RAW_IOCTL_INIT 失败：{}", std::strerror(errno));
+        close_device();
+        return;
+    }
+    if (::ioctl(fd_, USB_RAW_IOCTL_RUN, 0) < 0) {
+        ec = errno_code();
+        SPDLOG_ERROR("USB_RAW_IOCTL_RUN 失败（UDC {} 不存在或被占用）：{}", options_.udc.udc_name,
+                     std::strerror(errno));
+        close_device();
+        return;
+    }
+
+    // 端点能力只有 gadget 绑定之后（RUN 成功）才查得到，在开始服务前校验，
+    // 让地址不匹配在这里明确报错，而不是枚举到一半失败
+    usb_raw_eps_info eps_info{};
+    const int eps_count = ::ioctl(fd_, USB_RAW_IOCTL_EPS_INFO, &eps_info);
+    if (eps_count < 0) {
+        ec = errno_code();
+        SPDLOG_ERROR("USB_RAW_IOCTL_EPS_INFO 失败：{}", std::strerror(errno));
+        close_device();
+        return;
+    }
+    ec = validate_endpoints(endpoint_infos_from_raw(eps_info, eps_count));
+    if (ec) {
+        close_device();
+        return;
+    }
+
+    stop_requested_.store(false, std::memory_order_release);
+    stopping_.store(false, std::memory_order_release);
+    current_configuration_ = 0;
+    responder_ = std::make_unique<Responder>(*this);
+
+    // 先绑会话再起事件线程：事件一到达 responder 就必须已经注册到设备上
+    device_->handler->on_new_connection(*responder_, ec);
+    if (ec) {
+        SPDLOG_ERROR("raw-gadget: 设备会话建立失败：{}", ec.message());
+        responder_.reset();
+        close_device();
+        return;
+    }
+
+    started_.store(true, std::memory_order_release);
+    event_thread_ = std::thread([this] { event_loop(); });
+}
+
+void Gadget::stop() {
+    if (!started_.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    stopping_.store(true, std::memory_order_release);
+    stop_requested_.store(false, std::memory_order_release);
+
+    // 先唤醒所有等待完成消息的线程（控制请求与合成 IN 请求）
+    abort_pending({});
+
+    // 事件线程阻塞在 EVENT_FETCH 上，靠取消信号让它退出
+    if (event_thread_.joinable()) {
+        ::pthread_cancel(event_thread_.native_handle());
+        event_thread_.join();
+    }
+
+    teardown_endpoints([](const EndpointRuntime &) { return true; });
+
+    if (device_ && device_->handler) {
+        error_code ec;
+        device_->handler->on_disconnection(ec);
+    }
+
+    close_device();
+    {
+        std::lock_guard lock(pending_mutex_);
+        pending_.clear();
+    }
+    responder_.reset();
+    current_configuration_ = 0;
+    stopping_.store(false, std::memory_order_release);
+}
+
+void Gadget::event_loop() {
+    disable_cancellation();
+    while (!stopping_.load(std::memory_order_acquire)) {
+        EventBuffer buffer{};
+        // EVENT_FETCH 的 length 是入参：内核按 min(它, 事件长度) 复制数据，
+        // 不填就一个字节的 setup 包都拿不到
+        buffer.length = sizeof(buffer.data);
+        begin_interruptible_ioctl();
+        const int ret = ::ioctl(fd_, USB_RAW_IOCTL_EVENT_FETCH, &buffer);
+        const int ioctl_error = errno;
+        end_interruptible_ioctl();
+        errno = ioctl_error;
+        if (ret < 0) {
+            if (errno == EINTR) {
+                // stop() 取消事件线程；循环顶部检查 stopping_
+                continue;
+            }
+            SPDLOG_ERROR("raw-gadget 事件获取失败：{}，传输停止", std::strerror(errno));
+            stop_requested_.store(true, std::memory_order_release);
+            break;
+        }
+        handle_event(buffer.type, buffer.data, buffer.length);
+    }
+}
+
+void Gadget::handle_event(std::uint32_t type, const std::uint8_t *data, std::uint32_t length) {
+    switch (type) {
+        case USB_RAW_EVENT_CONNECT:
+            SPDLOG_DEBUG("raw-gadget: 设备已绑定到 UDC {}", options_.udc.udc_name);
+            break;
+        case USB_RAW_EVENT_CONTROL: {
+            if (length < sizeof(usb_ctrlrequest)) {
+                SPDLOG_WARN("控制事件长度异常：{}", length);
+                ep0_stall();
+                break;
+            }
+            usb_ctrlrequest ctrl{};
+            std::memcpy(&ctrl, data, sizeof(ctrl));
+            handle_control(ctrl);
+            break;
+        }
+        case USB_RAW_EVENT_RESET:
+            // 总线复位后设备回到 Default 状态，所有数据端点失效，等主机重新
+            // SET_CONFIGURATION；设备 handler 的配置状态与 USB/IP 重连一致
+            // 不在此复位（再次 SET_CONFIGURATION 会重置 alt/halt）
+            SPDLOG_INFO("raw-gadget: USB 总线复位");
+            teardown_endpoints([](const EndpointRuntime &) { return true; });
+            current_configuration_ = 0;
+            break;
+        case USB_RAW_EVENT_DISCONNECT:
+            SPDLOG_INFO("raw-gadget: 主机断开");
+            teardown_endpoints([](const EndpointRuntime &) { return true; });
+            current_configuration_ = 0;
+            break;
+        case USB_RAW_EVENT_SUSPEND:
+        case USB_RAW_EVENT_RESUME:
+            break;
+        default:
+            SPDLOG_DEBUG("raw-gadget: 未知事件 {}", type);
+            break;
+    }
+}
+
+void Gadget::handle_control(const usb_ctrlrequest &ctrl) {
+    const SetupPacket setup{
+            .request_type = ctrl.bRequestType,
+            .request = ctrl.bRequest,
+            .value = le16toh(ctrl.wValue),
+            .index = le16toh(ctrl.wIndex),
+            .length = le16toh(ctrl.wLength),
+    };
+    // wLength>0 且方向为 IN 才有 IN 数据阶段；wLength==0 只有状态阶段（按 OUT 走）
+    const bool in_stage = !setup.is_out();
+
+    std::vector<std::uint8_t> out_data;
+    if (!in_stage && setup.length != 0) {
+        // OUT 数据阶段：数据在 UDC 里，必须先取出来才能交给设备。EP0_READ 在
+        // 取完数据时一并完成状态阶段，所以这笔请求如果设备随后判定 STALL，
+        // 已经无法再通知主机（raw-gadget 的接口限制，见类注释）
+        out_data.resize(setup.length);
+        const int got = ep0_io(false, out_data.data(), setup.length);
+        if (got < 0) {
+            if (got != -EINTR) {
+                SPDLOG_ERROR("EP0 OUT 数据阶段读取失败：{}", std::strerror(-got));
+            }
+            return;
+        }
+        out_data.resize(static_cast<std::size_t>(got));
+    }
+
+    const std::uint32_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    auto pending = register_pending(id, setup.calc_ep0_address(), nullptr);
+    if (!pending) {
+        return; // 正在停止
+    }
+
+    TransferRequest request{};
+    request.id = id;
+    request.endpoint = setup.calc_ep0_address();
+    request.transfer_buffer_length = static_cast<std::uint32_t>(out_data.size());
+    request.setup = setup;
+
+    const UsbEndpoint &ep = request.endpoint == 0x80 ? device_->ep0_in : device_->ep0_out;
+    MemoryTransferSource source(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(out_data.data()), out_data.size()));
+    const auto submit_ec = submit_to_device(request, source, ep);
+    if (submit_ec) {
+        remove_pending(id);
+        SPDLOG_ERROR("控制请求 0x{:02x} 处理失败：{}", setup.request, submit_ec.message());
+        ep0_stall();
+        return;
+    }
+
+    TransferCompletion completion;
+    if (!wait_completion(pending, completion)) {
+        return; // stop() 打断
+    }
+
+    if (completion.status != 0) {
+        if (in_stage || setup.length == 0) {
+            ep0_stall();
+        }
+        else {
+            // 数据与状态阶段已经由上面的 EP0_READ 完成，只能记日志
+            SPDLOG_WARN("OUT 数据阶段的控制请求 0x{:02x} 被设备拒绝（{}），"
+                        "但状态阶段已由 UDC 完成，无法再回 STALL",
+                        setup.request, static_cast<std::int32_t>(completion.status));
+        }
+        return;
+    }
+
+    if (in_stage) {
+        data_type data;
+        error_code read_ec;
+        read_completion_data(completion, data, read_ec);
+        if (read_ec) {
+            SPDLOG_ERROR("读取控制完成数据失败：{}", read_ec.message());
+            ep0_stall();
+            return;
+        }
+        if (data.size() > setup.length) {
+            data.resize(setup.length);
+        }
+        if (ep0_io(true, data.data(), static_cast<std::uint32_t>(data.size())) < 0) {
+            SPDLOG_DEBUG("EP0 IN 数据阶段写回失败");
+            return;
+        }
+    }
+    else if (setup.length == 0) {
+        // 无数据阶段的 OUT（SET_CONFIGURATION/SET_INTERFACE 等）：必须在
+        // 完成状态阶段之前让新配置在 UDC 上生效。USB 2.0 §9.4.7 要求设备
+        // 在状态阶段返回时配置已应用；否则主机紧接着提交的数据请求会落到
+        // 尚未启用的端点上，dummy_hcd 回 -EPROTO（libusb 报 EIO）
+        apply_standard_endpoint_changes(setup);
+        // 用零长度 EP0_READ 完成状态阶段
+        if (ep0_io(false, nullptr, 0) < 0) {
+            SPDLOG_DEBUG("EP0 状态阶段完成失败");
+        }
+        return;
+    }
+    // OUT 带数据：状态阶段已随 EP0_READ 完成
+
+    apply_standard_endpoint_changes(setup);
+}
+
+void Gadget::apply_standard_endpoint_changes(const SetupPacket &setup) {
+    if (setup.calc_request_type() != static_cast<std::uint8_t>(RequestType::Standard)) {
+        return;
+    }
+    const auto request = static_cast<StandardRequest>(setup.request);
+    const auto recipient = static_cast<RequestRecipient>(setup.calc_recipient());
+
+    if (request == StandardRequest::SetConfiguration && recipient == RequestRecipient::Device) {
+        // 设备侧已经把接口 alt/halt 复位到默认值，这里只同步 UDC 端点
+        current_configuration_ = static_cast<std::uint8_t>(setup.value & 0xFF);
+        rebuild_endpoints();
+        if (current_configuration_ != 0) {
+            if (::ioctl(fd_, USB_RAW_IOCTL_CONFIGURE, 0) < 0) {
+                SPDLOG_DEBUG("USB_RAW_IOCTL_CONFIGURE 失败：{}", std::strerror(errno));
+            }
+            if (::ioctl(fd_, USB_RAW_IOCTL_VBUS_DRAW, options_.max_power_ma / 2) < 0) {
+                SPDLOG_DEBUG("USB_RAW_IOCTL_VBUS_DRAW 失败：{}", std::strerror(errno));
+            }
+        }
+        return;
+    }
+    if (request == StandardRequest::SetInterface && recipient == RequestRecipient::Interface) {
+        rebuild_interface_endpoints(static_cast<std::uint8_t>(setup.index & 0xFF));
+        return;
+    }
+    if ((request == StandardRequest::SetFeature || request == StandardRequest::ClearFeature) &&
+        recipient == RequestRecipient::Endpoint && setup.value == endpoint_halt_selector) {
+        update_udc_halt(static_cast<std::uint8_t>(setup.index), request == StandardRequest::SetFeature);
+    }
+}
+
+void Gadget::rebuild_endpoints() {
+    teardown_endpoints([](const EndpointRuntime &) { return true; });
+    if (current_configuration_ == 0) {
+        return;
+    }
+    for (auto &intf: device_->interfaces) {
+        for (const auto &endpoint: intf.current_endpoints()) {
+            if (!endpoint.is_ep0()) {
+                enable_endpoint(endpoint, intf.interface_number);
+            }
+        }
+    }
+}
+
+void Gadget::rebuild_interface_endpoints(std::uint8_t interface_number) {
+    teardown_endpoints([interface_number](const EndpointRuntime &runtime) {
+        return runtime.interface_number == interface_number;
+    });
+    if (current_configuration_ == 0) {
+        return;
+    }
+    const auto it = std::find_if(device_->interfaces.begin(), device_->interfaces.end(),
+                                 [interface_number](const UsbInterface &intf) {
+                                     return intf.interface_number == interface_number;
+                                 });
+    if (it == device_->interfaces.end()) {
+        return;
+    }
+    for (const auto &endpoint: it->current_endpoints()) {
+        if (!endpoint.is_ep0()) {
+            enable_endpoint(endpoint, interface_number);
+        }
+    }
+}
+
+void Gadget::enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t interface_number) {
+    if (endpoint.max_packet_size == 0) {
+        SPDLOG_ERROR("端点 0x{:02x} 的 wMaxPacketSize 为 0，UDC 无法启用", endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+
+    usb_endpoint_descriptor desc{};
+    desc.bLength = USB_DT_ENDPOINT_SIZE;
+    desc.bDescriptorType = USB_DT_ENDPOINT;
+    desc.bEndpointAddress = endpoint.address;
+    desc.bmAttributes = endpoint.attributes;
+    desc.wMaxPacketSize = htole(endpoint.max_packet_size);
+    desc.bInterval = endpoint.interval;
+
+    const int handle = ::ioctl(fd_, USB_RAW_IOCTL_EP_ENABLE, &desc);
+    if (handle < 0) {
+        SPDLOG_ERROR("启用端点 0x{:02x}（类型 {}，{} 字节）失败：{}", endpoint.address,
+                     endpoint.attributes & 0x03, endpoint.max_packet_size, std::strerror(errno));
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+
+    auto runtime = std::make_unique<EndpointRuntime>();
+    runtime->endpoint = endpoint;
+    runtime->interface_number = interface_number;
+    runtime->handle = handle;
+    auto *raw = runtime.get();
+    if (endpoint.is_in()) {
+        runtime->worker = std::thread([this, raw] { run_in_worker(raw); });
+    }
+    else {
+        runtime->worker = std::thread([this, raw] { run_out_worker(raw); });
+    }
+    endpoints_.push_back(std::move(runtime));
+    SPDLOG_DEBUG("raw-gadget: 启用端点 0x{:02x}（handle {}）", endpoint.address, handle);
+}
+
+void Gadget::teardown_endpoints(const std::function<bool(const EndpointRuntime &)> &selected) {
+    std::vector<std::uint8_t> addresses;
+    {
+        std::lock_guard lock(pending_mutex_);
+        for (auto &runtime: endpoints_) {
+            if (selected(*runtime)) {
+                runtime->stop.store(true, std::memory_order_release);
+                addresses.push_back(runtime->endpoint.address);
+            }
+        }
+    }
+    // 与 register_pending 共用 pending_mutex_：要么 worker 先登记（这里能扫到），
+    // 要么它看到 stop 标志后拒绝登记，不存在漏唤醒
+    abort_pending(addresses);
+
+    for (auto &runtime: endpoints_) {
+        if (!selected(*runtime)) {
+            continue;
+        }
+        runtime->halt_cv.notify_all();
+        if (runtime->worker.joinable()) {
+            // worker 阻塞在 EP_READ/EP_WRITE 上时只能靠取消信号让 ioctl 返回
+            ::pthread_cancel(runtime->worker.native_handle());
+            runtime->worker.join();
+        }
+        if (runtime->handle >= 0 && fd_ >= 0) {
+            if (::ioctl(fd_, USB_RAW_IOCTL_EP_DISABLE, runtime->handle) < 0) {
+                SPDLOG_DEBUG("禁用端点 0x{:02x} 失败：{}", runtime->endpoint.address, std::strerror(errno));
+            }
+        }
+        runtime->handle = -1;
+    }
+    std::erase_if(endpoints_, [&selected](const std::unique_ptr<EndpointRuntime> &runtime) {
+        return selected(*runtime);
+    });
+}
+
+void Gadget::halt_endpoint(EndpointRuntime &runtime) {
+    if (::ioctl(fd_, USB_RAW_IOCTL_EP_SET_HALT, runtime.handle) < 0 && errno != EAGAIN) {
+        SPDLOG_DEBUG("端点 0x{:02x} SET_HALT 失败：{}", runtime.endpoint.address, std::strerror(errno));
+    }
+    {
+        std::lock_guard lock(runtime.halt_mutex);
+        runtime.halted = true;
+    }
+}
+
+void Gadget::wait_while_halted(EndpointRuntime *runtime) {
+    std::unique_lock lock(runtime->halt_mutex);
+    runtime->halt_cv.wait(lock, [&] {
+        return !runtime->halted || runtime->stop.load(std::memory_order_acquire) ||
+               stopping_.load(std::memory_order_acquire);
+    });
+}
+
+void Gadget::update_udc_halt(std::uint8_t address, bool halt) {
+    const auto it = std::find_if(endpoints_.begin(), endpoints_.end(),
+                                 [address](const std::unique_ptr<EndpointRuntime> &runtime) {
+                                     return runtime->endpoint.address == address;
+                                 });
+    if (it == endpoints_.end()) {
+        return;
+    }
+    auto &runtime = **it;
+    if (halt) {
+        halt_endpoint(runtime);
+    }
+    else {
+        {
+            std::lock_guard lock(runtime.halt_mutex);
+            runtime.halted = false;
+        }
+        runtime.halt_cv.notify_all();
+        if (::ioctl(fd_, USB_RAW_IOCTL_EP_CLEAR_HALT, runtime.handle) < 0) {
+            SPDLOG_DEBUG("端点 0x{:02x} CLEAR_HALT 失败：{}", address, std::strerror(errno));
+        }
+    }
+}
+
+void Gadget::run_in_worker(EndpointRuntime *runtime) {
+    disable_cancellation();
+    const UsbEndpoint endpoint = runtime->endpoint;
+    const auto request_length =
+            std::max<std::uint32_t>(endpoint.max_packet_size, min_in_request_length);
+    std::vector<std::uint8_t> io_storage;
+
+    while (!runtime->stop.load(std::memory_order_acquire) &&
+           !stopping_.load(std::memory_order_acquire)) {
+        // 设备侧把端点判定为 STALL 后挂起，等主机 CLEAR_FEATURE(HALT)
+        wait_while_halted(runtime);
+        if (runtime->stop.load(std::memory_order_acquire) ||
+            stopping_.load(std::memory_order_acquire)) {
+            break;
+        }
+
+        // 合成一个主机 IN 请求：raw-gadget 只在设备主动 EP_WRITE 时才有数据
+        // 上的动作，没有“主机提交 IN URB”的事件。设备没数据时请求会挂在
+        // 通道里，总线上表现为 NAK，与真实主机不停重提交 IN 等价
+        const auto id = next_id_.fetch_add(1, std::memory_order_relaxed);
+        auto pending = register_pending(id, endpoint.address, runtime);
+        if (!pending) {
+            break;
+        }
+
+        TransferRequest request{};
+        request.id = id;
+        request.endpoint = endpoint.address;
+        request.transfer_buffer_length = request_length;
+        MemoryTransferSource source;
+        const auto submit_ec = submit_to_device(request, source, endpoint);
+        if (submit_ec) {
+            remove_pending(id);
+            SPDLOG_ERROR("IN 端点 0x{:02x} 提交失败：{}", endpoint.address, submit_ec.message());
+            break;
+        }
+
+        TransferCompletion completion;
+        if (!wait_completion(pending, completion)) {
+            if (runtime->stop.load(std::memory_order_acquire) ||
+                stopping_.load(std::memory_order_acquire)) {
+                break;
+            }
+            continue;
+        }
+
+        const auto status = static_cast<std::int32_t>(completion.status);
+        if (status != 0) {
+            if (status == static_cast<std::int32_t>(UrbStatusType::StatusEPIPE)) {
+                halt_endpoint(*runtime);
+                continue;
+            }
+            SPDLOG_DEBUG("IN 端点 0x{:02x} 完成状态 {}", endpoint.address, status);
+            continue;
+        }
+
+        data_type data;
+        error_code read_ec;
+        read_completion_data(completion, data, read_ec);
+        if (read_ec) {
+            SPDLOG_ERROR("读取 IN 完成数据失败：{}", read_ec.message());
+            break;
+        }
+        const bool zero = !data.empty() && data.size() % endpoint.max_packet_size == 0;
+        io_storage.resize(sizeof(usb_raw_ep_io) + data.size());
+        if (!data.empty()) {
+            std::memcpy(io_data(io_storage), data.data(), data.size());
+        }
+        const int sent = ep_io(true, runtime->handle, io_storage,
+                               static_cast<std::uint32_t>(data.size()), zero);
+        if (sent < 0) {
+            if (sent == -EINTR || sent == -ESHUTDOWN) {
+                break;
+            }
+            SPDLOG_ERROR("IN 端点 0x{:02x} 写出失败：{}", endpoint.address, std::strerror(-sent));
+            break;
+        }
+    }
+}
+
+void Gadget::run_out_worker(EndpointRuntime *runtime) {
+    disable_cancellation();
+    const UsbEndpoint endpoint = runtime->endpoint;
+    // 缓冲必须是 wMaxPacketSize 的整数倍：设备请求以非整包长度结束后，
+    // dummy_hcd 会以 EOVERFLOW 提前结束主机 URB（对主机是短写）
+    const auto packet = static_cast<std::size_t>(endpoint.max_packet_size);
+    const auto raw_size = std::max(min_out_buffer_length, packet);
+    const auto buffer_length = raw_size - raw_size % packet;
+    // 内核把 EP_READ 的数据直接写进 storage 的数据区，交给设备侧时不再拷贝
+    std::vector<std::uint8_t> io_storage(sizeof(usb_raw_ep_io) + buffer_length);
+    std::uint8_t *buffer = io_data(io_storage);
+
+    while (!runtime->stop.load(std::memory_order_acquire) &&
+           !stopping_.load(std::memory_order_acquire)) {
+        const int got = ep_io(false, runtime->handle, io_storage,
+                              static_cast<std::uint32_t>(buffer_length), false);
+        if (got < 0) {
+            if (got == -EINTR || got == -ESHUTDOWN) {
+                break;
+            }
+            SPDLOG_ERROR("OUT 端点 0x{:02x} 读取失败：{}", endpoint.address, std::strerror(-got));
+            break;
+        }
+
+        const auto id = next_id_.fetch_add(1, std::memory_order_relaxed);
+        TransferRequest request{};
+        request.id = id;
+        request.endpoint = endpoint.address;
+        request.transfer_buffer_length = static_cast<std::uint32_t>(got);
+        MemoryTransferSource source(std::span<const std::byte>(
+                reinterpret_cast<const std::byte *>(buffer), static_cast<std::size_t>(got)));
+        const auto submit_ec = submit_to_device(request, source, endpoint);
+        if (submit_ec) {
+            SPDLOG_ERROR("OUT 端点 0x{:02x} 处理失败：{}", endpoint.address, submit_ec.message());
+            break;
+        }
+        // OUT 完成没有等待者：数据阶段主机已经 ACK，状态只能丢弃
+    }
+}
+
+std::shared_ptr<Gadget::PendingCompletion> Gadget::register_pending(std::uint32_t id,
+                                                                   std::uint8_t endpoint,
+                                                                   const EndpointRuntime *runtime) {
+    auto pending = std::make_shared<PendingCompletion>();
+    pending->endpoint = endpoint;
+    std::lock_guard lock(pending_mutex_);
+    if (stopping_.load(std::memory_order_acquire) ||
+        (runtime && runtime->stop.load(std::memory_order_acquire))) {
+        return nullptr;
+    }
+    pending_.emplace(id, pending);
+    return pending;
+}
+
+void Gadget::remove_pending(std::uint32_t id) {
+    std::lock_guard lock(pending_mutex_);
+    pending_.erase(id);
+}
+
+bool Gadget::wait_completion(const std::shared_ptr<PendingCompletion> &pending,
+                             TransferCompletion &completion) {
+    std::unique_lock lock(pending->mutex);
+    pending->cv.wait(lock, [&pending] { return pending->done || pending->aborted; });
+    if (!pending->done) {
+        return false;
+    }
+    completion = std::move(pending->completion);
+    return true;
+}
+
+void Gadget::abort_pending(const std::vector<std::uint8_t> &endpoints) {
+    std::vector<std::shared_ptr<PendingCompletion>> aborted;
+    std::vector<std::uint32_t> ids;
+    {
+        std::lock_guard lock(pending_mutex_);
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            const bool match = endpoints.empty() ||
+                               std::find(endpoints.begin(), endpoints.end(), it->second->endpoint) !=
+                                       endpoints.end();
+            if (!match) {
+                ++it;
+                continue;
+            }
+            ids.push_back(it->first);
+            aborted.push_back(std::move(it->second));
+            it = pending_.erase(it);
+        }
+    }
+    for (auto &pending: aborted) {
+        {
+            std::lock_guard lock(pending->mutex);
+            pending->aborted = true;
+        }
+        pending->cv.notify_all();
+    }
+    // 让设备侧把还挂在通道里的合成 IN 请求撤掉（同步取消，不会再产生完成）
+    if (!ids.empty() && device_ && device_->handler) {
+        for (auto id: ids) {
+            device_->handler->cancel_transfer(id, 0);
+        }
+    }
+}
+
+void Gadget::on_completion(TransferCompletion &&completion) {
+    std::shared_ptr<PendingCompletion> pending;
+    {
+        std::lock_guard lock(pending_mutex_);
+        const auto it = pending_.find(completion.id);
+        if (it == pending_.end()) {
+            // OUT 端点没有等待者：数据阶段主机已经 ACK，状态无法再回报；
+            // 控制/IN 的完成在等待方取消后到达也走这里
+            if (completion.status != 0) {
+                SPDLOG_TRACE("丢弃无人等待的完成 id={} status={}", completion.id,
+                             static_cast<std::int32_t>(completion.status));
+            }
+            return;
+        }
+        pending = it->second;
+        pending_.erase(it);
+    }
+    {
+        std::lock_guard lock(pending->mutex);
+        if (pending->aborted) {
+            return;
+        }
+        pending->completion = std::move(completion);
+        pending->done = true;
+    }
+    pending->cv.notify_one();
+}
+
+void Gadget::request_stop() {
+    stop_requested_.store(true, std::memory_order_release);
+}
+
+usbipdcpp::error_code Gadget::submit_to_device(const TransferRequest &request, TransferSource &source,
+                                               const UsbEndpoint &endpoint) {
+    // 设备 handler 假设 URB 按顺序到达（与 USB/IP 的单个收包线程一致），
+    // 多个端点 worker 与事件线程并发提交必须串行化
+    std::lock_guard lock(submit_mutex_);
+    error_code ec;
+    device_->handler->receive_urb(request, source, endpoint, ec);
+    return ec;
+}
+
+int Gadget::ep0_io(bool write, std::uint8_t *data, std::uint32_t length) {
+    ep0_storage_.resize(sizeof(usb_raw_ep_io) + length);
+    auto *io = io_header(ep0_storage_);
+    io->ep = 0;
+    io->flags = 0;
+    io->length = length;
+    if (write && length != 0) {
+        std::memcpy(io->data, data, length);
+    }
+
+    begin_interruptible_ioctl();
+    int ret = ::ioctl(fd_, write ? USB_RAW_IOCTL_EP0_WRITE : USB_RAW_IOCTL_EP0_READ, io);
+    const int ioctl_error = errno;
+    end_interruptible_ioctl();
+    errno = ioctl_error;
+    if (ret < 0) {
+        return -errno;
+    }
+    if (!write && ret > 0) {
+        std::memcpy(data, io->data, std::min<std::size_t>(static_cast<std::size_t>(ret), length));
+    }
+    return ret;
+}
+
+int Gadget::ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
+                  bool zero) {
+    auto *io = io_header(storage);
+    io->ep = static_cast<std::uint16_t>(handle);
+    io->flags = zero ? USB_RAW_IO_FLAGS_ZERO : 0;
+    io->length = length;
+
+    begin_interruptible_ioctl();
+    int ret = ::ioctl(fd_, write ? USB_RAW_IOCTL_EP_WRITE : USB_RAW_IOCTL_EP_READ, io);
+    const int ioctl_error = errno;
+    end_interruptible_ioctl();
+    errno = ioctl_error;
+    if (ret < 0) {
+        return -errno;
+    }
+    return ret;
+}
+
+int Gadget::ep0_stall() {
+    if (fd_ < 0) {
+        return -EBADF;
+    }
+    if (::ioctl(fd_, USB_RAW_IOCTL_EP0_STALL, 0) < 0) {
+        // 已经提交过请求或没有待处理请求时内核回 EBUSY，不视为致命
+        const int error = errno;
+        SPDLOG_DEBUG("EP0 STALL 失败：{}", std::strerror(error));
+        return -error;
+    }
+    return 0;
+}
+
+usbipdcpp::error_code Gadget::validate_endpoints(const std::vector<EndpointInfo> &udc_endpoints) const {
+    struct Need {
+        std::uint8_t address;
+        std::uint8_t attributes;
+        std::uint16_t max_packet;
+    };
+    std::vector<Need> needs;
+    for (const auto &intf: device_->interfaces) {
+        for (const auto &alt: intf.endpoints) {
+            for (const auto &endpoint: alt) {
+                if (endpoint.is_ep0()) {
+                    continue;
+                }
+                const bool exists = std::any_of(needs.begin(), needs.end(), [&endpoint](const Need &need) {
+                    return need.address == endpoint.address;
+                });
+                if (!exists) {
+                    needs.push_back({endpoint.address, endpoint.attributes, endpoint.max_packet_size});
+                }
+            }
+        }
+    }
+
+    std::vector<bool> used(udc_endpoints.size(), false);
+    for (const auto &need: needs) {
+        const auto type = static_cast<EndpointAttributes>(need.attributes & 0x03);
+        const bool in = (need.address & 0x80) != 0;
+        if (type == EndpointAttributes::Isochronous) {
+            SPDLOG_ERROR("raw-gadget 不支持等时端点 0x{:02x}（内核无法表达等时包描述符）",
+                         need.address);
+            return std::make_error_code(std::errc::operation_not_supported);
+        }
+        if (need.max_packet == 0) {
+            SPDLOG_ERROR("端点 0x{:02x} 的 wMaxPacketSize 为 0", need.address);
+            return make_error_code(ErrorType::INVALID_ARG);
+        }
+
+        int matched = -1;
+        for (std::size_t i = 0; i < udc_endpoints.size(); ++i) {
+            const auto &udc_endpoint = udc_endpoints[i];
+            if (used[i] || !udc_endpoint.supports(type, in, need.max_packet)) {
+                continue;
+            }
+            if (!udc_endpoint.address_is_assignable &&
+                udc_endpoint.number == (need.address & 0x7F)) {
+                // 固定编号的端点优先精确匹配；EP_ENABLE 也是先按编号找
+                matched = static_cast<int>(i);
+                break;
+            }
+            if (matched < 0) {
+                matched = static_cast<int>(i);
+            }
+        }
+        if (matched < 0) {
+            SPDLOG_ERROR("UDC {} 上没有能承载端点 0x{:02x}（类型 {}，{}，{} 字节）的端点；"
+                         "请先 query_endpoints() 查 UDC 支持哪些端点再创建设备",
+                         options_.udc.udc_name, need.address, static_cast<int>(type),
+                         in ? "IN" : "OUT", need.max_packet);
+            return std::make_error_code(std::errc::operation_not_supported);
+        }
+        used[static_cast<std::size_t>(matched)] = true;
+    }
+    return {};
+}
+
+void Gadget::close_device() {
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+} // namespace usbipdcpp::raw_gadget

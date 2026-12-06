@@ -81,6 +81,13 @@ option(
 option(USBIPDCPP_BUILD_VIRTUAL_DEVICE "Build virtual device component" ON)
 option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build libusb component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)
+# raw-gadget 依赖内核 uapi（linux/usb/raw_gadget.h），只在 Linux 构建
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(USBIPDCPP_BUILD_RAW_GADGET_DEFAULT ON)
+else ()
+    set(USBIPDCPP_BUILD_RAW_GADGET_DEFAULT OFF)
+endif ()
+option(USBIPDCPP_BUILD_RAW_GADGET "Build raw-gadget transport (Linux only)" ${USBIPDCPP_BUILD_RAW_GADGET_DEFAULT})
 option(USBIPDCPP_BUILD_TESTS "Build tests" ${IS_TOP_LEVEL})
 option(USBIPDCPP_BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
 option(USBIPDCPP_BUILD_SHARED_LIBS "Build as shared library (recommended for LGPL compliance)" ON)
@@ -147,6 +154,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
 endif ()
 file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
 file(GLOB LOOPBACK_SRC_FILES CONFIGURE_DEPENDS src/transport/loopback/*.cpp)
+file(GLOB RAW_GADGET_SRC_FILES CONFIGURE_DEPENDS src/transport/raw_gadget/*.cpp)
 
 # 控制编译动态库还是静态库
 set(LIB_TYPE STATIC)
@@ -224,6 +232,17 @@ if (USBIPDCPP_BUILD_LOOPBACK)
     target_include_directories(${PROJECT_NAME}_loopback PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif ()
 
+# raw-gadget 传输：Linux 用户态 UDC，把虚拟设备直接枚举到本机总线
+if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(${PROJECT_NAME}_raw_gadget ${LIB_TYPE} ${RAW_GADGET_SRC_FILES})
+    set_target_properties(${PROJECT_NAME}_raw_gadget PROPERTIES EXPORT_NAME raw_gadget)
+    if (USBIPDCPP_BUILD_SHARED_LIBS)
+        target_compile_definitions(${PROJECT_NAME}_raw_gadget PRIVATE USBIPDCPP_RAW_GADGET_EXPORTS)
+    endif ()
+    target_link_libraries(${PROJECT_NAME}_raw_gadget PUBLIC ${PROJECT_NAME}_core)
+    target_include_directories(${PROJECT_NAME}_raw_gadget PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endif ()
+
 # 虚拟设备库：只依赖核心库（设备模型），不依赖任何传输
 if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
     add_library(${PROJECT_NAME}_virtual_device ${LIB_TYPE} ${VIRTUAL_DEVICE_SRC_FILES} ${VIRTUAL_DEVICE_DEVICES_SRC_FILES} ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES} ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES} ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES} ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
@@ -280,6 +299,9 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_loopback)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_loopback)
     endif ()
+    if (TARGET ${PROJECT_NAME}_raw_gadget)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_raw_gadget)
+    endif ()
     if (TARGET ${PROJECT_NAME}_virtual_device)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_virtual_device)
     endif ()
@@ -298,29 +320,38 @@ if (IS_TOP_LEVEL)
     else ()
         set(LOOPBACK_HEADER_EXCLUDE PATTERN "loopback" EXCLUDE)
     endif ()
+    if (USBIPDCPP_BUILD_RAW_GADGET AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(RAW_GADGET_HEADER_EXCLUDE)
+    else ()
+        set(RAW_GADGET_HEADER_EXCLUDE PATTERN "raw_gadget" EXCLUDE)
+    endif ()
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
-                    ${LOOPBACK_HEADER_EXCLUDE})
+                    ${LOOPBACK_HEADER_EXCLUDE}
+                    ${RAW_GADGET_HEADER_EXCLUDE})
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
-                    ${LOOPBACK_HEADER_EXCLUDE})
+                    ${LOOPBACK_HEADER_EXCLUDE}
+                    ${RAW_GADGET_HEADER_EXCLUDE})
         endif ()
     else ()
         if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "device" EXCLUDE
                     PATTERN "usbipdcpp_device.h" EXCLUDE
-                    ${LOOPBACK_HEADER_EXCLUDE})
+                    ${LOOPBACK_HEADER_EXCLUDE}
+                    ${RAW_GADGET_HEADER_EXCLUDE})
         else ()
             install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
                     PATTERN "device" EXCLUDE
                     PATTERN "usbipdcpp_device.h" EXCLUDE
                     PATTERN "host" EXCLUDE
                     PATTERN "LibusbServer.h" EXCLUDE
-                    ${LOOPBACK_HEADER_EXCLUDE})
+                    ${LOOPBACK_HEADER_EXCLUDE}
+                    ${RAW_GADGET_HEADER_EXCLUDE})
         endif ()
     endif ()
 
@@ -345,6 +376,14 @@ if (IS_TOP_LEVEL)
     )
     if (TARGET ${PROJECT_NAME}_loopback)
         install(TARGETS ${PROJECT_NAME}_loopback
+                EXPORT ${PROJECT_NAME}Targets
+                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        )
+    endif ()
+    if (TARGET ${PROJECT_NAME}_raw_gadget)
+        install(TARGETS ${PROJECT_NAME}_raw_gadget
                 EXPORT ${PROJECT_NAME}Targets
                 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
                 LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

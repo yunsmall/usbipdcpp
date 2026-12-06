@@ -1,7 +1,11 @@
 # e2e 端到端测试
 
-本目录的测试脚本在 WSL2（Ubuntu）中运行：启动 mock 服务器 → 本地 usbip 客户端
-attach → 验证虚拟设备行为（网络/串口/块设备/HID/音频/视频）。
+本目录的测试脚本在 WSL2（Ubuntu）中运行：启动设备 → 用系统主机栈连接 →
+验证虚拟设备行为（网络/串口/块设备/HID/音频/视频）。
+
+默认传输是 USB/IP（mock 服务器 + `usbip attach`）。`test_keyboard.sh` 和
+`test_pipe.sh` 也可以用 `E2E_TRANSPORT=raw-gadget` 跑：设备经 raw-gadget
+直接枚举到本机 dummy_hcd，不经过网络和 attach（见下文）。
 
 > **建议**：有条件者尽量在虚拟机里跑这套测试（WSL2 的 /dev 里直接就有
 > Windows 的物理硬盘，一样可能造成破坏），避免测试中的设备枚举、网络改动、
@@ -51,6 +55,29 @@ bash tests/e2e/linux/run_all.sh
 - 脚本假设能访问本机端口 53240（可用 `PORT` 环境变量覆盖）
 - mock 服务器二进制默认从 `build_wsl2/` 找（可用 `BUILD_DIR` 环境变量覆盖，
   如 `BUILD_DIR=/path/to/build_wsl2_asan bash tests/e2e/linux/test_msc.sh`）
+
+## raw-gadget 传输
+
+`E2E_TRANSPORT=raw-gadget` 时，`test_keyboard.sh` / `test_pipe.sh` 改用
+`raw_gadget_keyboard` / `raw_gadget_pipe` 示例：设备通过 Linux raw-gadget
+直接枚举到本机 UDC（dummy_hcd），没有端口、没有 `usbip attach`。
+
+```bash
+sudo modprobe dummy_hcd raw_gadget
+ls /sys/class/udc                    # 应有 dummy_udc.0
+ls -l /dev/raw-gadget                # 默认 root 0660/0600
+
+# 需要 root：/dev/raw-gadget 默认只有 root 能打开
+sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+```
+
+- UDC 名可用 `RAW_GADGET_UDC`（默认 `dummy_udc.0`）、驱动名用
+  `RAW_GADGET_DRIVER`（默认 `dummy_udc`）覆盖
+- 只适用于提供 raw-gadget 变体示例的设备（当前是键盘和通用管道）；
+  UVC/UAC 用不了——dummy_hcd 不提供 ISO 端点
+- `test_pipe.sh` 在 raw-gadget 模式下跳过 `usbip port` 断言，数据面仍由
+  pyusb 通过 usbfs 验证（设备在 dummy_hcd 总线上，主机栈会枚举它）
 
 ## 测试中禁止做的事
 
@@ -104,14 +131,14 @@ bash tests/e2e/linux/run_all.sh
 | test_msc.sh | U 盘 | lsblk+dmesg 双路确认新盘 → 大小校验 → 扇区 100 写读 cmp |
 | test_msc_usb3.sh | U 盘（SuperSpeed） | mock_msc --super → speed=5000/bcdUSB=3.00 → 大小校验 → 只读 8 扇区 |
 | test_msc_interrupt.sh | U 盘写入中断 | 写块设备时直接 detach，服务器不崩溃、端口继续监听，重新 attach 后可读写 |
-| test_keyboard.sh | HID 键盘 | evtest 捕获 KEY_A 事件 |
+| test_keyboard.sh | HID 键盘 | evtest 捕获 KEY_A 事件；支持 `E2E_TRANSPORT=raw-gadget` |
 | test_keyboard_led.sh | HID 键盘 LED | 主机写 capslock brightness → SET_REPORT(Output) → 服务器侧 LED 状态变化 |
 | test_mouse.sh | HID 鼠标 | evtest 捕获 REL 移动事件 |
 | test_absolute_mouse.sh | HID 绝对坐标鼠标 | 默认只验证枚举；`HID_EVENTS=1` 时发送移动并捕获 EV_ABS（事件只进 WSL 虚拟机，不影响 Windows；裸机 Linux 上跑会影响本机光标） |
 | test_gamepad.sh | HID 手柄 | evtest 捕获手柄事件 |
 | test_gamepad_out.sh | HID 手柄震动输出 | 主机写 hidraw（HID Output 报告）→ 内核经中断 OUT 端点下发 → 服务器侧马达强度变化。震动报告是厂商自定义 usage page，内核不注册力反馈（FF）设备，hidraw 是下发这类 Output 报告的系统标准通道 |
 | test_cdc_throttle.sh | 串口（节流） | ttyACM 计数上报 |
-| test_pipe.sh | vendor 管道 | pyusb bulk OUT→IN 回显 + 周期发送日志 |
+| test_pipe.sh | vendor 管道 | pyusb bulk OUT→IN 回显 + 周期发送日志；支持 `E2E_TRANSPORT=raw-gadget` |
 | test_audio.sh | UAC 麦克风 | arecord 实际录音 2 秒 |
 | test_audio_rates.sh | UAC 采样率切换 | 48k/44.1k 来回切换录音，音调校验 440Hz |
 | test_speaker.sh | UAC 扬声器 | aplay 播 440Hz 正弦波，收流 WAV 频率/峰谷数内容级比对 |
