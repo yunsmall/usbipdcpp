@@ -32,6 +32,7 @@ struct USBIPDCPP_LIBUSB_API HostDeviceOptions {
 /// make_host_device 的失败原因
 enum class HostDeviceError {
     None,
+    NotFound,         ///< 按 busid 查找时设备不存在（make_host_device 不会返回）
     InvalidDevice,    ///< 空设备指针或非法 fd
     OpenFailed,       ///< libusb_wrap_sys_device 失败（fd 模式）
     DescriptorFailed, ///< 读取设备描述符失败

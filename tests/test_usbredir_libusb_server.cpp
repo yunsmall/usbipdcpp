@@ -45,7 +45,7 @@ TEST(TestUsbredirLibusbServer, UnknownBusidIsRejected) {
     LibusbServer server;
     HostDeviceError err = HostDeviceError::None;
     EXPECT_FALSE(server.set_device_by_busid("9999-999", err));
-    EXPECT_EQ(err, HostDeviceError::InvalidDevice);
+    EXPECT_EQ(err, HostDeviceError::NotFound);
     EXPECT_FALSE(server.is_running());
 }
 

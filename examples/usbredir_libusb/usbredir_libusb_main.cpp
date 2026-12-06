@@ -45,6 +45,8 @@ const char *host_device_error_name(HostDeviceError err) {
     switch (err) {
         case HostDeviceError::None:
             return "none";
+        case HostDeviceError::NotFound:
+            return "device not found";
         case HostDeviceError::InvalidDevice:
             return "invalid device";
         case HostDeviceError::OpenFailed:

@@ -30,7 +30,7 @@ public:
         auto *native = libusb::find_by_busid(busid);
         if (!native) {
             SPDLOG_WARN("usbredir: 未找到 busid 为 {} 的设备", busid);
-            err = libusb::HostDeviceError::InvalidDevice;
+            err = libusb::HostDeviceError::NotFound;
             return false;
         }
         auto created = libusb::make_host_device(native, {}, err);

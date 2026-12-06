@@ -165,6 +165,7 @@ DeviceOperationResult LibusbServer::bind_host_device(libusb_device *dev) {
                 SPDLOG_WARN("无法获取设备当前的配置描述符");
                 return DeviceOperationResult::GetConfigFailed;
             case HostDeviceError::InvalidDevice:
+            case HostDeviceError::NotFound: // make_host_device 不产生
             case HostDeviceError::OpenFailed:
             case HostDeviceError::None:
                 return DeviceOperationResult::DeviceOpenFailed;
@@ -205,6 +206,7 @@ DeviceOperationResult LibusbServer::bind_host_device_with_wrapped_fd(intptr_t fd
             case HostDeviceError::ConfigFailed:
                 return DeviceOperationResult::GetConfigFailed;
             case HostDeviceError::InvalidDevice:
+            case HostDeviceError::NotFound: // make_host_device_from_fd 不产生
             case HostDeviceError::HubFiltered: // fd 模式不经过过滤，仅作防御
             case HostDeviceError::Filtered:
             case HostDeviceError::None:

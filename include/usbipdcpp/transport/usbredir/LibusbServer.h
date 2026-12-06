@@ -50,7 +50,7 @@ public:
     /**
      * @brief 按本机 busid 选择要导出的设备（在 start 之前调用）
      * @param busid 端口路径，如 "1-2.3"；与 UsbDevice::busid 相同
-     * @param err 失败原因；busid 不存在时也返回 InvalidDevice
+     * @param err 失败原因；busid 不存在时为 NotFound
      * @return 成功设置时 true
      */
     bool set_device_by_busid(const std::string &busid, libusb::HostDeviceError &err);
