@@ -8,7 +8,7 @@
 #include "../example_utils.h"
 #include "usbipdcpp/host/libusb/HostDevice.h"
 #include "usbipdcpp/host/libusb/tools.h"
-#include "usbipdcpp/transport/usbredir/Server.h"
+#include "usbipdcpp/transport/usbredir/LibusbServer.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::libusb;
@@ -96,25 +96,19 @@ int main(int argc, char **argv) {
     const auto busid = result["busid"].as<std::string>();
     const auto port = result["port"].as<std::uint16_t>();
 
-    // find_by_busid 返回持有引用的设备；make_host_device 会接管这个引用
-    auto *native = find_by_busid(busid);
-    if (!native) {
-        std::cerr << "device " << busid << " not found. Local devices:\n\n";
+    usbredir::LibusbServer server;
+    server.set_device_removed_callback(
+            [] { std::cout << "physical device removed; current session closed" << std::endl; });
+
+    HostDeviceError host_err = HostDeviceError::None;
+    if (!server.set_device_by_busid(busid, host_err)) {
+        std::cerr << "failed to set device " << busid << ": " << host_device_error_name(host_err)
+                  << ". Local devices:\n\n";
         list_devices();
         libusb_exit(nullptr);
         return 1;
     }
 
-    HostDeviceError host_err = HostDeviceError::None;
-    auto device = make_host_device(native, {}, host_err);
-    if (!device) {
-        std::cerr << "failed to export device " << busid << ": " << host_device_error_name(host_err) << std::endl;
-        libusb_exit(nullptr);
-        return 1;
-    }
-
-    Server server;
-    server.set_device(device);
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {
         std::cerr << "failed to start usbredir server: " << ec.message() << std::endl;

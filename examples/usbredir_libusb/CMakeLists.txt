@@ -1,2 +1,2 @@
 add_executable(usbredir_libusb usbredir_libusb_main.cpp)
-target_link_libraries(usbredir_libusb PRIVATE usbipdcpp_usbredir usbipdcpp_libusb cxxopts::cxxopts)
+target_link_libraries(usbredir_libusb PRIVATE usbipdcpp_usbredir_libusb cxxopts::cxxopts)

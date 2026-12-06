@@ -20,9 +20,9 @@ if (TARGET usbipdcpp::usbipdcpp OR TARGET usbipdcpp::usbredir OR TARGET usbipdcp
     endif ()
 endif ()
 
-# 如果 usbipdcpp::libusb / usbipdcpp::usbip_libusb 目标存在，无论是否请求组件
-# 都要创建 PkgConfig::libusb
-if(TARGET usbipdcpp::libusb OR TARGET usbipdcpp::usbip_libusb)
+# 如果 usbipdcpp::libusb / usbipdcpp::usbip_libusb / usbipdcpp::usbredir_libusb
+# 目标存在，无论是否请求组件都要创建 PkgConfig::libusb
+if(TARGET usbipdcpp::libusb OR TARGET usbipdcpp::usbip_libusb OR TARGET usbipdcpp::usbredir_libusb)
     find_dependency(PkgConfig)
     pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
 endif()
@@ -60,6 +60,12 @@ endif ()
 if (usbip_libusb IN_LIST usbipdcpp_FIND_COMPONENTS)
     if(TARGET usbipdcpp::usbip_libusb)
         set(usbipdcpp_usbip_libusb_FOUND TRUE)
+    endif()
+endif ()
+
+if (usbredir_libusb IN_LIST usbipdcpp_FIND_COMPONENTS)
+    if(TARGET usbipdcpp::usbredir_libusb)
+        set(usbipdcpp_usbredir_libusb_FOUND TRUE)
     endif()
 endif ()
 

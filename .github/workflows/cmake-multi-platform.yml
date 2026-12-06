@@ -322,13 +322,14 @@ jobs:
           project(usbipdcpp_consumer CXX)
           set(CMAKE_CXX_STANDARD 23)
           find_package(usbipdcpp CONFIG REQUIRED
-                  COMPONENTS virtual_device libusb usbip_libusb raw_gadget loopback usbredir)
+                  COMPONENTS virtual_device libusb usbip_libusb usbredir_libusb raw_gadget loopback usbredir)
           add_executable(consumer main.cpp)
           target_link_libraries(consumer PRIVATE
                   usbipdcpp::usbipdcpp
                   usbipdcpp::virtual_device
                   usbipdcpp::libusb
                   usbipdcpp::usbip_libusb
+                  usbipdcpp::usbredir_libusb
                   usbipdcpp::raw_gadget
                   usbipdcpp::loopback
                   usbipdcpp::usbredir)
@@ -339,16 +340,19 @@ jobs:
           #include "usbipdcpp/transport/raw_gadget/Gadget.h"
           #include "usbipdcpp/transport/loopback/Connection.h"
           #include "usbipdcpp/transport/usbredir/Server.h"
+          #include "usbipdcpp/transport/usbredir/LibusbServer.h"
           #include "usbipdcpp/transport/usbip/LibusbServer.h"
 
           int main() {
               usbipdcpp::usbip::Server usbip_server;
               usbipdcpp::usbredir::Server usbredir_server;
+              usbipdcpp::usbredir::LibusbServer usbredir_libusb_server;
               usbipdcpp::raw_gadget::Gadget gadget(nullptr);
               usbipdcpp::loopback::Connection loopback(nullptr);
               usbipdcpp::usbip::LibusbServer libusb_server;
               (void) usbip_server;
               (void) usbredir_server;
+              (void) usbredir_libusb_server;
               (void) gadget;
               (void) loopback;
               (void) libusb_server;

@@ -82,7 +82,7 @@ if (cxxopts_FOUND)
     if (USBIPDCPP_BUILD_VIRTUAL_DEVICE AND TARGET usbipdcpp_usbredir)
         add_subdirectory(usbredir_pipe)
     endif ()
-    if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_libusb)
+    if (TARGET usbipdcpp_usbredir_libusb)
         add_subdirectory(usbredir_libusb)
     endif ()
 
@@ -104,7 +104,7 @@ if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_TERMUX_LIBUSB_
 endif ()
 
 # termux 里通过 usbredir 导出物理设备（同样由 termux-usb 传 fd）
-if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS AND USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR AND TARGET usbipdcpp_usbredir)
+if (USBIPDCPP_BUILD_EXAMPLE_TERMUX_USBREDIR AND TARGET usbipdcpp_usbredir_libusb)
     add_subdirectory(termux_usbredir)
 endif ()
 

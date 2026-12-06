@@ -199,6 +199,10 @@ file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
 file(GLOB LOOPBACK_SRC_FILES CONFIGURE_DEPENDS src/transport/loopback/*.cpp)
 file(GLOB RAW_GADGET_SRC_FILES CONFIGURE_DEPENDS src/transport/raw_gadget/*.cpp)
 file(GLOB USBREDIR_SRC_FILES CONFIGURE_DEPENDS src/transport/usbredir/*.cpp)
+# usbredir 的 libusb 胶水层：usbredir 传输 + libusb 执行器的组合，
+# 单独成库；usbredir 核心传输不依赖 libusb
+set(USBREDIR_LIBUSB_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/usbredir/LibusbServer.cpp)
+list(REMOVE_ITEM USBREDIR_SRC_FILES ${USBREDIR_LIBUSB_SRC_FILES})
 
 # 控制编译动态库还是静态库
 set(LIB_TYPE STATIC)
@@ -340,6 +344,13 @@ if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)
         usbipdcpp_add_component(${PROJECT_NAME}_usbip_libusb usbip_libusb USBIPDCPP_USBIP_LIBUSB_EXPORTS ${USBIP_LIBUSB_SRC_FILES})
         target_link_libraries(${PROJECT_NAME}_usbip_libusb PUBLIC ${PROJECT_NAME} ${PROJECT_NAME}_libusb)
     endif ()
+
+    # usbredir 自带的 libusb 服务器：内部组合事件循环、设备工厂和 usbredir 传输。
+    # usbredir 核心传输保持不依赖 libusb
+    if (TARGET ${PROJECT_NAME}_usbredir)
+        usbipdcpp_add_component(${PROJECT_NAME}_usbredir_libusb usbredir_libusb USBIPDCPP_USBREDIR_LIBUSB_EXPORTS ${USBREDIR_LIBUSB_SRC_FILES})
+        target_link_libraries(${PROJECT_NAME}_usbredir_libusb PUBLIC ${PROJECT_NAME}_usbredir ${PROJECT_NAME}_libusb)
+    endif ()
 endif ()
 
 if (USBIPDCPP_BUILD_TESTS)
@@ -383,6 +394,9 @@ if (IS_TOP_LEVEL)
     endif ()
     if (TARGET ${PROJECT_NAME}_usbip_libusb)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbip_libusb)
+    endif ()
+    if (TARGET ${PROJECT_NAME}_usbredir_libusb)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbredir_libusb)
     endif ()
 
     export(TARGETS ${EXPORT_TARGETS}
@@ -446,6 +460,9 @@ if (IS_TOP_LEVEL)
     endif ()
     if (TARGET ${PROJECT_NAME}_usbip_libusb)
         usbipdcpp_install_library(${PROJECT_NAME}_usbip_libusb)
+    endif ()
+    if (TARGET ${PROJECT_NAME}_usbredir_libusb)
+        usbipdcpp_install_library(${PROJECT_NAME}_usbredir_libusb)
     endif ()
     #install(TARGETS mock_mouse empty_server libusb_server
     #        RUNTIME DESTINATION example

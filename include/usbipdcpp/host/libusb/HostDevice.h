@@ -51,6 +51,11 @@ enum class HostDeviceError {
  * - `raw_gadget::Gadget`
  * - `loopback::Connection`
  *
+ * @note LibusbDeviceHandler 只提交传输，完成回调必须由 libusb 事件循环派发。
+ *       USB/IP 的 LibusbServer 自带一条事件线程；其他传输要么使用
+ *       usbredir::LibusbServer（内部处理），要么调用方自己跑
+ *       libusb_handle_events，否则传输永远不会完成。
+ *
  * @param dev libusb 设备。无论成功失败，本函数都会接管并释放这个引用
  *            （调用方不要再次 unref）
  * @param options 过滤与 handler 配置

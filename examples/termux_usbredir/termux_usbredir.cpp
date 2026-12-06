@@ -12,8 +12,7 @@
 #include <libusb-1.0/libusb.h>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/host/libusb/HostDevice.h"
-#include "usbipdcpp/transport/usbredir/Server.h"
+#include "usbipdcpp/transport/usbredir/LibusbServer.h"
 
 using namespace usbipdcpp::libusb;
 using namespace usbipdcpp::usbredir;
@@ -62,16 +61,17 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    LibusbServer server;
+    server.set_device_removed_callback(
+            [] { SPDLOG_WARN("physical device removed; current session closed"); });
+
     HostDeviceError host_err = HostDeviceError::None;
-    auto device = make_host_device_from_fd(fd, {}, host_err);
-    if (!device) {
-        SPDLOG_ERROR("make_host_device_from_fd failed: {}", static_cast<int>(host_err));
+    if (!server.set_device_by_fd(fd, host_err)) {
+        SPDLOG_ERROR("set_device_by_fd failed: {}", static_cast<int>(host_err));
         libusb_exit(nullptr);
         return -1;
     }
 
-    Server server;
-    server.set_device(std::move(device));
     asio::ip::tcp::endpoint endpoint(asio::ip::tcp::v4(), listen_port);
     if (auto ec = server.start(endpoint); ec) {
         SPDLOG_ERROR("usbredir server start failed: {}", ec.message());

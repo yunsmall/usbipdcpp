@@ -16,6 +16,7 @@
     #define USBIPDCPP_RAW_GADGET_API
     #define USBIPDCPP_USBREDIR_API
     #define USBIPDCPP_USBIP_LIBUSB_API
+    #define USBIPDCPP_USBREDIR_LIBUSB_API
 #elif defined(_WIN32) || defined(__CYGWIN__)
     #ifdef USBIPDCPP_EXPORTS
         #define USBIPDCPP_API __declspec(dllexport)
@@ -57,6 +58,11 @@
     #else
         #define USBIPDCPP_USBIP_LIBUSB_API __declspec(dllimport)
     #endif
+    #ifdef USBIPDCPP_USBREDIR_LIBUSB_EXPORTS
+        #define USBIPDCPP_USBREDIR_LIBUSB_API __declspec(dllexport)
+    #else
+        #define USBIPDCPP_USBREDIR_LIBUSB_API __declspec(dllimport)
+    #endif
 #else
     #define USBIPDCPP_API __attribute__((visibility("default")))
     #define USBIPDCPP_CORE_API __attribute__((visibility("default")))
@@ -66,4 +72,5 @@
     #define USBIPDCPP_RAW_GADGET_API __attribute__((visibility("default")))
     #define USBIPDCPP_USBREDIR_API __attribute__((visibility("default")))
     #define USBIPDCPP_USBIP_LIBUSB_API __attribute__((visibility("default")))
+    #define USBIPDCPP_USBREDIR_LIBUSB_API __attribute__((visibility("default")))
 #endif
