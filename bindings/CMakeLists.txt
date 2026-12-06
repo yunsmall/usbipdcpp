@@ -27,6 +27,9 @@ if(USBIPDCPP_BUILD_SHARED_LIBS AND WIN32)
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/.copy_dlls_done"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:usbipdcpp_core>"
+            "${CMAKE_BINARY_DIR}/python_package"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:usbipdcpp>"
             "${CMAKE_BINARY_DIR}/python_package"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -34,7 +37,7 @@ if(USBIPDCPP_BUILD_SHARED_LIBS AND WIN32)
             "${CMAKE_BINARY_DIR}/python_package"
         COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/.copy_dlls_done"
         COMMENT "Copying DLLs to python_package"
-        DEPENDS "$<TARGET_FILE:_usbipdcpp_py>" "$<TARGET_FILE:usbipdcpp>" "$<TARGET_FILE:usbipdcpp_virtual_device>"
+        DEPENDS "$<TARGET_FILE:_usbipdcpp_py>" "$<TARGET_FILE:usbipdcpp_core>" "$<TARGET_FILE:usbipdcpp>" "$<TARGET_FILE:usbipdcpp_virtual_device>"
     )
     add_custom_target(_copy_python_dlls DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/.copy_dlls_done")
     set(STUBGEN_DEP "_copy_python_dlls")
