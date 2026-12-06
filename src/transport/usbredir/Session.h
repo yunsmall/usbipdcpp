@@ -140,6 +140,9 @@ private:
     static std::uint8_t to_redir_status(std::uint32_t urb_status);
 
     asio::ip::tcp::socket socket_;
+    /// asio socket 不是线程安全的：stop()（任意线程）与 run() 收尾的
+    /// shutdown/close 必须串行
+    std::mutex socket_mutex_;
     std::shared_ptr<UsbDevice> device_;
     usbredirparser *parser_ = nullptr;
 

@@ -95,6 +95,7 @@ void Session::run() {
     parser_ = usbredirparser_create();
     if (!parser_) {
         SPDLOG_ERROR("usbredir: 创建协议解析器失败");
+        std::lock_guard lock(socket_mutex_);
         asio::error_code ec;
         socket_.close(ec);
         return;
@@ -145,8 +146,11 @@ void Session::run() {
 
     if (!device_ || !device_->handler) {
         SPDLOG_ERROR("usbredir: 设备或 handler 为空");
-        asio::error_code close_ec;
-        socket_.close(close_ec);
+        {
+            std::lock_guard lock(socket_mutex_);
+            asio::error_code close_ec;
+            socket_.close(close_ec);
+        }
         {
             std::lock_guard lock(parser_mutex_);
             usbredirparser_destroy(parser_);
@@ -159,8 +163,11 @@ void Session::run() {
     device_->handler->on_new_connection(*this, connect_ec);
     if (connect_ec) {
         SPDLOG_ERROR("usbredir: 设备会话建立失败：{}", connect_ec.message());
-        asio::error_code close_ec;
-        socket_.close(close_ec);
+        {
+            std::lock_guard lock(socket_mutex_);
+            asio::error_code close_ec;
+            socket_.close(close_ec);
+        }
         {
             std::lock_guard lock(parser_mutex_);
             usbredirparser_destroy(parser_);
@@ -180,10 +187,18 @@ void Session::run() {
     wake_writer();
 
     asio::error_code io_ec;
-    socket_.shutdown(asio::socket_base::shutdown_both, io_ec);
-    socket_.close(io_ec);
+    {
+        // shutdown 用来唤醒阻塞的读写；close 必须等写线程退出后再做，
+        // 否则 asio socket 内部状态会被并发访问
+        std::lock_guard lock(socket_mutex_);
+        socket_.shutdown(asio::socket_base::shutdown_both, io_ec);
+    }
     if (writer_thread_.joinable()) {
         writer_thread_.join();
+    }
+    {
+        std::lock_guard lock(socket_mutex_);
+        socket_.close(io_ec);
     }
 
     if (device_ && device_->handler) {
@@ -201,6 +216,8 @@ void Session::run() {
 void Session::stop() {
     running_.store(false, std::memory_order_release);
     wake_writer();
+    // 与 run() 的 shutdown/close 串行；stop 可以从任意线程调用
+    std::lock_guard lock(socket_mutex_);
     asio::error_code ec;
     // 唤醒阻塞在 read_some/write 上的线程；socket 本身由 run() 收尾关闭
     socket_.shutdown(asio::socket_base::shutdown_both, ec);
