@@ -164,6 +164,10 @@ built. Disabling all three (`USBIPDCPP_BUILD_USBIP=OFF`,
 `USBIPDCPP_BUILD_USBREDIR=OFF`, `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`) lets
 core, loopback and raw-gadget build without asio.
 
+Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
+do not carry an unbundled runtime dependency on `libusbredirparser`; build from
+source (or install the system usbredir development package) to use usbredir.
+
 See `CMakeLists.txt` for more options and details.
 
 ### Full compile commands:

@@ -153,6 +153,10 @@ int main() {
 `USBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF`）时，core、loopback、raw-gadget 可以在
 没有 asio 的环境下编译。
 
+预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
+`libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
+usbredir 开发包后自行构建）。
+
 更多选项详见 `CMakeLists.txt`
 
 ### 完整编译命令：
