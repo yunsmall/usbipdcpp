@@ -63,6 +63,7 @@ if (TARGET usbipdcpp_raw_gadget)
     target_include_directories(test_raw_gadget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/transport/raw_gadget)
 endif ()
 
+# ==================== usbredir ====================
 # usbredir 传输：本机回环 TCP + 协议对端（support/usbredir_client），
 # 覆盖控制/批量往返、配置/alt setting、中断 IN 流和非法端点
 if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -223,6 +224,7 @@ if (TARGET usbipdcpp_virtual_device)
     target_link_libraries(test_virtual_device_standard PRIVATE usbipdcpp_virtual_device)
 endif ()
 
+# ==================== libusb ====================
 # libusb 后端的控制传输方向专项：libusb_fill_control_transfer 把控制传输的
 # endpoint 固定为 0，方向必须从 setup 包判断，不能用端点地址
 if (TARGET usbipdcpp_libusb)
