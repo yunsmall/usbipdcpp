@@ -214,9 +214,10 @@ public:
     /**
      * @brief 阻塞取一条主机发来的原始 RNDIS 消息流。timeout_ms=0 无限等；
      * 断连返回 nullopt。消息可能跨多笔主机 OUT 传输，handler 按 message_length
-     * 拼好后入通道，取走时才对最后一笔传输应答。
-     * 一次传输聚合多条消息且部分已被 on_frame_received 消费时，只包含尚未
-     * 处理的那部分
+     * 拼好后入通道，取走时才对最后一笔传输应答。一次传输聚合多条消息且部分
+     * 已被 on_frame_received 消费时，只包含尚未处理的那部分。
+     * 通道的应答不携带 next_out_transfer_length，下一笔回到默认长度；后续
+     * 传输在 handler 里的应答会重新带上提示
      */
     std::optional<OutMessageChannel::Message> take_frame(std::uint32_t timeout_ms = 0);
 

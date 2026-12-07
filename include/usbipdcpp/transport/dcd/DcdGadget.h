@@ -21,6 +21,11 @@ struct DcdGadgetOptions {
     /// 结束传输时才可调大（usb-storage 不设 URB_ZERO_PACKET）。
     /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t out_buffer_length = 0;
+    /// 设备模型 OUT 长度提示（next_out_transfer_length）的单笔上限，最大
+    /// 0xFFFF（DcdXfer 长度是 16 位）；超过上限的提示按上限向下对齐。
+    /// 0 = 完全忽略提示。只约束提示路径，不影响上面显式配置的
+    /// out_buffer_length；MCU 端可据此限制单笔缓冲的内存占用
+    std::uint32_t max_out_request_length = 0xFFFF;
     /// 硬件事件队列容量（限制在 2..64）。必须大于一次 poll 处理的事件数，
     /// 给中断批量投递留余量；溢出会丢弃事件并停止会话
     std::size_t event_queue_capacity = 32;

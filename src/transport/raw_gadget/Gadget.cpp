@@ -15,8 +15,8 @@
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
-#include "usbipdcpp/transport/raw_gadget/OutRequestLength.h"
 #include "usbipdcpp/utils/utils.h"
 
 // 必须在 Internal.h 之前包含：Internal.h 里的内核 ch9.h 宏会破坏
@@ -37,6 +37,11 @@ using detail::to_kernel_speed;
 /// 合成 IN 请求的长度下限：一次让设备尽量多产出数据，减少 ioctl 次数。
 /// 设备侧按自己的消息/流规则截断，不影响 USB 协议语义
 constexpr std::uint32_t min_in_request_length = 4096;
+
+/// OUT 请求的长度上限：完成提示超过它时按上限取整，避免为单笔请求分配
+/// 不受控的内存（提示来自 MSC 数据阶段总长等，可以被主机报得很大；
+/// 超过上限的部分只是多拆几笔，事件数不会回到按包拆的数量级）
+constexpr std::uint32_t max_out_request_length = 64 * 1024;
 
 void disable_cancellation() {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
@@ -797,7 +802,8 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
             continue;
         }
 
-        const auto next_length = next_out_request_length(completion.next_out_transfer_length, mps);
+        const auto next_length =
+                out_request_length_or_packet(completion.next_out_transfer_length, mps, max_out_request_length);
         if (next_length != buffer_length) {
             buffer_length = next_length;
             io_storage.resize(sizeof(usb_raw_ep_io) + buffer_length);

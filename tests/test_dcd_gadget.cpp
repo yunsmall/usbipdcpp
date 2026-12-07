@@ -555,10 +555,10 @@ TEST(TestDcdGadget, OutBufferLengthOptionKeepsExplicitSize) {
 TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
     // 非法/缺失回退到默认的一包
-    auto run = [](std::uint32_t hint, std::uint16_t expected) {
+    auto run = [](std::uint32_t hint, std::uint16_t expected, DcdGadgetOptions options = {}) {
         auto device = make_hint_style_device<HintOutInterface>(hint);
         MockDcd ops;
-        DcdGadget gadget(device, ops);
+        DcdGadget gadget(device, ops, options);
         ops.gadget = &gadget;
         usbipdcpp::error_code ec;
         gadget.start(ec);
@@ -590,7 +590,14 @@ TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     run(0xFFC0, 0xFFC0); // 单笔上限内、包长整数倍
     run(0, 64);          // 无提示
     run(100, 64);        // 不是包长整数倍
-    run(0x20000, 64);    // 超过单笔上限
+    run(0x20000, 65472); // 超过 16 位上限：截到 0xFFFF 后按 64 对齐
+
+    // max_out_request_length：超过配置上限的提示按上限对齐（不是整个丢弃），
+    // 0 表示完全忽略提示
+    run(0xFFC0, 1024, DcdGadgetOptions{.max_out_request_length = 1024});
+    run(2000, 960, DcdGadgetOptions{.max_out_request_length = 1000});
+    run(0x20000, 65472, DcdGadgetOptions{.max_out_request_length = 0xFFFFFFFF});
+    run(128, 64, DcdGadgetOptions{.max_out_request_length = 0});
 }
 
 TEST(TestDcdGadget, OutHintIsConsumedByOneRequest) {

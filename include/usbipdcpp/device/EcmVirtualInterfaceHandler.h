@@ -207,7 +207,9 @@ public:
     /**
      * @brief 阻塞取一帧主机发来的数据。timeout_ms=0 无限等；断连返回 nullopt。
      * 一帧可能跨多笔主机 OUT 传输；handler 按短包/ZLP 拼好后入通道，
-     * take_frame() 取走时才对最后一笔传输应答（主机 NAK 背压）
+     * take_frame() 取走时才对最后一笔传输应答（主机 NAK 背压）。通道的
+     * 应答不携带 next_out_transfer_length，下一笔回到默认长度；后续传输
+     * 在 handler 里的应答会重新带上提示
      */
     std::optional<OutMessageChannel::Message> take_frame(std::uint32_t timeout_ms = 0);
 

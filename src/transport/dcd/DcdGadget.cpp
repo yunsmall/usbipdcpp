@@ -17,6 +17,7 @@
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
@@ -924,17 +925,20 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
     }
     else {
         // 设备模型可以按协议给出下一笔 OUT 的精确长度（如 MSC 从 CBW 得到
-        // 数据阶段总长）。提示是包长整数倍、不超过单笔上限时直接使用，
-        // 省掉“每包一次完成/重挂”；其余情况退回默认长度
+        // 数据阶段总长）。提示经统一规则对齐到包长、夹到单笔上限后使用，
+        // 省掉“每包一次完成/重挂”；提示不可用时退回默认长度。
+        // 等时端点不走这里：一帧一包是它的语义，不接受提示
         const auto hint = runtime.next_out_transfer_length;
         runtime.next_out_transfer_length = 0;
-        if (hint != 0 && hint <= 0xFFFF && hint % packet == 0) {
-            size = hint;
+        const auto limit = std::min<std::uint32_t>(options_.max_out_request_length, 0xFFFF);
+        const auto hinted = align_out_request_length(hint, static_cast<std::uint32_t>(packet), limit);
+        if (hinted != 0) {
+            size = hinted;
         }
         else {
-            if (hint != 0) {
-                SPDLOG_DEBUG("dcd: 端点 0x{:02x} 的 OUT 长度提示 {} 不是 {} 的整数倍或超限，回退默认长度",
-                             runtime.endpoint.address, hint, packet);
+            if (hint != 0 && limit != 0) {
+                SPDLOG_DEBUG("dcd: 端点 0x{:02x} 的 OUT 长度提示 {} 无法对齐到包长 {}（上限 {}），回退默认长度",
+                             runtime.endpoint.address, hint, packet, limit);
             }
             if (options_.out_buffer_length == 0) {
                 // 默认一包：主机任意长度的传输都由整包序列加最后一包短包/

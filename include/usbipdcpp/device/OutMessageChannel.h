@@ -154,7 +154,9 @@ private:
         pending_.pop_front();
         if (responder_) {
             // 只应答最后那一笔主机传输：长度用该笔的实际长度，数据长度属于
-            // 完整消息，两者不能混用（USB/IP 客户端会拿 actual_length 填 URB）
+            // 完整消息，两者不能混用（USB/IP 客户端会拿 actual_length 填 URB）。
+            // 不带 next_out_transfer_length：提示是接口 handler 的协议知识，
+            // 通道不感知；取走后传输层回到默认长度，后续传输的应答会重新带上
             responder_->submit(TransferCompletion::ok(entry.ack_seqnum, entry.ack_length));
         }
         return Message{entry.ep, std::move(entry.data)};

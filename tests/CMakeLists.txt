@@ -101,6 +101,9 @@ add_test_file(test_reuse_set)
 add_test_file(test_descriptors)
 add_test_file(test_ring_buffer)
 
+# OUT 请求长度提示的换算规则（DCD 与 raw-gadget 共用，纯函数，跨平台）
+add_test_file(test_out_request_sizing)
+
 # 音频源在虚拟设备库中（FourierSource/SineWaveSource，无第三方依赖；
 # AudioFileSource 已随实现搬入 examples/mock_audio，其测试由 mock_audio 的 CMakeLists 添加）
 if (TARGET usbipdcpp_virtual_device)
