@@ -137,7 +137,15 @@ start_device() { # start_device <设备名> [参数...]
         start_server "mock_$kind" "$@"
         ;;
     raw-gadget)
-        start_raw_gadget "raw_gadget_$kind" "$@"
+        if [ -x "$BUILD_DIR/raw_gadget_$kind" ]; then
+            start_raw_gadget "raw_gadget_$kind" "$@"
+        elif [ -x "$BUILD_DIR/mock_$kind" ]; then
+            # 新示例用 --transport 复用同一二进制；e2e 不再要求 raw_gadget_* 变体
+            start_raw_gadget "mock_$kind" --transport raw-gadget "$@"
+        else
+            echo "FAIL: 找不到 $BUILD_DIR/raw_gadget_$kind 或 $BUILD_DIR/mock_$kind"
+            return 1
+        fi
         ;;
     *)
         echo "FAIL: 未知 E2E_TRANSPORT=$E2E_TRANSPORT（usbip|raw-gadget）"
@@ -188,6 +196,10 @@ start_raw_gadget() { # start_raw_gadget <二进制名> [参数...]
     fi
 
     cd "$WORK_DIR" 2>/dev/null || true
+    # 记录启动前的块设备集合：raw-gadget 的拔出是异步的（进程退出后内核还要
+    # 一会儿才删掉 sdX），stop_raw_gadget 等它恢复到这个基线，避免下一个
+    # 测试把残留设备当成"启动前就有"
+    RAW_GADGET_BEFORE_DEVS=$(snapshot_block_devices)
     setsid "$BUILD_DIR/$bin" --udc "$RAW_GADGET_UDC" --driver "$RAW_GADGET_DRIVER" "$@" \
         < /dev/null > "$log" 2>&1 &
     RAW_GADGET_PID_FILE="$WORK_DIR/$bin.pid"
@@ -215,12 +227,21 @@ stop_raw_gadget() {
         kill -TERM "$pid" 2>/dev/null || sudo kill -TERM "$pid" 2>/dev/null || true
         for _ in $(seq 1 50); do
             if ! kill -0 "$pid" 2>/dev/null; then
-                RAW_GADGET_PID_FILE=""
-                return 0
+                break
             fi
             sleep 0.1
         done
         kill -9 "$pid" 2>/dev/null || true
+    fi
+    # 等内核把设备从总线上摘干净（sdX 节点消失）再返回
+    if [ -n "${RAW_GADGET_BEFORE_DEVS:-}" ]; then
+        for _ in $(seq 1 100); do
+            if [ "$(snapshot_block_devices)" = "$RAW_GADGET_BEFORE_DEVS" ]; then
+                break
+            fi
+            sleep 0.1
+        done
+        RAW_GADGET_BEFORE_DEVS=""
     fi
     RAW_GADGET_PID_FILE=""
 }

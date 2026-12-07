@@ -14,12 +14,14 @@ EXPECTED_SIZE=$((4096 * 512)) # mock_msc 默认 disk.img：4096 块 × 512 字�
 # 准备磁盘镜像（虚拟盘文件；写它不碰任何真实盘）
 dd if=/dev/zero of="$WORK_DIR/disk.img" bs=512 count=4096 status=none
 
-echo "== msc: 启动服务器（镜像 $WORK_DIR/disk.img）"
-start_server mock_msc -i "$WORK_DIR/disk.img" || { report msc; exit 1; }
-
-echo "== msc: 记录 attach 前块设备快照与 dmesg 行数，attach"
+echo "== msc: 记录启动前块设备快照与 dmesg 行数"
 BEFORE=$(snapshot_block_devices)
 DMESG_LINES=$(sudo dmesg | wc -l)
+
+echo "== msc: 启动设备（传输 $E2E_TRANSPORT，镜像 $WORK_DIR/disk.img）"
+start_device msc -i "$WORK_DIR/disk.img" || { report msc; exit 1; }
+
+echo "== msc: attach"
 attach_device 1-1
 
 # 分步 1（只查不改）：lsblk 对比 + dmesg 内核枚举双路互证新增设备
@@ -32,14 +34,14 @@ for _ in $(seq 1 100); do
 done
 assert "新块设备出现（lsblk=$NEW_DEV，dmesg=$DMESG_DEV，两路一致）" \
     [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ]
-[ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_server; report msc; exit 1; }
+[ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_device; report msc; exit 1; }
 
 # 分步 2（只查不改）：身份校验——大小必须等于 mock 镜像，不符说明设备可疑
 assert "设备 $NEW_DEV 大小 == ${EXPECTED_SIZE}（身份校验）" \
     check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE"
 check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE" || {
     echo "ABORT: 设备身份校验失败，不执行任何写操作"
-    stop_server
+    stop_device
     report msc
     exit 1
 }
@@ -48,7 +50,7 @@ check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE" || {
 assert "设备 $NEW_DEV 厂商/型号 == mock_msc（身份校验）" check_msc_identity "$NEW_DEV"
 check_msc_identity "$NEW_DEV" || {
     echo "ABORT: 设备身份校验失败（vendor/model 不是 mock_msc），不执行任何写操作"
-    stop_server
+    stop_device
     report msc
     exit 1
 }
@@ -86,5 +88,18 @@ GOT_FILE="$WORK_DIR/read_back.bin"
 sudo dd if="/dev/$NEW_DEV" bs=512 skip=100 count=1 of="$GOT_FILE" status=none
 assert "写读回一致" cmp -s "$TEST_FILE" "$GOT_FILE"
 
-stop_server
+# 分步 5（写）：O_DIRECT 单扇区写。绕过页缓存后主机数据阶段就是 512 字节
+# （正好一个 maxpacket 整包，usb-storage 不发 ZLP）。raw-gadget 后端若把 OUT
+# 请求开得比一包大，UDC 永远等不到短包，这里会挂死——这是 raw-gadget 与
+# USB/IP 行为差异的定点回归
+DIRECT_FILE="$WORK_DIR/direct_data.bin"
+printf "e2e msc direct %s\n" "$(date +%s%N)" > "$DIRECT_FILE"
+truncate -s 512 "$DIRECT_FILE"
+sudo dd if="$DIRECT_FILE" of="/dev/$NEW_DEV" bs=512 seek=200 count=1 oflag=direct conv=fsync status=none
+sudo sync
+GOT_DIRECT="$WORK_DIR/direct_back.bin"
+sudo dd if="/dev/$NEW_DEV" bs=512 skip=200 count=1 iflag=direct of="$GOT_DIRECT" status=none
+assert "O_DIRECT 单扇区写读回一致（整包数据阶段）" cmp -s "$DIRECT_FILE" "$GOT_DIRECT"
+
+stop_device
 report msc

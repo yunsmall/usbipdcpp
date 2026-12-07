@@ -6,6 +6,11 @@
 set -e
 source "$(dirname "$0")/common.sh"
 
+if [ "$E2E_TRANSPORT" != "usbip" ]; then
+    echo "== msc_interrupt: 该脚本依赖 usbip detach/attach，跳过 raw-gadget 传输"
+    exit 0
+fi
+
 setup_workdir msc_interrupt
 EXPECTED_SIZE=$((4096 * 512))
 dd if=/dev/zero of="$WORK_DIR/disk.img" bs=512 count=4096 status=none

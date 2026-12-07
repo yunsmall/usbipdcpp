@@ -69,9 +69,12 @@ bash tests/e2e/linux/run_all.sh
 ## raw-gadget transport
 
 With `E2E_TRANSPORT=raw-gadget`, `test_keyboard.sh` / `test_pipe.sh` use the
-`raw_gadget_keyboard` / `raw_gadget_pipe` examples instead: the device
-enumerates on the local UDC (dummy_hcd) through Linux raw-gadget, with no port
-and no `usbip attach`.
+standalone `raw_gadget_keyboard` / `raw_gadget_pipe` examples, while MSC tests
+(`test_msc.sh` / `test_msc_mount.sh`) use `mock_msc --transport raw-gadget`: in
+both cases the device enumerates on the local UDC (dummy_hcd) through Linux
+raw-gadget, with no port and no `usbip attach`. The helper picks
+`raw_gadget_<kind>` when that binary exists and otherwise falls back to
+`mock_<kind> --transport raw-gadget`.
 
 ```bash
 sudo modprobe dummy_hcd raw_gadget
@@ -81,13 +84,15 @@ ls -l /dev/raw-gadget                # root-only by default
 # Needs root: /dev/raw-gadget is root-only
 sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
 sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 ```
 
 - Override the UDC name with `RAW_GADGET_UDC` (default `dummy_udc.0`) and the
   driver name with `RAW_GADGET_DRIVER` (default `dummy_udc`)
-- Only devices with a raw-gadget variant example are supported (currently the
-  keyboard and the generic pipe); UVC/UAC cannot run this way because
-  dummy_hcd provides no ISO endpoints
+- `test_msc_interrupt.sh` and `test_msc_usb3.sh` skip raw-gadget: they depend
+  on `usbip detach`/`attach` and on `--super` (SuperSpeed), respectively
+- UVC/UAC cannot run this way because dummy_hcd provides no ISO endpoints
 - In raw-gadget mode `test_pipe.sh` skips the `usbip port` assertion; the data
   plane is still verified by pyusb through usbfs (the host stack enumerates the
   device on the dummy_hcd bus)
@@ -163,7 +168,7 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
 |---|---|---|
 | test_cdc_acm.sh | Virtual serial port | python(termios) single-fd write/read, echo matches exactly |
 | test_ecm.sh | Virtual NIC | enx interface + ping 192.168.53.1 |
-| test_msc.sh | USB flash drive | lsblk+dmesg dual confirmation of new disk → size check → sector-100 write/read cmp |
+| test_msc.sh | USB flash drive | lsblk+dmesg dual confirmation of new disk → size check → sector-100 write/read cmp → O_DIRECT single-sector write/read (exact one-packet OUT data phase); supports `E2E_TRANSPORT=raw-gadget` |
 | test_msc_usb3.sh | USB flash drive (SuperSpeed) | mock_msc --super → speed=5000 / bcdUSB=3.00 → size check → read-only 8 sectors |
 | test_msc_interrupt.sh | USB drive write interruption | detach while writing the block device; server survives, port stays open, re-attach works |
 | test_keyboard.sh | HID keyboard | evtest captures KEY_A events; supports `E2E_TRANSPORT=raw-gadget` |
@@ -184,7 +189,7 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
 | test_stress_net.sh | ECM network stress | loops 8 KB TCP echo for 60 s by default (`STRESS_SECONDS`), checks no failures, process alive, no obvious memory growth |
 | test_reconnect.sh | Serial reconnect | detach→attach, stop server→restart→attach, echo verified each time |
 | test_repeat_import.sh | Repeated import | a second client import is rejected (NA) while the device is in use; the first session is unaffected and re-import works after detach |
-| test_msc_mount.sh | USB drive filesystem | mkfs.ext4 + mount + write text/1 MiB file and read back + remount check |
+| test_msc_mount.sh | USB drive filesystem | mkfs.ext4 + mount + write text/1 MiB file and read back + remount check; supports `E2E_TRANSPORT=raw-gadget` |
 | test_multi_devices.sh | Multi-device server | all three listed, attached together, detaching one leaves the others intact |
 | test_multi_interface_hid.sh | Composite HID | keyboard/mouse nodes coexist, concurrent events, no crosstalk |
 

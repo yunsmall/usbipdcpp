@@ -689,7 +689,11 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
    underlying storage — the example uses `RawImageBackend` with memory-mapped file I/O, but
    custom backends (e.g. qcow2) can be plugged in via polymorphism.
 
-   Usage: `mock_msc [disk.img]` (defaults to `disk.img`, 4096 blocks × 512 bytes = 2 MiB)
+   Usage: `mock_msc [-i disk.img] [--super] [--transport usbip|raw-gadget]`
+   (defaults to `disk.img`, 4096 blocks × 512 bytes = 2 MiB). With
+   `--transport raw-gadget` the same binary enumerates the device on the local
+   UDC (`--udc`/`--driver`, default `dummy_udc.0`/`dummy_udc`) with no USB/IP;
+   `--super` only applies to USB/IP.
 
    **Enabling discard/TRIM (punching holes)**:
 

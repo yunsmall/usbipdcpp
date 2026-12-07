@@ -58,9 +58,12 @@ bash tests/e2e/linux/run_all.sh
 
 ## raw-gadget 传输
 
-`E2E_TRANSPORT=raw-gadget` 时，`test_keyboard.sh` / `test_pipe.sh` 改用
-`raw_gadget_keyboard` / `raw_gadget_pipe` 示例：设备通过 Linux raw-gadget
-直接枚举到本机 UDC（dummy_hcd），没有端口、没有 `usbip attach`。
+`E2E_TRANSPORT=raw-gadget` 时，`test_keyboard.sh` / `test_pipe.sh` 改用独立的
+`raw_gadget_keyboard` / `raw_gadget_pipe` 示例，MSC 测试（`test_msc.sh` /
+`test_msc_mount.sh`）改用 `mock_msc --transport raw-gadget`：设备都通过
+Linux raw-gadget 直接枚举到本机 UDC（dummy_hcd），没有端口、没有
+`usbip attach`。公共脚本优先用 `raw_gadget_<kind>`，存在该二进制时用它，
+否则回退到 `mock_<kind> --transport raw-gadget`。
 
 ```bash
 sudo modprobe dummy_hcd raw_gadget
@@ -70,12 +73,15 @@ ls -l /dev/raw-gadget                # 默认 root 0660/0600
 # 需要 root：/dev/raw-gadget 默认只有 root 能打开
 sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
 sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 ```
 
 - UDC 名可用 `RAW_GADGET_UDC`（默认 `dummy_udc.0`）、驱动名用
   `RAW_GADGET_DRIVER`（默认 `dummy_udc`）覆盖
-- 只适用于提供 raw-gadget 变体示例的设备（当前是键盘和通用管道）；
-  UVC/UAC 用不了——dummy_hcd 不提供 ISO 端点
+- `test_msc_interrupt.sh` 和 `test_msc_usb3.sh` 在 raw-gadget 下跳过：
+  前者依赖 `usbip detach`/`attach`，后者依赖 `--super`（SuperSpeed）
+- UVC/UAC 用不了——dummy_hcd 不提供 ISO 端点
 - `test_pipe.sh` 在 raw-gadget 模式下跳过 `usbip port` 断言，数据面仍由
   pyusb 通过 usbfs 验证（设备在 dummy_hcd 总线上，主机栈会枚举它）
 
@@ -128,7 +134,7 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
 |---|---|---|
 | test_cdc_acm.sh | 虚拟串口 | python(termios) 单 fd 写读，回显精确一致 |
 | test_ecm.sh | 虚拟网卡 | enx 网卡 + ping 192.168.53.1 |
-| test_msc.sh | U 盘 | lsblk+dmesg 双路确认新盘 → 大小校验 → 扇区 100 写读 cmp |
+| test_msc.sh | U 盘 | lsblk+dmesg 双路确认新盘 → 大小校验 → 扇区 100 写读 cmp → O_DIRECT 单扇区写读（整包 OUT 数据阶段）；支持 `E2E_TRANSPORT=raw-gadget` |
 | test_msc_usb3.sh | U 盘（SuperSpeed） | mock_msc --super → speed=5000/bcdUSB=3.00 → 大小校验 → 只读 8 扇区 |
 | test_msc_interrupt.sh | U 盘写入中断 | 写块设备时直接 detach，服务器不崩溃、端口继续监听，重新 attach 后可读写 |
 | test_keyboard.sh | HID 键盘 | evtest 捕获 KEY_A 事件；支持 `E2E_TRANSPORT=raw-gadget` |
@@ -149,7 +155,7 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
 | test_stress_net.sh | ECM 网络压力 | 默认 60s（`STRESS_SECONDS` 可调）循环 8KB TCP echo，校验不失败、进程存活、内存无明显增长 |
 | test_reconnect.sh | 串口重连 | detach→attach、停服→重启→attach，每次回显验证 |
 | test_repeat_import.sh | 重复导入 | 设备已被占用时第二个客户端 import 被拒（NA），原会话不受影响，detach 后可重新导入 |
-| test_msc_mount.sh | U 盘文件系统 | mkfs.ext4 + mount + 写文本/1MiB 文件读回 + 重挂载校验 |
+| test_msc_mount.sh | U 盘文件系统 | mkfs.ext4 + mount + 写文本/1MiB 文件读回 + 重挂载校验；支持 `E2E_TRANSPORT=raw-gadget` |
 | test_multi_devices.sh | 多设备服务器 | list 三台、同时 attach、逐台 detach 互不影响 |
 | test_multi_interface_hid.sh | 复合 HID | 键盘/鼠标节点并存、并发事件、互不串扰 |
 

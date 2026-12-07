@@ -648,7 +648,10 @@ raw-gadget、loopback、usbredir 传输。
    READ(10)、WRITE(10)、MODE SENSE 等）。通过 `StorageBackend` 抽象接口可替换底层存储
    —— 示例使用 `RawImageBackend` 以内存映射文件实现，也可通过多态接入 qcow2 等自定义后端。
 
-   使用：`mock_msc [disk.img]`（默认 `disk.img`，4096 块 × 512 字节 = 2 MiB）
+   使用：`mock_msc [-i disk.img] [--super] [--transport usbip|raw-gadget]`
+   （默认 `disk.img`，4096 块 × 512 字节 = 2 MiB）。`--transport raw-gadget`
+   时同一个二进制把设备枚举到本机 UDC（`--udc`/`--driver`，默认
+   `dummy_udc.0`/`dummy_udc`），不经过 USB/IP；`--super` 只对 USB/IP 生效。
 
    **启用 discard/TRIM（打洞）**：
 

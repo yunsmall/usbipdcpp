@@ -7,6 +7,11 @@
 set -e
 source "$(dirname "$0")/common.sh"
 
+if [ "$E2E_TRANSPORT" != "usbip" ]; then
+    echo "== msc_usb3: --super 只支持 usbip 传输，跳过 raw-gadget"
+    exit 0
+fi
+
 setup_workdir msc_usb3
 EXPECTED_SIZE=$((4096 * 512)) # 与 test_msc.sh 相同的 2MiB 镜像
 

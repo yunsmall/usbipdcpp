@@ -17,11 +17,14 @@ if ! command -v mkfs.ext4 > /dev/null 2>&1; then
     exit 0
 fi
 
-echo "== msc_mount: 启动服务器（镜像 $WORK_DIR/disk.img）"
-start_server mock_msc -i "$WORK_DIR/disk.img" || { report msc_mount; exit 1; }
-
+echo "== msc_mount: 记录启动前块设备快照与 dmesg 行数"
 BEFORE=$(snapshot_block_devices)
 DMESG_LINES=$(sudo dmesg | wc -l)
+
+echo "== msc_mount: 启动设备（传输 $E2E_TRANSPORT，镜像 $WORK_DIR/disk.img）"
+start_device msc -i "$WORK_DIR/disk.img" || { report msc_mount; exit 1; }
+
+echo "== msc_mount: attach"
 attach_device 1-1
 
 # 分步 1（只查不改）：lsblk 对比 + dmesg 内核枚举双路互证
@@ -34,14 +37,14 @@ for _ in $(seq 1 100); do
 done
 assert "新块设备出现（lsblk=$NEW_DEV，dmesg=$DMESG_DEV，两路一致）" bash -c \
     "[ -n '$NEW_DEV' ] && [ '$NEW_DEV' = '$DMESG_DEV' ]"
-[ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_server; report msc_mount; exit 1; }
+[ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_device; report msc_mount; exit 1; }
 
 # 分步 2（只查不改）：身份校验，大小不符立即中止
 assert "设备 $NEW_DEV 大小 == ${EXPECTED_SIZE}（身份校验）" \
     check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE"
 check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE" || {
     echo "ABORT: 设备身份校验失败，不执行任何写操作"
-    stop_server
+    stop_device
     report msc_mount
     exit 1
 }
@@ -50,7 +53,7 @@ check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE" || {
 assert "设备 $NEW_DEV 厂商/型号 == mock_msc（身份校验）" check_msc_identity "$NEW_DEV"
 check_msc_identity "$NEW_DEV" || {
     echo "ABORT: 设备身份校验失败（vendor/model 不是 mock_msc），不执行任何写操作"
-    stop_server
+    stop_device
     report msc_mount
     exit 1
 }
@@ -68,7 +71,7 @@ if sudo mkfs.ext4 -q -F "/dev/$NEW_DEV" > "$WORK_DIR/mkfs.log" 2>&1; then
 else
     assert "mkfs.ext4 成功" false
     echo "  mkfs 失败，见 $WORK_DIR/mkfs.log"
-    stop_server
+    stop_device
     report msc_mount
     exit 1
 fi
@@ -98,5 +101,5 @@ assert "重新挂载后文本文件仍一致" [ "$GOT2" = "$PAYLOAD" ]
 assert "重新挂载后大文件校验和一致" [ -n "$BIG_SUM" ] && [ "$BIG_SUM" = "$BIG_SUM2" ]
 sudo umount "$MNT"
 
-stop_server
+stop_device
 report msc_mount
