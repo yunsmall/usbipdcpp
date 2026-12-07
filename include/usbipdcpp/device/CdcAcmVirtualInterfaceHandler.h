@@ -8,8 +8,8 @@
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
-#include "usbipdcpp/device/OutEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
+#include "usbipdcpp/device/OutTransferChannel.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
@@ -233,7 +233,7 @@ protected:
     /// 串口状态通知通道（中断 IN 端点）：一条通知 = 一个完整消息。有挂起请求
     /// 直接应答，否则入缓冲（上限 1 条：只保留最新状态，对齐原 pending_notification_
     /// 被新通知覆盖的语义；状态变化低频，丢旧保新即可）
-    MessageInChannel notification_channel;
+    InMessageChannel notification_channel;
 };
 
 /**
@@ -344,10 +344,10 @@ public:
      * @brief 阻塞取一条主机 OUT 数据。timeout_ms=0 无限等；断连返回 nullopt。
      * OUT 请求先挂起不立即应答（主机 NAK 背压），take_out() 取走时才应答
      */
-    std::optional<OutEndpointChannel::Pending> take_out(std::uint32_t timeout_ms = 0);
+    std::optional<OutTransferChannel::Pending> take_out(std::uint32_t timeout_ms = 0);
 
     /// 非阻塞取一条主机 OUT 数据；无数据返回 nullopt
-    std::optional<OutEndpointChannel::Pending> try_take_out();
+    std::optional<OutTransferChannel::Pending> try_take_out();
 
     // ========== 缓冲区配置 API ==========
 
@@ -405,11 +405,11 @@ protected:
      * on_data_requested 通过 set_pull_callback 接入（锁内调用，与原来的
      * handle_bulk_transfer 双锁内调用语义一致）
      */
-    ByteStreamInChannel in_channel;
+    InByteStreamChannel in_channel;
 
     /// OUT 数据挂起通道：主机 bulk OUT 请求先挂起不应答（NAK 背压），
     /// take_out() 取走时读出数据并应答
-    OutEndpointChannel out_channel;
+    OutTransferChannel out_channel;
 
     std::size_t in_high_watermark_ = 48 * 1024;
     std::size_t in_low_watermark_ = 16 * 1024;

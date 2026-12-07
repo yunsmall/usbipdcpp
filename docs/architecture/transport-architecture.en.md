@@ -21,7 +21,7 @@ flowchart TD
     subgraph device["device: virtual device stack"]
         VDH["VirtualDeviceHandler"]
         VIH["VirtualInterfaceHandler"]
-        Ch["In/OutEndpointChannel"]
+        Ch["In/OutTransferChannel"]
         Sch["TransferScheduler"]
     end
 

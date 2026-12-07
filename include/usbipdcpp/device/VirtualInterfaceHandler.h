@@ -12,7 +12,7 @@
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/handler/InterfaceHandler.h"
 #include "usbipdcpp/core/SetupPacket.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 
 namespace usbipdcpp {
 class StringPool;

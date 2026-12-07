@@ -191,7 +191,7 @@ bool PipeDeviceHandler::read(PipeXfer &xfer, std::uint32_t timeout_ms) {
     std::unique_lock lock(pipe_mutex);
     auto take_one = [&]() -> bool {
         // 找到 seqnum 最旧的通道（全局最旧请求）
-        OutEndpointChannel *oldest = nullptr;
+        OutTransferChannel *oldest = nullptr;
         for (auto &[ep, ch]: out_channels) {
             auto sn = ch->front_seqnum();
             if (!sn) {
@@ -242,7 +242,7 @@ std::size_t PipeDeviceHandler::write(const PipeXfer &xfer, std::uint32_t timeout
         // 数据会滞留 FIFO，属用户误用，防御性提示
         SPDLOG_WARN("PipeDeviceHandler::write 目标端点 {:02x} 不是 IN 端点", xfer.ep);
     }
-    std::shared_ptr<ByteStreamInChannel> channel;
+    std::shared_ptr<InByteStreamChannel> channel;
     {
         // 只在取通道引用时持 pipe_mutex：阻塞写期间必须释放，否则宿主 IN
         // 请求路径（on_pipe_in_request 也要 pipe_mutex）无法应答请求腾出
@@ -259,11 +259,11 @@ std::size_t PipeDeviceHandler::write(const PipeXfer &xfer, std::uint32_t timeout
     return channel->write(xfer.data.data(), xfer.data.size(), timeout_ms);
 }
 
-std::shared_ptr<ByteStreamInChannel> PipeDeviceHandler::get_in_channel(std::uint8_t ep_addr) {
+std::shared_ptr<InByteStreamChannel> PipeDeviceHandler::get_in_channel(std::uint8_t ep_addr) {
     // 调用者必须已持有 pipe_mutex
     auto it = in_channels.find(ep_addr);
     if (it == in_channels.end()) {
-        auto channel = std::make_shared<ByteStreamInChannel>();
+        auto channel = std::make_shared<InByteStreamChannel>();
         // 新会话懒创建：容量取当前配置，绑定会话并重置断连状态
         channel->set_capacity(fifo_capacity);
         channel->on_new_connection(responder);
@@ -272,11 +272,11 @@ std::shared_ptr<ByteStreamInChannel> PipeDeviceHandler::get_in_channel(std::uint
     return it->second;
 }
 
-std::shared_ptr<OutEndpointChannel> PipeDeviceHandler::get_out_channel(std::uint8_t ep_addr) {
+std::shared_ptr<OutTransferChannel> PipeDeviceHandler::get_out_channel(std::uint8_t ep_addr) {
     // 调用者必须已持有 pipe_mutex
     auto it = out_channels.find(ep_addr);
     if (it == out_channels.end()) {
-        auto channel = std::make_shared<OutEndpointChannel>();
+        auto channel = std::make_shared<OutTransferChannel>();
         // 新会话懒创建：绑定会话并重置断连状态
         channel->on_new_connection(responder);
         it = out_channels.emplace(ep_addr, std::move(channel)).first;

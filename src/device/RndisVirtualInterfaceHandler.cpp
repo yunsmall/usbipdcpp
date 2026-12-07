@@ -58,6 +58,19 @@ data_type wrap_rndis_packet(const std::uint8_t *data, std::size_t size) {
     return wrapped;
 }
 
+struct RndisFrame {
+    data_type frame;
+    std::size_t message_offset;
+};
+
+struct RndisParseResult {
+    SmallVector<RndisFrame, 4> frames;
+    /// 已解析完的完整消息字节数（缓冲前缀可以直接丢弃）
+    std::size_t consumed = 0;
+    /// 消息头非法（长度/类型/字段越界），流已经失步，调用方应清空缓冲
+    bool invalid = false;
+};
+
 // 解析主机发来的 RNDIS_MSG_PACKET 消息流，剥头取出以太网帧列表。
 // 一次 bulk OUT 传输可能聚合多条消息（后一条紧跟前一条的 message_length
 // 之后），每条消息可能有填充、OOB 字段非 0——按消息长度定位边界、
@@ -66,41 +79,48 @@ data_type wrap_rndis_packet(const std::uint8_t *data, std::size_t size) {
 // 剥出来的以太网帧，以及该帧所在 RNDIS 消息在原始数据里的起始偏移。
 // 多帧聚合时子类可能只消费前几帧就要求挂起，此时按偏移把未处理的剩余
 // 消息原样留回挂起请求，take_frame() 不会重复看到已消费的帧
-struct RndisFrame {
-    data_type frame;
-    std::size_t message_offset;
-};
-
-// 常见的 bulk OUT 只聚合 1–2 帧，栈上容量覆盖常见情况；聚合更多时自动转堆
-SmallVector<RndisFrame, 4> unwrap_rndis_packets(const data_type &data) {
-    SmallVector<RndisFrame, 4> frames;
+//
+// 输入可能只是消息流的前缀（跨多笔主机传输重组）：尾部不足一条完整消息
+// 时停止解析，consumed 只覆盖完整消息；消息头本身非法时置 invalid。
+RndisParseResult unwrap_rndis_packets(const data_type &data) {
+    RndisParseResult result;
     std::size_t pos = 0;
     // 主机方向头 24 字节（RNDIS_HOST_HEADER_LEN）：不足则本条及之后都是残渣
     while (pos + RNDIS_HOST_HEADER_LEN <= data.size()) {
         // 按指针只读头字段（对齐内核 rndis_rm_hdr 的 skb->data 转换）——
         // 主机只发前 24 字节，memcpy 整个 44 字节结构体会越界（ASan 实测）
         const auto *ph = reinterpret_cast<const RndisPacketHeader *>(data.data() + pos);
-        // 消息长度非法或超出传输边界：本条及之后丢弃
-        if (ph->message_length < RNDIS_HOST_HEADER_LEN || pos + ph->message_length > data.size()) {
+        // 消息长度非法：流已失步
+        if (ph->message_length < RNDIS_HOST_HEADER_LEN) {
+            result.invalid = true;
+            break;
+        }
+        // 超出当前缓冲：合法消息还没收完，等下一笔传输
+        if (pos + ph->message_length > data.size()) {
             break;
         }
         if (ph->message_type != rndis_msg(RndisMessageType::Packet)) {
-            break; // 数据面出现非包消息：异常主机，丢弃
+            result.invalid = true; // 数据面出现非包消息：异常主机
+            break;
         }
         std::size_t frame_off = pos + data_start_offset(*ph); // 数据起始（消息内偏移算法见头文件）
         std::size_t frame_len = ph->data_length;
+        // 容忍异常主机（对齐内核 rndis_rx_fixup）：DataOffset/填充可能让数据
+        // 越过 message_length，只要求不越过当前缓冲
         if (frame_off + frame_len > data.size()) {
+            result.invalid = true;
             break;
         }
         if (frame_len >= 14) { // 以太网头最小长度（对齐内核 u_ether 的 ETH_HLEN 校验）
-            frames.push_back(RndisFrame{
+            result.frames.push_back(RndisFrame{
                     data_type(data.begin() + static_cast<std::ptrdiff_t>(frame_off),
                               data.begin() + static_cast<std::ptrdiff_t>(frame_off + frame_len)),
                     pos});
         }
         pos += ph->message_length;
     }
-    return frames;
+    result.consumed = pos;
+    return result;
 }
 } // namespace
 
@@ -539,51 +559,102 @@ void RndisDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const
         in_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
     }
     else {
-        // Bulk OUT：主机发来 RNDIS_MSG_PACKET 消息流。有 backend 解析剥头后
-        // 逐帧交给网络侧消费并立即应答；否则先给子类当场消费机会（true=已
-        // 处理），都不行挂起入通道（NAK 背压），子类之后用 take_frame() 取出
-        // 数据并应答（挂起的是原始消息，不做剥头）
+        // Bulk OUT：主机发来 RNDIS_MSG_PACKET 消息流。传输层可能按整 URB
+        // 交付（USB/IP），也可能按包分片（DCD/raw-gadget 默认单包）：
+        // 按 message_length 跨传输重组，凑齐完整消息后再剥头取帧。
+        //
+        // 有 backend 解析剥头后逐帧交给网络侧消费并立即应答；否则先给子类
+        // 当场消费机会（true=已处理），消费方拒绝时把未消费的完整消息入
+        // OutMessageChannel（NAK 背压），take_frame() 取走时才应答最后一笔。
         //
         // 不检查 OID_GEN_CURRENT_PACKET_FILTER（RNDIS 数据初始化）状态：内核
         // gadget 的 rndis_rm_hdr 同样不看 state，主机在 INIT 前发数据帧属异常
         // 行为，照常处理与参考实现一致
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        auto received_size = static_cast<std::uint32_t>(trx->data.size());
-        SPDLOG_TRACE("[RNDIS] OUT raw={} bytes", received_size);
-        auto frames = unwrap_rndis_packets(trx->data);
-        bool consumed = false;
+        const auto chunk_size = static_cast<std::uint32_t>(trx->data.size());
+        SPDLOG_TRACE("[RNDIS] OUT raw={} bytes", chunk_size);
+
+        data_type consumed_bytes;
+        RndisParseResult parsed;
+        bool drop = false;
+        // 缓冲里剩下的是半条消息时，按剩余长度预挂下一笔 OUT：DCD/raw-gadget
+        // 默认一包一笔，消息跨多包会被拆成 MPS 次完成的 N 倍事件；
+        // 头部已完整时剩余长度已知，可以一次收完（对齐 u_ether 大 rx 缓冲）
+        std::uint32_t next_hint = 0;
+        {
+            std::lock_guard lock(out_stream_mutex_);
+            out_stream_buffer_.insert(out_stream_buffer_.end(), trx->data.begin(), trx->data.end());
+            if (out_stream_buffer_.size() > out_stream_max_bytes_) {
+                // 流已经错位或消费方长期不取：继续缓冲只会吃内存
+                SPDLOG_WARN("[RNDIS] 重组缓冲超过 {} 字节，丢弃当前缓冲", out_stream_max_bytes_);
+                out_stream_buffer_.clear();
+                drop = true;
+            }
+            else {
+                parsed = unwrap_rndis_packets(out_stream_buffer_);
+                if (parsed.invalid) {
+                    SPDLOG_WARN("[RNDIS] 消息头非法，清空重组缓冲");
+                    out_stream_buffer_.clear();
+                    drop = true;
+                }
+                else if (parsed.consumed > 0) {
+                    // 完整消息前缀先移出缓冲：回调在锁外执行，不能让它碰
+                    // 会被后续传输/断连改写的缓冲
+                    consumed_bytes.assign(out_stream_buffer_.begin(),
+                                          out_stream_buffer_.begin() +
+                                                  static_cast<std::ptrdiff_t>(parsed.consumed));
+                    out_stream_buffer_.erase(out_stream_buffer_.begin(),
+                                             out_stream_buffer_.begin() +
+                                                     static_cast<std::ptrdiff_t>(parsed.consumed));
+                }
+                if (!drop) {
+                    next_hint = next_out_length_hint_locked(ep.max_packet_size);
+                }
+            }
+        }
+        if (drop) {
+            // 解析失败/溢出也正常应答（对齐内核丢包但不 stall URB）
+            responder->submit(TransferCompletion::ok(seqnum, chunk_size));
+            return;
+        }
+
+        bool consumed_all = true;
+        std::size_t rejected_offset = 0;
         if (backend_) {
-            for (auto &frame : frames) {
+            for (auto &frame : parsed.frames) {
                 backend_->send_frame(frame.frame.data(), frame.frame.size());
             }
-            consumed = true;
         }
-        else if (!frames.empty()) {
-            consumed = true;
-            for (std::size_t i = 0; i < frames.size(); ++i) {
-                if (!on_frame_received(std::move(frames[i].frame))) {
+        else {
+            for (std::size_t i = 0; i < parsed.frames.size(); ++i) {
+                if (!on_frame_received(std::move(parsed.frames[i].frame))) {
                     // 第 i 帧未消费：前面的帧已经交给子类，不能把整条原始
                     // 消息挂起（take_frame 重新解析会让已消费的帧再收一遍）。
-                    // 从这一帧的消息起始处截取，挂起请求里只剩未处理的部分
-                    trx->data.assign(trx->data.begin() + static_cast<std::ptrdiff_t>(frames[i].message_offset),
-                                     trx->data.end());
-                    consumed = false;
+                    // 从这一帧的消息起始处截取，挂起项里只剩未处理的部分
+                    rejected_offset = parsed.frames[i].message_offset;
+                    consumed_all = false;
                     break;
                 }
             }
         }
-        if (consumed) {
+
+        if (consumed_all) {
             // 解析失败（无有效帧）也正常应答：对齐内核丢包但不 stall URB
-            responder->submit(
-                    TransferCompletion::ok(seqnum, received_size));
+            auto completion = TransferCompletion::ok(seqnum, chunk_size);
+            completion.next_out_transfer_length = next_hint;
+            responder->submit(std::move(completion));
+            return;
         }
-        else {
-            // 无 backend 且没有可解析帧，或子类拒绝消费某帧：按设计把原始
-            // 消息挂起交业务层 take_frame() 处理（见上方 Bulk OUT 说明），
-            // 不是"解析失败丢包"——有 backend 时任何输入都在上面的分支
-            // 直接消费并应答
-            out_channel.on_out_request(ep.address, seqnum, std::move(transfer));
+
+        data_type remaining(consumed_bytes.begin() + static_cast<std::ptrdiff_t>(rejected_offset),
+                            consumed_bytes.end());
+        const auto result = out_message_channel.push(ep.address, seqnum, chunk_size, std::move(remaining));
+        if (result == OutMessageChannel::PushResult::Full) {
+            // 消费方长期不取：设备忙，EPIPE 当前传输，丢弃这条消息
+            responder->submit(TransferCompletion::with_status(
+                    seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), 0));
         }
+        // Queued：当前传输不应答，等 take_frame() 取走时通道应答这一笔
     }
 }
 
@@ -623,12 +694,12 @@ std::size_t RndisDataInterfaceHandler::send_frame(const data_type &frame) {
     return send_frame(frame.data(), frame.size());
 }
 
-std::optional<OutEndpointChannel::Pending> RndisDataInterfaceHandler::take_frame(std::uint32_t timeout_ms) {
-    return out_channel.take(timeout_ms);
+std::optional<OutMessageChannel::Message> RndisDataInterfaceHandler::take_frame(std::uint32_t timeout_ms) {
+    return out_message_channel.take(timeout_ms);
 }
 
-std::optional<OutEndpointChannel::Pending> RndisDataInterfaceHandler::try_take_frame() {
-    return out_channel.try_take();
+std::optional<OutMessageChannel::Message> RndisDataInterfaceHandler::try_take_frame() {
+    return out_message_channel.try_take();
 }
 
 void RndisDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
@@ -636,17 +707,55 @@ void RndisDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
     in_channel.set_max_pending_messages(max_pending);
 }
 
+void RndisDataInterfaceHandler::set_rx_max_pending(std::size_t max_pending) {
+    out_message_channel.set_max_pending(max_pending);
+}
+
+void RndisDataInterfaceHandler::set_rx_max_buffer(std::size_t max_bytes) {
+    std::lock_guard lock(out_stream_mutex_);
+    out_stream_max_bytes_ = max_bytes;
+}
+
+std::uint32_t RndisDataInterfaceHandler::next_out_length_hint_locked(std::size_t mps) const {
+    if (mps == 0 || out_stream_buffer_.size() < RNDIS_HOST_HEADER_LEN) {
+        return 0;
+    }
+    std::uint32_t message_length = 0;
+    std::memcpy(&message_length, out_stream_buffer_.data() + offsetof(RndisPacketHeader, message_length),
+                sizeof(message_length));
+    if (message_length < RNDIS_HOST_HEADER_LEN || message_length > out_stream_max_bytes_) {
+        return 0;
+    }
+    const auto buffered = out_stream_buffer_.size();
+    if (message_length <= buffered) {
+        // 完整消息留给下一轮解析，不再预取
+        return 0;
+    }
+    const auto remaining = message_length - buffered;
+    // 精确剩余长度不是包长整数倍时，只预取整包部分；尾部不足一包交给
+    // 默认单包请求（主机的最后一包是短包，能安全结束）
+    return remaining >= mps ? static_cast<std::uint32_t>(remaining - remaining % mps) : 0;
+}
+
 void RndisDataInterfaceHandler::on_new_connection(TransferResponder &current_session, std::error_code &ec) {
     // 父类先设 session 指针（通道应答请求要用），再绑定通道并重置断连状态
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
+    {
+        std::lock_guard lock(out_stream_mutex_);
+        out_stream_buffer_.clear();
+    }
     in_channel.on_new_connection(&current_session);
-    out_channel.on_new_connection(&current_session);
+    out_message_channel.on_new_connection(&current_session);
 }
 
 void RndisDataInterfaceHandler::on_disconnection(std::error_code &ec) {
-    // 先清通道（缓冲 + 挂起请求，TransferHandle 析构时自动释放；唤醒阻塞
-    // 的取者让它们按断连返回），后端清缓冲防旧数据残留，再调父类清 session
-    out_channel.on_disconnection();
+    // 先清通道（完整消息队列；唤醒阻塞的取者让它们按断连返回），后端清
+    // 缓冲防旧数据残留，再调父类清 session
+    out_message_channel.on_disconnection();
+    {
+        std::lock_guard lock(out_stream_mutex_);
+        out_stream_buffer_.clear();
+    }
     in_channel.on_disconnection();
     if (backend_) {
         backend_->reset();
@@ -658,7 +767,7 @@ bool RndisDataInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) 
     // 挂起请求分散在 IN/OUT 两通道里，逐个尝试取消；应答由设备级统一提交
     bool cancelled = in_channel.cancel_pending(unlink_seqnum);
     if (!cancelled) {
-        cancelled = out_channel.cancel_pending(unlink_seqnum);
+        cancelled = out_message_channel.cancel_pending(unlink_seqnum);
     }
     return cancelled;
 }

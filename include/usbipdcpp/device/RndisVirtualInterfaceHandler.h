@@ -3,10 +3,11 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <optional>
 
-#include "usbipdcpp/device/InEndpointChannel.h"
-#include "usbipdcpp/device/OutEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
+#include "usbipdcpp/device/OutMessageChannel.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
@@ -116,7 +117,7 @@ protected:
 
     /// 状态通知通道（中断 IN 端点）：一条通知 = 一个完整消息（8 字节
     /// RESPONSE_AVAILABLE）。有挂起请求直接应答，否则入缓冲（上限 30 条）
-    MessageInChannel notification_channel;
+    InMessageChannel notification_channel;
 
     // 消息处理（对齐 rndis.c 的 rndis_msg_parser）
     void process_rndis_message(const data_type &msg);
@@ -211,20 +212,27 @@ public:
     // ========== 取帧 API（主机→设备，挂起模式） ==========
 
     /**
-     * @brief 阻塞取一帧主机发来的原始数据。timeout_ms=0 无限等；断连返回
-     * nullopt。OUT 请求先挂起不立即应答（主机 NAK 背压），取走时才应答。
-     * 数据是原始 RNDIS 消息；一次 OUT 聚合多帧且部分已被 on_frame_received
-     * 消费时，只包含尚未处理的那部分
+     * @brief 阻塞取一条主机发来的原始 RNDIS 消息流。timeout_ms=0 无限等；
+     * 断连返回 nullopt。消息可能跨多笔主机 OUT 传输，handler 按 message_length
+     * 拼好后入通道，取走时才对最后一笔传输应答。
+     * 一次传输聚合多条消息且部分已被 on_frame_received 消费时，只包含尚未
+     * 处理的那部分
      */
-    std::optional<OutEndpointChannel::Pending> take_frame(std::uint32_t timeout_ms = 0);
+    std::optional<OutMessageChannel::Message> take_frame(std::uint32_t timeout_ms = 0);
 
     /// 非阻塞取一帧；无数据返回 nullopt
-    std::optional<OutEndpointChannel::Pending> try_take_frame();
+    std::optional<OutMessageChannel::Message> try_take_frame();
 
     // ========== 缓冲区配置 API ==========
 
     /// 设置发帧缓冲上限（条数，默认 0 = 无限；超限丢最旧）
     void set_tx_max_pending(std::size_t max_pending);
+
+    /// 设置收消息挂起上限（完整消息条数，默认 0 = 无限；超限回 EPIPE）
+    void set_rx_max_pending(std::size_t max_pending);
+
+    /// 设置跨传输重组缓冲上限（字节，默认 64 KiB；超限丢弃并清空缓冲）
+    void set_rx_max_buffer(std::size_t max_bytes);
 
     // ========== 内部实现（子类无需关心） ==========
 
@@ -237,14 +245,26 @@ public:
 protected:
     /// 发帧通道（消息模式）：一个 URB 恰好一帧（一条 RNDIS_MSG_PACKET 消息），
     /// 帧比请求短发短包结束——主机 usbnet 按消息长度拆包，字节流分片会坏帧
-    MessageInChannel in_channel;
+    InMessageChannel in_channel;
 
-    /// 收帧通道：主机 bulk OUT 请求先挂起不应答（NAK 背压），take_frame()
-    /// 取走时读出数据并应答
-    OutEndpointChannel out_channel;
+    /// 收消息通道：完整 RNDIS 消息排队，take_frame() 取走时才对最后一笔
+    /// 主机传输应答
+    OutMessageChannel out_message_channel;
 
     NetworkBackend *backend_ = nullptr;
     RndisCommunicationInterfaceHandler *comm_ = nullptr; // RNDIS 状态机归属方
+
+private:
+    /// 跨传输重组缓冲：DCD/raw-gadget 按包交付时，一条消息会跨多笔传输
+    data_type out_stream_buffer_;
+    /// 保护 out_stream_buffer_（OUT 回调与断连清理可能来自不同线程）
+    std::mutex out_stream_mutex_;
+    /// 重组缓冲上限；超过说明流已经错位或消费方长期不取，直接丢弃
+    std::size_t out_stream_max_bytes_ = 64 * 1024;
+
+    /// 当前重组缓冲里半条消息的剩余长度（向下对齐到 mps，0 = 不预取）；
+    /// 调用者必须持有 out_stream_mutex_
+    std::uint32_t next_out_length_hint_locked(std::size_t mps) const;
 };
 
 } // namespace usbipdcpp::device

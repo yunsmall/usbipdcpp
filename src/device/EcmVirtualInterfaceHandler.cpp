@@ -14,6 +14,13 @@
 
 namespace usbipdcpp::device {
 
+namespace {
+/// ECM 主机的以太网类协议保证一帧用短包/ZLP 结束，所以 DCD/raw-gadget 可以
+/// 按这个长度预挂 OUT 请求（对齐 Linux u_ether 的 rx_urb_size 大缓冲策略）。
+/// 4096 对所有标准 bulk MPS（8/16/32/64/512/1024）都是整数倍
+constexpr std::uint32_t ecm_out_request_hint = 4096;
+} // namespace
+
 // ==================== EcmCommunicationInterfaceHandler ====================
 
 EcmCommunicationInterfaceHandler::EcmCommunicationInterfaceHandler(UsbInterface &handle_interface,
@@ -238,23 +245,70 @@ void EcmDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const U
         in_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
     }
     else {
-        // Bulk OUT：主机发来一帧。有 backend 直接交给网络侧消费并立即应答；
-        // 否则先给子类当场消费机会（true=已处理），都不行挂起入通道（NAK
-        // 背压），子类之后用 take_frame() 取出数据并应答
+        // Bulk OUT：主机发来一帧。传输层可能按整 URB 交付（USB/IP），也可能
+        // 按包分片交付（DCD/raw-gadget 默认单包）：整包继续累积，短包（长度
+        // 不是 MPS 整数倍）或 ZLP 结束一帧；USB/IP 的 URB_ZERO_PACKET 表示
+        // 这一笔主机 URB 用 ZLP 收尾，同样是帧尾。
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        auto received_size = static_cast<std::uint32_t>(trx->data.size());
-        SPDLOG_TRACE("[ECM] OUT frame size={}", received_size);
-        if (backend_) {
-            backend_->send_frame(trx->data.data(), trx->data.size());
-            responder->submit(
-                    TransferCompletion::ok(seqnum, received_size));
+        const auto chunk_size = static_cast<std::uint32_t>(trx->data.size());
+        const auto mps = ep.max_packet_size;
+        const bool frame_end =
+                chunk_size == 0 ||
+                (mps != 0 && chunk_size % mps != 0) ||
+                (transfer_flags & static_cast<std::uint32_t>(TransferFlag::URB_ZERO_PACKET)) != 0;
+
+        data_type chunk = std::move(trx->data);
+        data_type frame;
+        {
+            std::lock_guard lock(out_frame_mutex_);
+            if (!out_frame_buffer_.empty()) {
+                out_frame_buffer_.insert(out_frame_buffer_.end(), chunk.begin(), chunk.end());
+                if (frame_end) {
+                    frame = std::move(out_frame_buffer_);
+                    out_frame_buffer_.clear();
+                }
+            }
+            else if (frame_end) {
+                frame = std::move(chunk);
+            }
+            else {
+                out_frame_buffer_ = std::move(chunk);
+            }
         }
-        else if (on_frame_received(std::move(trx->data))) {
-            responder->submit(
-                    TransferCompletion::ok(seqnum, received_size));
+
+        // 完成应答带上下一笔 OUT 的长度提示：以太网主机保证帧尾是短包/ZLP，
+        // 大请求可以安全地一次收整帧（DCD 默认单包，USB/IP 忽略该字段）
+        const auto ack = [&](std::uint32_t status, std::uint32_t length) {
+            auto completion = status == 0 ? TransferCompletion::ok(seqnum, length)
+                                          : TransferCompletion::with_status(seqnum, status, 0);
+            if (status == 0 && mps != 0 && ecm_out_request_hint % mps == 0) {
+                completion.next_out_transfer_length = ecm_out_request_hint;
+            }
+            responder->submit(std::move(completion));
+        };
+
+        if (frame.empty()) {
+            // 帧还没收完（中间整包），或者只是一个结束上一帧的 ZLP：数据
+            // 已经收下/没有新数据，立即应答让主机继续
+            ack(0, chunk_size);
+            return;
+        }
+
+        SPDLOG_TRACE("[ECM] OUT frame size={}", frame.size());
+        if (backend_) {
+            backend_->send_frame(frame.data(), frame.size());
+            ack(0, chunk_size);
+        }
+        else if (on_frame_received(std::move(frame))) {
+            ack(0, chunk_size);
         }
         else {
-            out_channel.on_out_request(ep.address, seqnum, std::move(transfer));
+            // 消费方没接：完整帧入消息通道，当前传输不应答；等 take_frame()
+            // 取走时通道才应答这一笔（主机 NAK 背压）
+            const auto result = out_message_channel.push(ep.address, seqnum, chunk_size, std::move(frame));
+            if (result == OutMessageChannel::PushResult::Full) {
+                ack(static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), 0);
+            }
         }
     }
 }
@@ -296,12 +350,12 @@ std::size_t EcmDataInterfaceHandler::send_frame(const data_type &frame) {
     return send_frame(frame.data(), frame.size());
 }
 
-std::optional<OutEndpointChannel::Pending> EcmDataInterfaceHandler::take_frame(std::uint32_t timeout_ms) {
-    return out_channel.take(timeout_ms);
+std::optional<OutMessageChannel::Message> EcmDataInterfaceHandler::take_frame(std::uint32_t timeout_ms) {
+    return out_message_channel.take(timeout_ms);
 }
 
-std::optional<OutEndpointChannel::Pending> EcmDataInterfaceHandler::try_take_frame() {
-    return out_channel.try_take();
+std::optional<OutMessageChannel::Message> EcmDataInterfaceHandler::try_take_frame() {
+    return out_message_channel.try_take();
 }
 
 void EcmDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
@@ -309,17 +363,29 @@ void EcmDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
     in_channel.set_max_pending_messages(max_pending);
 }
 
+void EcmDataInterfaceHandler::set_rx_max_pending(std::size_t max_pending) {
+    out_message_channel.set_max_pending(max_pending);
+}
+
 void EcmDataInterfaceHandler::on_new_connection(TransferResponder &current_session, std::error_code &ec) {
     // 父类先设 session 指针（通道应答请求要用），再绑定通道并重置断连状态
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
+    {
+        std::lock_guard lock(out_frame_mutex_);
+        out_frame_buffer_.clear();
+    }
     in_channel.on_new_connection(&current_session);
-    out_channel.on_new_connection(&current_session);
+    out_message_channel.on_new_connection(&current_session);
 }
 
 void EcmDataInterfaceHandler::on_disconnection(std::error_code &ec) {
-    // 先清通道（缓冲 + 挂起请求，TransferHandle 析构时自动释放；唤醒阻塞
-    // 的取者让它们按断连返回），后端清缓冲防旧数据残留，再调父类清 session
-    out_channel.on_disconnection();
+    // 先清通道（完整帧队列；唤醒阻塞的取者让它们按断连返回），后端清缓冲
+    // 防旧数据残留，再调父类清 session
+    out_message_channel.on_disconnection();
+    {
+        std::lock_guard lock(out_frame_mutex_);
+        out_frame_buffer_.clear();
+    }
     in_channel.on_disconnection();
     if (backend_) {
         backend_->reset();
@@ -331,7 +397,7 @@ bool EcmDataInterfaceHandler::cancel_pending_urb(std::uint32_t unlink_seqnum) {
     // 挂起请求分散在 IN/OUT 两通道里，逐个尝试取消；应答由设备级统一提交
     bool cancelled = in_channel.cancel_pending(unlink_seqnum);
     if (!cancelled) {
-        cancelled = out_channel.cancel_pending(unlink_seqnum);
+        cancelled = out_message_channel.cancel_pending(unlink_seqnum);
     }
     return cancelled;
 }

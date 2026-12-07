@@ -92,7 +92,7 @@ TEST(TestEcmDataHandler, OutFrameHangsUntilTakeFrame) {
 
     const data_type frame = {'h', 'i', 0, 1, 2, 3};
 
-    std::optional<OutEndpointChannel::Pending> taken;
+    std::optional<OutMessageChannel::Message> taken;
     std::thread reader([&]() { taken = handler.take_frame(2000); });
     handler.handle_bulk_transfer(1, UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64},
                                  0, frame.size(), make_transfer(op, UsbIpDirection::Out, frame.size(), {}, frame),
@@ -308,4 +308,236 @@ TEST(TestEcmDataHandler, SetSendToHostConcurrentWithSendIsSafe) {
     const std::uint8_t frame[] = {4};
     backend.push_from_network(frame, sizeof(frame));
     EXPECT_EQ(calls.load(), before); // 清空后不再回调
+}
+
+// ==================== 跨传输重组（DCD/raw-gadget 单包交付） ====================
+
+namespace {
+
+data_type make_ecm_frame(std::size_t size) {
+    data_type frame(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        frame[i] = static_cast<std::uint8_t>(i * 13 + 7);
+    }
+    return frame;
+}
+
+void send_ecm_chunk(EcmTestEnv &env, std::uint32_t seqnum, const data_type &chunk, std::uint32_t flags = 0) {
+    env.handler.handle_bulk_transfer(seqnum,
+                                     UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64}, flags,
+                                     chunk.size(),
+                                     make_transfer(env.op, UsbIpDirection::Out, chunk.size(), {}, chunk), env.ec);
+    ASSERT_FALSE(env.ec);
+}
+
+// 0x40 = TransferFlag::URB_ZERO_PACKET：USB/IP 主机用 ZLP 结束整包长度的 URB
+constexpr std::uint32_t URB_ZERO_PACKET_FLAG = 0x40;
+
+} // namespace
+
+TEST(TestEcmDataHandler, OutFrameSplitAcrossPacketsDeliveredAsOne) {
+    EcmTestEnv env;
+    const auto frame = make_ecm_frame(150);
+
+    send_ecm_chunk(env, 1, data_type(frame.begin(), frame.begin() + 64));
+    EXPECT_TRUE(env.backend.frames.empty());
+    send_ecm_chunk(env, 2, data_type(frame.begin() + 64, frame.begin() + 128));
+    EXPECT_TRUE(env.backend.frames.empty());
+    send_ecm_chunk(env, 3, data_type(frame.begin() + 128, frame.end()));
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], frame);
+    // 中间包立即应答；最后一包用本包长度应答（不是整帧长度）
+    ASSERT_EQ(env.stub.submits.size(), 3u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
+    EXPECT_EQ(env.stub.submits[0].actual_length, 64u);
+    EXPECT_EQ(env.stub.submits[1].id, 2u);
+    EXPECT_EQ(env.stub.submits[1].actual_length, 64u);
+    EXPECT_EQ(env.stub.submits[2].id, 3u);
+    EXPECT_EQ(env.stub.submits[2].actual_length, 22u);
+}
+
+TEST(TestEcmDataHandler, OutExactMultipleEndedByZlp) {
+    EcmTestEnv env;
+    const auto frame = make_ecm_frame(128);
+
+    send_ecm_chunk(env, 1, data_type(frame.begin(), frame.begin() + 64));
+    send_ecm_chunk(env, 2, data_type(frame.begin() + 64, frame.end()));
+    EXPECT_TRUE(env.backend.frames.empty());
+
+    // ZLP：0 长度传输结束一帧
+    send_ecm_chunk(env, 3, {});
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], frame);
+    ASSERT_EQ(env.stub.submits.size(), 3u);
+    EXPECT_EQ(env.stub.submits[2].id, 3u);
+    EXPECT_EQ(env.stub.submits[2].actual_length, 0u);
+}
+
+TEST(TestEcmDataHandler, OutExactMultipleWithZeroPacketFlagDeliveredImmediately) {
+    // USB/IP 交付整 URB：长度是 MPS 整数倍，但主机设置了 URB_ZERO_PACKET
+    EcmTestEnv env;
+    const auto frame = make_ecm_frame(64);
+
+    send_ecm_chunk(env, 1, frame, URB_ZERO_PACKET_FLAG);
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], frame);
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
+    EXPECT_EQ(env.stub.submits[0].actual_length, 64u);
+}
+
+TEST(TestEcmDataHandler, OutWholeUrbFrameDelivered) {
+    // USB/IP 整 URB：长度不是 MPS 整数倍，最后一包必然是短包
+    EcmTestEnv env;
+    const auto frame = make_ecm_frame(150);
+
+    send_ecm_chunk(env, 1, frame);
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], frame);
+}
+
+TEST(TestEcmDataHandler, OutSplitFrameHangsUntilTakeFrame) {
+    GenericTransferOperator op;
+    UsbInterface intf{.interface_class = 0x0A, .interface_subclass = 0x00, .interface_protocol = 0x00};
+    HangingEcmHandler handler(intf, nullptr);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    const auto frame = make_ecm_frame(150);
+    const UsbEndpoint ep{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64};
+    auto send = [&](std::uint32_t seqnum, const data_type &chunk) {
+        handler.handle_bulk_transfer(seqnum, ep, 0, chunk.size(),
+                                     make_transfer(op, UsbIpDirection::Out, chunk.size(), {}, chunk), ec);
+        ASSERT_FALSE(ec);
+    };
+
+    send(1, data_type(frame.begin(), frame.begin() + 64));
+    send(2, data_type(frame.begin() + 64, frame.begin() + 128));
+    EXPECT_EQ(stub.submits.size(), 2u); // 中间包已应答
+
+    send(3, data_type(frame.begin() + 128, frame.end()));
+    EXPECT_EQ(stub.submits.size(), 2u); // 最后一包挂起，等消费方
+
+    auto taken = handler.try_take_frame();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->ep, EP_OUT);
+    EXPECT_EQ(taken->data, frame);
+
+    ASSERT_EQ(stub.submits.size(), 3u);
+    EXPECT_EQ(stub.submits[2].id, 3u);
+    EXPECT_EQ(stub.submits[2].actual_length, 22u); // 应答最后一笔的实际长度
+}
+
+TEST(TestEcmDataHandler, OutAckCarriesLargeRequestHint) {
+    // 以太网帧由短包/ZLP 结束，设备侧可以在应答里要求传输层下一笔按大缓冲
+    // 预挂（DCD/raw-gadget 默认一包一笔，否则整帧被拆成 MPS 次完成事件）
+    EcmTestEnv env;
+    const auto frame = make_ecm_frame(150);
+    const UsbEndpoint ep{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64};
+
+    auto send = [&](std::uint32_t seqnum, const data_type &chunk) {
+        env.handler.handle_bulk_transfer(seqnum, ep, 0, chunk.size(),
+                                         make_transfer(env.op, UsbIpDirection::Out, chunk.size(), {}, chunk),
+                                         env.ec);
+        ASSERT_FALSE(env.ec);
+    };
+
+    send(1, data_type(frame.begin(), frame.begin() + 64)); // 中间包
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 4096u);
+
+    send(2, data_type(frame.begin() + 64, frame.end())); // 短包收尾，交给后端
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    ASSERT_EQ(env.stub.submits.size(), 2u);
+    EXPECT_EQ(env.stub.submits[1].next_out_transfer_length, 4096u);
+}
+
+TEST(TestEcmDataHandler, OutEmptyZlpWithoutFrameIsAckedAndIgnored) {
+    EcmTestEnv env;
+    send_ecm_chunk(env, 1, {});
+
+    EXPECT_TRUE(env.backend.frames.empty());
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
+    EXPECT_EQ(env.stub.submits[0].actual_length, 0u);
+}
+
+TEST(TestEcmDataHandler, OutPartialFrameDroppedOnDisconnection) {
+    EcmTestEnv env;
+    const auto first = make_ecm_frame(64);
+    send_ecm_chunk(env, 1, first); // 半帧，留在重组缓冲
+    EXPECT_TRUE(env.backend.frames.empty());
+
+    usbipdcpp::error_code disc_ec;
+    env.handler.on_disconnection(disc_ec);
+    ASSERT_FALSE(disc_ec);
+
+    CaptureResponder stub2;
+    env.handler.on_new_connection(stub2, env.ec);
+    ASSERT_FALSE(env.ec);
+
+    const auto second = make_ecm_frame(10);
+    send_ecm_chunk(env, 2, second);
+
+    // 新帧不能带上上一会话的半帧
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], second);
+}
+
+TEST(TestEcmDataHandler, OutRxMaxPendingFullRepliesEpipe) {
+    GenericTransferOperator op;
+    UsbInterface intf{.interface_class = 0x0A, .interface_subclass = 0x00, .interface_protocol = 0x00};
+    HangingEcmHandler handler(intf, nullptr);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+    handler.set_rx_max_pending(1);
+
+    const UsbEndpoint ep{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64};
+    auto send = [&](std::uint32_t seqnum, const data_type &frame) {
+        handler.handle_bulk_transfer(seqnum, ep, 0, frame.size(),
+                                     make_transfer(op, UsbIpDirection::Out, frame.size(), {}, frame), ec);
+        ASSERT_FALSE(ec);
+    };
+
+    send(1, make_ecm_frame(10)); // 入队，未应答
+    EXPECT_TRUE(stub.submits.empty());
+
+    send(2, make_ecm_frame(20)); // 队列满：EPIPE
+    ASSERT_EQ(stub.submits.size(), 1u);
+    EXPECT_EQ(stub.submits[0].id, 2u);
+    EXPECT_EQ(stub.submits[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
+    EXPECT_EQ(stub.submits[0].next_out_transfer_length, 0u); // 失败时不预取
+}
+
+TEST(TestEcmDataHandler, OutCancelPendingFinalChunk) {
+    GenericTransferOperator op;
+    UsbInterface intf{.interface_class = 0x0A, .interface_subclass = 0x00, .interface_protocol = 0x00};
+    HangingEcmHandler handler(intf, nullptr);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    handler.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    const UsbEndpoint ep{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64};
+    auto send = [&](std::uint32_t seqnum, const data_type &chunk) {
+        handler.handle_bulk_transfer(seqnum, ep, 0, chunk.size(),
+                                     make_transfer(op, UsbIpDirection::Out, chunk.size(), {}, chunk), ec);
+        ASSERT_FALSE(ec);
+    };
+
+    send(1, make_ecm_frame(64)); // 中间包，已应答
+    send(2, make_ecm_frame(10)); // 最后一包，挂起
+    EXPECT_EQ(stub.submits.size(), 1u);
+
+    EXPECT_TRUE(handler.cancel_pending_urb(2));
+    EXPECT_FALSE(handler.try_take_frame().has_value());
+    EXPECT_EQ(stub.submits.size(), 1u); // 取消不应答，由设备级统一提交
 }

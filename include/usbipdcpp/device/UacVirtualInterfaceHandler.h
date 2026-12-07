@@ -7,7 +7,7 @@
 
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/UacConstants.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/audio_sinks/AudioSink.h"
 #include "usbipdcpp/device/audio_sources/AudioSource.h"
@@ -106,7 +106,7 @@ private:
 
     // AC 中断端点：状态变化时无挂起 URB 的暂存（UAC1 状态字 2 字节）。
     // push 非阻塞：有挂起请求直接应答，否则入缓冲（对齐内核 f_uac1 audio_notify）
-    MessageInChannel status_channel;
+    InMessageChannel status_channel;
 };
 
 /// AudioStreaming 接口处理器 — 类描述符 + 采样率协商 + ISO PCM 推流

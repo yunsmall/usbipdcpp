@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/device/OutEndpointChannel.h"
+#include "usbipdcpp/device/OutTransferChannel.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -14,7 +14,7 @@ using namespace usbipdcpp::device;
 namespace {
 
 // 记录应答的测试通道：派生类实现 CRTP 接口 reply 记录（不真的发 socket）
-class RecordingOutChannel : public OutEndpointChannelBase<RecordingOutChannel> {
+class RecordingOutChannel : public OutChannelBase<RecordingOutChannel> {
 public:
     struct Replied {
         std::uint32_t seqnum;
@@ -42,7 +42,7 @@ struct TransferMaker {
 
 } // namespace
 
-TEST(TestOutEndpointChannel, RequestPendsUntilTaken) {
+TEST(TestOutTransferChannel, RequestPendsUntilTaken) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -64,7 +64,7 @@ TEST(TestOutEndpointChannel, RequestPendsUntilTaken) {
     EXPECT_EQ(channel.size(), 0u);
 }
 
-TEST(TestOutEndpointChannel, FifoOrderPreserved) {
+TEST(TestOutTransferChannel, FifoOrderPreserved) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -87,7 +87,7 @@ TEST(TestOutEndpointChannel, FifoOrderPreserved) {
     EXPECT_EQ(channel.replied[2].seqnum, 3u);
 }
 
-TEST(TestOutEndpointChannel, TakeBlocksUntilData) {
+TEST(TestOutTransferChannel, TakeBlocksUntilData) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -103,7 +103,7 @@ TEST(TestOutEndpointChannel, TakeBlocksUntilData) {
     EXPECT_EQ(p->data, (data_type{9}));
 }
 
-TEST(TestOutEndpointChannel, TakeTimeoutReturnsNullopt) {
+TEST(TestOutTransferChannel, TakeTimeoutReturnsNullopt) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     // 无数据且未断连：超时返回 nullopt
@@ -111,7 +111,7 @@ TEST(TestOutEndpointChannel, TakeTimeoutReturnsNullopt) {
     EXPECT_FALSE(p.has_value());
 }
 
-TEST(TestOutEndpointChannel, InitialDisconnectedTakeReturnsNull) {
+TEST(TestOutTransferChannel, InitialDisconnectedTakeReturnsNull) {
     RecordingOutChannel channel;
     // 未 on_new_connection（初始断连）：take 立即返回 nullopt
     auto p = channel.take(0);
@@ -122,7 +122,7 @@ TEST(TestOutEndpointChannel, InitialDisconnectedTakeReturnsNull) {
     EXPECT_EQ(channel.size(), 0u);
 }
 
-TEST(TestOutEndpointChannel, EmptyDataRequestAnsweredWithZero) {
+TEST(TestOutTransferChannel, EmptyDataRequestAnsweredWithZero) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -137,7 +137,7 @@ TEST(TestOutEndpointChannel, EmptyDataRequestAnsweredWithZero) {
     EXPECT_EQ(channel.replied[0].length, 0u);
 }
 
-TEST(TestOutEndpointChannel, NotificationWithoutTransfer) {
+TEST(TestOutTransferChannel, NotificationWithoutTransfer) {
     RecordingOutChannel channel;
     channel.on_new_connection();
 
@@ -155,7 +155,7 @@ TEST(TestOutEndpointChannel, NotificationWithoutTransfer) {
     EXPECT_TRUE(channel.replied.empty());
 }
 
-TEST(TestOutEndpointChannel, NotificationAndDataMixedOrder) {
+TEST(TestOutTransferChannel, NotificationAndDataMixedOrder) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -181,7 +181,7 @@ TEST(TestOutEndpointChannel, NotificationAndDataMixedOrder) {
     EXPECT_EQ(channel.replied[1].seqnum, 3u);
 }
 
-TEST(TestOutEndpointChannel, MultipleEndpointsEpPreserved) {
+TEST(TestOutTransferChannel, MultipleEndpointsEpPreserved) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -200,7 +200,7 @@ TEST(TestOutEndpointChannel, MultipleEndpointsEpPreserved) {
     EXPECT_EQ(p3->ep, 0x04);
 }
 
-TEST(TestOutEndpointChannel, ManyPendingRequestsTakenInOrder) {
+TEST(TestOutTransferChannel, ManyPendingRequestsTakenInOrder) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -223,7 +223,7 @@ TEST(TestOutEndpointChannel, ManyPendingRequestsTakenInOrder) {
     }
 }
 
-TEST(TestOutEndpointChannel, CancelPending) {
+TEST(TestOutTransferChannel, CancelPending) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -243,7 +243,7 @@ TEST(TestOutEndpointChannel, CancelPending) {
     EXPECT_EQ(channel.replied[0].seqnum, 11u);
 }
 
-TEST(TestOutEndpointChannel, DisconnectClearsAndWakes) {
+TEST(TestOutTransferChannel, DisconnectClearsAndWakes) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -257,7 +257,7 @@ TEST(TestOutEndpointChannel, DisconnectClearsAndWakes) {
     EXPECT_EQ(channel.size(), 0u);
 }
 
-TEST(TestOutEndpointChannel, DisconnectWakesBlockedTaker) {
+TEST(TestOutTransferChannel, DisconnectWakesBlockedTaker) {
     RecordingOutChannel channel;
     channel.on_new_connection();
 
@@ -271,7 +271,7 @@ TEST(TestOutEndpointChannel, DisconnectWakesBlockedTaker) {
     EXPECT_FALSE(p.has_value());
 }
 
-TEST(TestOutEndpointChannel, MaxPendingRejectsWithBusy) {
+TEST(TestOutTransferChannel, MaxPendingRejectsWithBusy) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     channel.set_max_pending_requests(2);
@@ -294,7 +294,7 @@ TEST(TestOutEndpointChannel, MaxPendingRejectsWithBusy) {
     EXPECT_EQ(channel.size(), 2u);
 }
 
-TEST(TestOutEndpointChannel, GetTransferDataAppends) {
+TEST(TestOutTransferChannel, GetTransferDataAppends) {
     // op 接口语义：数据追加到 out 末尾，返回追加字节数
     TransferMaker maker;
     auto handle = maker.make({1, 2, 3});
@@ -335,7 +335,7 @@ TEST(TestOutEndpointChannel, GetTransferDataAppends) {
     EXPECT_FALSE(supported2);
 }
 
-TEST(TestOutEndpointChannel, ConcurrentPushAndTakeNoLoss) {
+TEST(TestOutTransferChannel, ConcurrentPushAndTakeNoLoss) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -369,7 +369,7 @@ TEST(TestOutEndpointChannel, ConcurrentPushAndTakeNoLoss) {
     }
 }
 
-TEST(TestOutEndpointChannel, ConcurrentBlockingTakeAndPush) {
+TEST(TestOutTransferChannel, ConcurrentBlockingTakeAndPush) {
     RecordingOutChannel channel;
     channel.on_new_connection();
     TransferMaker maker;
@@ -403,7 +403,7 @@ TEST(TestOutEndpointChannel, ConcurrentBlockingTakeAndPush) {
     EXPECT_EQ(channel.replied.size(), N);
 }
 
-TEST(TestOutEndpointChannel, ConcurrentDisconnectAndPushNoCrash) {
+TEST(TestOutTransferChannel, ConcurrentDisconnectAndPushNoCrash) {
     // 断连与入队并发：不崩溃，最终状态一致（断连后请求不再入队）
     RecordingOutChannel channel;
     channel.on_new_connection();
@@ -427,7 +427,7 @@ TEST(TestOutEndpointChannel, ConcurrentDisconnectAndPushNoCrash) {
     EXPECT_FALSE(p.has_value());
 }
 
-TEST(TestOutEndpointChannel, ConcurrentSubmitAndUnlink) {
+TEST(TestOutTransferChannel, ConcurrentSubmitAndUnlink) {
     // UNLINK（cancel_pending）与请求入队（on_out_request）并发：
     // 每条请求最终恰好一种结局（被应答或被取消），不丢不重。
     // 竞态在两个独立锁内（入队持 mutex_，cancel 也持同一个锁），合法结果唯一。

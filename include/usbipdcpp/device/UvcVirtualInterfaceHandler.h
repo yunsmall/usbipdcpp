@@ -9,7 +9,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/device/UvcConstants.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/video_sources/VideoSource.h"
 
@@ -91,7 +91,7 @@ private:
      * 封装「挂起-应答」：主机中断 IN 请求先挂起，send_vc_status() 推入
      * 状态事件时匹配应答（UVC 1.5 状态通知，6 字节）
      */
-    MessageInChannel status_channel;
+    InMessageChannel status_channel;
 };
 
 /// VideoStreaming 接口处理器 — PROBE/COMMIT + ISO 流推送

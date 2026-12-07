@@ -20,7 +20,7 @@ flowchart TD
     subgraph device["device：虚拟设备栈"]
         VDH["VirtualDeviceHandler"]
         VIH["VirtualInterfaceHandler"]
-        Ch["In/OutEndpointChannel"]
+        Ch["In/OutTransferChannel"]
         Sch["TransferScheduler"]
     end
 

@@ -318,11 +318,11 @@ std::size_t CdcAcmDataInterfaceHandler::send_data_blocking(std::string_view data
     return send_data_blocking(reinterpret_cast<const std::uint8_t *>(data.data()), data.size(), timeout_ms);
 }
 
-std::optional<OutEndpointChannel::Pending> CdcAcmDataInterfaceHandler::take_out(std::uint32_t timeout_ms) {
+std::optional<OutTransferChannel::Pending> CdcAcmDataInterfaceHandler::take_out(std::uint32_t timeout_ms) {
     return out_channel.take(timeout_ms);
 }
 
-std::optional<OutEndpointChannel::Pending> CdcAcmDataInterfaceHandler::try_take_out() {
+std::optional<OutTransferChannel::Pending> CdcAcmDataInterfaceHandler::try_take_out() {
     return out_channel.try_take();
 }
 

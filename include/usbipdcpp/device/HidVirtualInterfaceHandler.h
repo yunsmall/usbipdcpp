@@ -8,7 +8,7 @@
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 
@@ -183,7 +183,7 @@ protected:
      * 封装「挂起-应答」：主机 IN 请求先挂起，send_input_report() 推入数据
      * 时匹配应答；缓冲超上限丢最旧（见 MAX_PENDING_INPUT_REPORTS）
      */
-    MessageInChannel input_channel;
+    InMessageChannel input_channel;
 
     /**
      * @brief 待发送输入报告上限，超过丢最旧（主机长期不发起中断 IN 请求时

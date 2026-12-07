@@ -48,13 +48,13 @@ public:
     /**
      * @brief 把数据填入 handle（IN 应答数据准备，如虚拟设备的挂起-应答）
      *
-     * 由 InEndpointChannel 等组件的应答路径调用：缓冲里的数据经此方法写入
+     * 由 InChannel 等组件的应答路径调用：缓冲里的数据经此方法写入
      * 私有 transfer（按 max_length 截断，实际填入量由 transfer 容量决定，
      * 一般等于 min(data.size(), max_length)），并更新 actual_length。
      * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
      *
      * 默认空实现返回 0：仅 libusb 等不参与挂起-应答的 op 使用（它们的数据
-     * 路径不经过 InEndpointChannel）；需要真实填充的 op（如
+     * 路径不经过 InChannel）；需要真实填充的 op（如
      * GenericTransferOperator）必须 override
      *
      * @return 实际填入字节数（默认实现 0）
@@ -69,7 +69,7 @@ public:
     /**
      * @brief 从 handle 读出已接收的数据，追加到 out 末尾（OUT 数据消费）
      *
-     * 由 OutEndpointChannel 等组件的消费路径调用：挂起的 OUT 请求在业务侧
+     * 由 OutTransferChannel 等组件的消费路径调用：挂起的 OUT 请求在业务侧
      * 取走时经此方法读出数据（追加写入，长度以实际接收为准）。
      * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
      *

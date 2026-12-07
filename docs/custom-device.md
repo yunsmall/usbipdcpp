@@ -372,7 +372,7 @@ GET_REPORT/SET_REPORT 是 class 请求，由 `HidVirtualInterfaceHandler` 在这
 
 ### 核心机制：IN 数据面的「挂起-应答」模式
 
-USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。库提供 `InEndpointChannel` 组件（`include/usbipdcpp/device/InEndpointChannel.h`）封装这种错峰：
+USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。库提供 `InChannel` 组件（`include/usbipdcpp/device/InChannel.h`）封装这种错峰：
 
 ```
 主机发 IN 请求（handle_bulk_transfer，ep 是 IN）
@@ -391,14 +391,14 @@ USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数�
 
 | 模式 | 类 | 适用场景 | 生产数据入口 |
 |---|---|---|---|
-| 消息模式 | `MessageInChannel` | 一条数据 = 一个完整消息：HID 输入报告、UVC 状态通知 | `push(data)` 非阻塞，缓冲超上限丢最旧 |
-| 字节流模式 | `ByteStreamInChannel` | 数据是连续字节流按请求长度分片：CDC 数据接口、通用管道 | `write(data, timeout_ms)` 阻塞，缓冲满等宿主取走（对齐内核 FIFO） |
+| 消息模式 | `InMessageChannel` | 一条数据 = 一个完整消息：HID 输入报告、UVC 状态通知 | `push(data)` 非阻塞，缓冲超上限丢最旧 |
+| 字节流模式 | `InByteStreamChannel` | 数据是连续字节流按请求长度分片：CDC 数据接口、通用管道 | `write(data, timeout_ms)` 阻塞，缓冲满等宿主取走（对齐内核 FIFO） |
 
 **完整示例：一个回显接口 handler**（OUT 收什么，IN 还什么，顺带响应一个 vendor 控制请求）：
 
 ```cpp
 #include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 // 以上是接口 handler 类所需的 includes；整个程序还需要第一步的 includes
@@ -500,7 +500,7 @@ public:
 
 private:
     // 回显通道（消息模式）：OUT 收到的数据经它发回，一条 OUT 数据 = 一条消息
-    MessageInChannel echo_channel;
+    InMessageChannel echo_channel;
 };
 ```
 
@@ -510,7 +510,7 @@ private:
 >   上一会话的状态）
 > - 多端点场景：一个通道管一个端点（`on_in_request` 传端点地址，同端点的请求
 >   保持 FIFO 顺序），按端点懒建通道的参考见 `PipeDeviceHandler::get_in_channel`
-> - 字节流模式：把上面的 `MessageInChannel` 换成 `ByteStreamInChannel`、`push`
+> - 字节流模式：把上面的 `InMessageChannel` 换成 `InByteStreamChannel`、`push`
 >   换成 `write`（可带 `timeout_ms` 阻塞等宿主取走）即可。字节流还支持 pull
 >   模型：`set_pull_callback` 在 IN 请求到达且缓冲/队列全空时现场生成数据
 >   （CDC 数据接口的 `on_data_requested` 就是这个用途）。回调在锁内调用，
@@ -576,7 +576,7 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 #include "usbipdcpp/transport/usbip/Session.h"
 #include "usbipdcpp/device/VirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -614,8 +614,8 @@ int main() {
 |---|---|
 | `include/usbipdcpp/device/devices/KeyboardHandler.h` + 实现 | 继承 `HidVirtualInterfaceHandler` 的完整设备：报告描述符、报告数据面、LED 状态、`wait_for_client` |
 | `examples/mock_keyboard/mock_keyboard_main.cpp` | 上述 handler 的完整用法（含 `press_key` 业务线程） |
-| `src/virtual_device/HidVirtualInterfaceHandler.cpp` | 中断端点的挂起-应答（`MessageInChannel`）+ `send_input_report` push 数据 + UNLINK，最干净的参照 |
-| `src/virtual_device/CdcAcmVirtualInterfaceHandler.cpp` | 多端点 + 阻塞写（`ByteStreamInChannel`，缓冲满等宿主取走）+ pull 回调（`on_data_requested`），接口有 alt 时的样例 |
+| `src/virtual_device/HidVirtualInterfaceHandler.cpp` | 中断端点的挂起-应答（`InMessageChannel`）+ `send_input_report` push 数据 + UNLINK，最干净的参照 |
+| `src/virtual_device/CdcAcmVirtualInterfaceHandler.cpp` | 多端点 + 阻塞写（`InByteStreamChannel`，缓冲满等宿主取走）+ pull 回调（`on_data_requested`），接口有 alt 时的样例 |
 | `src/virtual_device/PipeDeviceHandler.cpp` | 设备级聚合多个接口 handler 的样例（也证明了 handler 可以转发给设备级） |
 
 ## 两种方法对比

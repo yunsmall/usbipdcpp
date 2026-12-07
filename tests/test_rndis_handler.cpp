@@ -636,3 +636,259 @@ TEST(TestRndisDataHandler, DestructorClearsBackendCallback) {
     backend.push_from_network(frame, sizeof(frame));
     EXPECT_EQ(backend.tx_frames(), 1u); // 回调已清除，不再调用 handler
 }
+
+// ==================== 跨传输重组（DCD/raw-gadget 单包交付） ====================
+
+namespace {
+
+void send_rndis_chunk(RndisTestEnv &env, std::uint32_t seqnum, const data_type &chunk) {
+    env.data.handle_bulk_transfer(seqnum,
+                                  UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64}, 0,
+                                  chunk.size(),
+                                  make_transfer(env.op, UsbIpDirection::Out, chunk.size(), {}, chunk), env.ec);
+    ASSERT_FALSE(env.ec);
+}
+
+/// 永远拒绝第一条帧的数据接口，用来验证挂起/背压路径
+struct RejectingDataHandler : RndisDataInterfaceHandler {
+    explicit RejectingDataHandler(UsbInterface &intf) :
+        RndisDataInterfaceHandler(intf, nullptr, nullptr) {
+    }
+    bool on_frame_received(data_type &&frame) override {
+        frames.push_back(frame);
+        return false;
+    }
+    std::vector<data_type> frames;
+};
+
+const data_type TEST_FRAME = {0xAA, 0xBB, 0x00, 0x01, 0x02, 0x03, 0x00, 0x11,
+                              0x22, 0x33, 0x44, 0x55, 0x08, 0x00, 0x01, 0x02,
+                              0x03, 0x04};
+
+/// 合法但还没收完的 RNDIS_MSG_PACKET 头（声明 200 字节，实际只有前缀）
+data_type partial_host_packet_payload(std::size_t prefix_size) {
+    data_type p(prefix_size, 0x00);
+    p[0] = 0x01; // RNDIS_MSG_PACKET
+    p[4] = 200;  // message_length = 200（LE 低字节）
+    return p;
+}
+
+} // namespace
+
+TEST(TestRndisHandler, OutMessageSplitAcrossTransfersReassembled) {
+    RndisTestEnv env;
+    const auto payload = make_host_packet(TEST_FRAME);
+
+    // 拆在消息头内部和消息体中：8 + 20 + 剩余
+    const std::size_t first = 8;
+    const std::size_t second = 28;
+    send_rndis_chunk(env, 1, data_type(payload.begin(), payload.begin() + first));
+    EXPECT_TRUE(env.backend.frames.empty());
+    send_rndis_chunk(env, 2, data_type(payload.begin() + first, payload.begin() + second));
+    EXPECT_TRUE(env.backend.frames.empty());
+    send_rndis_chunk(env, 3, data_type(payload.begin() + second, payload.end()));
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+
+    ASSERT_EQ(env.stub.submits.size(), 3u);
+    EXPECT_EQ(env.stub.submits[0].id, 1u);
+    EXPECT_EQ(env.stub.submits[0].actual_length, first);
+    EXPECT_EQ(env.stub.submits[2].id, 3u);
+    EXPECT_EQ(env.stub.submits[2].actual_length, payload.size() - second);
+}
+
+TEST(TestRndisHandler, OutPartialTailWaitsForNextTransfer) {
+    RndisTestEnv env;
+    const auto frame2 = data_type(TEST_FRAME.begin(), TEST_FRAME.begin() + 14);
+    auto p1 = make_host_packet(TEST_FRAME);
+    auto p2 = make_host_packet(frame2);
+    data_type payload = p1;
+    payload.insert(payload.end(), p2.begin(), p2.end());
+
+    // 第一笔只到第二条消息的一半
+    const std::size_t split = p1.size() + p2.size() / 2;
+    send_rndis_chunk(env, 1, data_type(payload.begin(), payload.begin() + split));
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+
+    send_rndis_chunk(env, 2, data_type(payload.begin() + split, payload.end()));
+
+    ASSERT_EQ(env.backend.frames.size(), 2u);
+    EXPECT_EQ(env.backend.frames[1], frame2);
+}
+
+TEST(TestRndisHandler, OutCompletionHintsRemainingMessageAfterHeader) {
+    // 消息头已经完整（message_length=200）：剩余 176 字节按包长向下对齐到
+    // 128，传输层下一笔 OUT 请求可以直接收 128 字节，尾部 48 字节由短包结束。
+    // 消息收完后缓冲清空，下一笔回到默认单包（提示 0）
+    RndisTestEnv env;
+    send_rndis_chunk(env, 1, partial_host_packet_payload(24));
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 128u);
+
+    send_rndis_chunk(env, 2, partial_host_packet_payload(176));
+    ASSERT_EQ(env.stub.submits.size(), 2u);
+    EXPECT_EQ(env.stub.submits[1].next_out_transfer_length, 0u);
+}
+
+TEST(TestRndisHandler, OutCompletionHintWaitsForCompleteHeader) {
+    // 消息头还没凑齐（8 字节）：总长未知，按默认单包收
+    RndisTestEnv env;
+    send_rndis_chunk(env, 1, partial_host_packet_payload(8));
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 0u);
+}
+
+TEST(TestRndisHandler, OutCompletionHintRoundsDownToPacketSize) {
+    // 剩余 160 字节（缓冲 40 + 声明 200）不是包长整数倍：只预取 128，
+    // 不把不足一包的尾巴挂进下一笔请求
+    RndisTestEnv env;
+    send_rndis_chunk(env, 1, partial_host_packet_payload(40));
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 128u);
+}
+
+TEST(TestRndisHandler, OutRejectedMessageSpanningTransfersQueued) {
+    GenericTransferOperator op;
+    UsbInterface intf = RndisDataInterfaceHandler::make_interface(EP_IN, EP_OUT);
+    DeferringDataHandler data(intf);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    data.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    auto p1 = make_host_packet(TEST_FRAME);
+    auto p2 = make_host_packet(TEST_FRAME);
+    data_type payload = p1;
+    payload.insert(payload.end(), p2.begin(), p2.end());
+
+    // 第一笔在第二条消息中间切开：第一帧当场消费，第二帧还没凑齐
+    const std::size_t split = p1.size() + p2.size() / 2;
+    data.handle_bulk_transfer(1, UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64}, 0,
+                              split, make_transfer(op, UsbIpDirection::Out, split, {},
+                                                   data_type(payload.begin(), payload.begin() + split)),
+                              ec);
+    ASSERT_FALSE(ec);
+    ASSERT_EQ(data.frames.size(), 1u);
+    EXPECT_EQ(data.frames[0], TEST_FRAME);
+    EXPECT_EQ(stub.submits.size(), 1u); // 第一笔已应答
+
+    // 第二笔凑齐第二条消息，子类拒绝第二帧：整条原始消息挂起，第二笔不应答
+    const std::size_t rest = payload.size() - split;
+    data.handle_bulk_transfer(2, UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64}, 0,
+                              rest,
+                              make_transfer(op, UsbIpDirection::Out, rest, {},
+                                            data_type(payload.begin() + split, payload.end())),
+                              ec);
+    ASSERT_FALSE(ec);
+    EXPECT_EQ(stub.submits.size(), 1u);
+
+    auto pending = data.try_take_frame();
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_EQ(pending->data, p2);
+
+    ASSERT_EQ(stub.submits.size(), 2u);
+    EXPECT_EQ(stub.submits[1].id, 2u);
+    EXPECT_EQ(stub.submits[1].actual_length, rest);
+}
+
+TEST(TestRndisHandler, OutBufferCapDropsAndResyncs) {
+    RndisTestEnv env;
+    env.data.set_rx_max_buffer(50);
+
+    // 先塞两段 20 字节（合法消息前缀，声明 200 字节）：40 < 50，继续累积
+    send_rndis_chunk(env, 1, partial_host_packet_payload(20));
+    send_rndis_chunk(env, 2, partial_host_packet_payload(20));
+    EXPECT_TRUE(env.backend.frames.empty());
+
+    // 再塞 20 字节：60 > 50，超过上限，当前缓冲丢弃
+    send_rndis_chunk(env, 3, partial_host_packet_payload(20));
+    EXPECT_TRUE(env.backend.frames.empty());
+
+    // 缓冲已清空，下一条完整消息（42 字节 < 50）正常解析
+    send_rndis_chunk(env, 4, make_host_packet(TEST_FRAME));
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+}
+
+TEST(TestRndisHandler, OutInvalidHeaderClearsBuffer) {
+    RndisTestEnv env;
+
+    // message_type = RNDIS_MSG_PACKET，但 message_length = 8 < 24：非法
+    data_type invalid(24, 0x00);
+    invalid[0] = 0x01;
+    invalid[4] = 8;
+    send_rndis_chunk(env, 1, invalid);
+    EXPECT_TRUE(env.backend.frames.empty());
+
+    send_rndis_chunk(env, 2, make_host_packet(TEST_FRAME));
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+}
+
+TEST(TestRndisHandler, OutRxMaxPendingFullRepliesEpipe) {
+    GenericTransferOperator op;
+    UsbInterface intf = RndisDataInterfaceHandler::make_interface(EP_IN, EP_OUT);
+    RejectingDataHandler data(intf);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    data.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+    data.set_rx_max_pending(1);
+
+    const UsbEndpoint ep{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64};
+    auto send = [&](std::uint32_t seqnum, const data_type &payload) {
+        data.handle_bulk_transfer(seqnum, ep, 0, payload.size(),
+                                  make_transfer(op, UsbIpDirection::Out, payload.size(), {}, payload), ec);
+        ASSERT_FALSE(ec);
+    };
+
+    send(1, make_host_packet(TEST_FRAME)); // 拒绝 → 入队，未应答
+    EXPECT_TRUE(stub.submits.empty());
+
+    send(2, make_host_packet(TEST_FRAME)); // 队列满 → EPIPE
+    ASSERT_EQ(stub.submits.size(), 1u);
+    EXPECT_EQ(stub.submits[0].id, 2u);
+    EXPECT_EQ(stub.submits[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE));
+}
+
+TEST(TestRndisHandler, OutCancelPendingMessage) {
+    GenericTransferOperator op;
+    UsbInterface intf = RndisDataInterfaceHandler::make_interface(EP_IN, EP_OUT);
+    RejectingDataHandler data(intf);
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    data.on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    const auto payload = make_host_packet(TEST_FRAME);
+    data.handle_bulk_transfer(1, UsbEndpoint{.address = EP_OUT, .attributes = 0x02, .max_packet_size = 64}, 0,
+                              payload.size(),
+                              make_transfer(op, UsbIpDirection::Out, payload.size(), {}, payload), ec);
+    ASSERT_FALSE(ec);
+    EXPECT_TRUE(stub.submits.empty());
+
+    EXPECT_TRUE(data.cancel_pending_urb(1));
+    EXPECT_FALSE(data.try_take_frame().has_value());
+    EXPECT_TRUE(stub.submits.empty());
+}
+
+TEST(TestRndisHandler, OutDisconnectDropsPartialMessage) {
+    RndisTestEnv env;
+    // 先塞半条消息
+    send_rndis_chunk(env, 1, partial_host_packet_payload(20));
+
+    usbipdcpp::error_code disc_ec;
+    env.data.on_disconnection(disc_ec);
+    ASSERT_FALSE(disc_ec);
+
+    CaptureResponder stub2;
+    env.data.on_new_connection(stub2, env.ec);
+    ASSERT_FALSE(env.ec);
+
+    send_rndis_chunk(env, 2, make_host_packet(TEST_FRAME));
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+}

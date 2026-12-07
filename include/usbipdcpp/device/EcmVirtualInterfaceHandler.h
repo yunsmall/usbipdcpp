@@ -2,10 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 
-#include "usbipdcpp/device/InEndpointChannel.h"
-#include "usbipdcpp/device/OutEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
+#include "usbipdcpp/device/OutMessageChannel.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/network_backends/NetworkBackend.h"
 
@@ -119,7 +120,7 @@ protected:
 
     /// 状态通知通道（中断 IN 端点）：一条通知 = 一个完整消息。有挂起请求直接
     /// 应答，否则入缓冲（上限 1 条：只保留最新状态，通知低频丢旧保新即可）
-    MessageInChannel notification_channel;
+    InMessageChannel notification_channel;
 
     EcmDataInterfaceHandler *data_handler_ = nullptr;
 };
@@ -133,7 +134,8 @@ protected:
  *
  * 数据面一帧一条：bulk IN 方向用消息模式通道（一个 URB 应答恰好一帧；若用
  * 字节流分片，主机 rx_urb_size 缓冲会被塞入多帧，usbnet 把整个 URB 当一帧
- * 解析导致坏帧）。OUT 方向挂起（NAK 背压）或交给 NetworkBackend 立即消费。
+ * 解析导致坏帧）。OUT 方向按短包/ZLP 把跨多笔传输的数据拼成完整帧，再交给
+ * NetworkBackend 立即消费，或入 OutMessageChannel 等 take_frame() 取走。
  */
 class USBIPDCPP_API EcmDataInterfaceHandler : public VirtualInterfaceHandler {
 public:
@@ -182,9 +184,8 @@ public:
 
     /**
      * @brief 主机发来一帧时回调（未设置 NetworkBackend 时的消费入口）
-     * @param frame 以太网帧（右值引用）。契约：返回 false 表示未处理，请求
-     *        挂起入通道，此时必须保证 frame 未被移动走（数据留在挂起请求里，
-     *        等 take_frame() 取走）
+     * @param frame 以太网帧（右值引用，已跨传输拼好）。契约：返回 false 表示
+     *        未处理，完整帧入 OutMessageChannel，等 take_frame() 取走
      * @return true=已消费这条帧（handler 立即应答）；false=未处理，挂起
      */
     virtual bool on_frame_received(data_type &&frame);
@@ -205,17 +206,21 @@ public:
 
     /**
      * @brief 阻塞取一帧主机发来的数据。timeout_ms=0 无限等；断连返回 nullopt。
-     * OUT 请求先挂起不立即应答（主机 NAK 背压），take_frame() 取走时才应答
+     * 一帧可能跨多笔主机 OUT 传输；handler 按短包/ZLP 拼好后入通道，
+     * take_frame() 取走时才对最后一笔传输应答（主机 NAK 背压）
      */
-    std::optional<OutEndpointChannel::Pending> take_frame(std::uint32_t timeout_ms = 0);
+    std::optional<OutMessageChannel::Message> take_frame(std::uint32_t timeout_ms = 0);
 
     /// 非阻塞取一帧；无数据返回 nullopt
-    std::optional<OutEndpointChannel::Pending> try_take_frame();
+    std::optional<OutMessageChannel::Message> try_take_frame();
 
     // ========== 缓冲区配置 API ==========
 
     /// 设置发帧缓冲上限（条数，默认 0 = 无限；超限丢最旧）
     void set_tx_max_pending(std::size_t max_pending);
+
+    /// 设置收帧挂起上限（完整帧条数，默认 0 = 无限；超限回 EPIPE）
+    void set_rx_max_pending(std::size_t max_pending);
 
     // ========== 内部实现（子类无需关心） ==========
 
@@ -228,13 +233,18 @@ public:
 protected:
     /// 发帧通道（消息模式）：一个 URB 恰好一帧，帧比请求短时发短包结束
     /// （usbnet 主机把每个 URB 当一帧；字节流分片会把多帧塞进一个 URB）
-    MessageInChannel in_channel;
+    InMessageChannel in_channel;
 
-    /// 收帧通道：主机 bulk OUT 请求先挂起不应答（NAK 背压），take_frame()
-    /// 取走时读出数据并应答
-    OutEndpointChannel out_channel;
+    /// 收帧通道：完整以太网帧排队，take_frame() 取走时才对最后一笔传输应答
+    OutMessageChannel out_message_channel;
 
     NetworkBackend *backend_ = nullptr;
+
+private:
+    /// 收帧重组缓冲：DCD/raw-gadget 按包交付时，一帧会跨多笔传输
+    data_type out_frame_buffer_;
+    /// 保护 out_frame_buffer_（OUT 回调与断连清理可能来自不同线程）
+    std::mutex out_frame_mutex_;
 };
 
 } // namespace usbipdcpp::device

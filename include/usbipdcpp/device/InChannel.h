@@ -136,8 +136,8 @@ private:
  * 主机 IN 回调与业务数据写入可能在不同线程，通道内部已上锁，直接调用即可。
  *
  * 按数据处理形式选派生类（编译期确定，无虚函数）：
- *  - MessageInChannel    一条数据 = 一个完整消息（HID 输入报告、UVC 状态通知）
- *  - ByteStreamInChannel 数据是连续字节流，按请求长度分片（CDC 数据口、通用管道）
+ *  - InMessageChannel    一条数据 = 一个完整消息（HID 输入报告、UVC 状态通知）
+ *  - InByteStreamChannel 数据是连续字节流，按请求长度分片（CDC 数据口、通用管道）
  *
  * 接入三件事（handler 内，缺一不可）：
  *  1. 生命周期：on_new_connection 时调 on_new_connection(会话)，
@@ -160,7 +160,7 @@ private:
  *  push_locked：数据入缓冲
  */
 template <typename Derived>
-class InEndpointChannelBase {
+class InChannelBase {
 public:
     /**
      * @brief 新连接激活通道：设会话指针并复位状态（缓冲清空、断连标记清除）。
@@ -192,7 +192,7 @@ public:
         std::lock_guard lock2(requests_mutex, std::adopt_lock);
 
         // 断连后不再接收：请求直接释放（transfer 析构自动回收），不入队不应答
-        //（对齐 OutEndpointChannel 的断连处理，防断连竞态下请求残留到下次连接）
+        //（对齐 OutTransferChannel 的断连处理，防断连竞态下请求残留到下次连接）
         if (disconnected) {
             return;
         }
@@ -232,7 +232,7 @@ public:
      * 最早的请求，并应答空完成（actual_length=0、status 正常）——主机 URB
      * 空完成即重新提交，等价 USB 总线的 NAK 背压，挂起队列保持有界
      * @note 这是「主机发来的请求」的上限，与数据缓冲上限
-     * （MessageInChannel::set_max_pending / ByteStreamInChannel::set_capacity）
+     * （InMessageChannel::set_max_pending / InByteStreamChannel::set_capacity）
      * 方向相反：前者限请求堆积（设备没数据应答时），后者限数据堆积（主机不读时）
      */
     void set_max_pending_requests(std::size_t max_pending) {
@@ -315,7 +315,7 @@ protected:
  * 数据填充走 TransferHandle 持有的 TransferOperator::set_transfer_data，
  * 组件不假设 transfer 内部结构（支持 GenericTransfer、libusb 等任意实现）
  */
-class MessageInChannel : public InEndpointChannelBase<MessageInChannel> {
+class InMessageChannel : public InChannelBase<InMessageChannel> {
 public:
     /**
      * @brief 非阻塞推入一条消息（任意线程可调）
@@ -471,7 +471,7 @@ private:
  * 数据填充走 TransferHandle 持有的 TransferOperator::set_transfer_data，
  * 组件不假设 transfer 内部结构（支持 GenericTransfer、libusb 等任意实现）
  */
-class ByteStreamInChannel : public InEndpointChannelBase<ByteStreamInChannel> {
+class InByteStreamChannel : public InChannelBase<InByteStreamChannel> {
 public:
     /**
      * @brief 非阻塞写：把数据写入缓冲并尝试应答挂起的 IN 请求（任意线程可调）

@@ -19,7 +19,7 @@ namespace usbipdcpp::device {
 /**
  * @brief OUT 数据通道基类（CRTP 静态分发）：主机 OUT 请求挂起，业务侧取走时应答（NAK 背压）
  *
- * 与 InEndpointChannelBase 对称：In 的请求挂起是「设备没数据可发」，Out 的请求
+ * 与 InChannelBase 对称：In 的请求挂起是「设备没数据可发」，Out 的请求
  * 挂起是「设备没空位可收」（业务侧未消费）。主机 OUT 请求到达后数据留在
  * transfer 里挂起、不回 RET_SUBMIT——主机 URB 挂着，天然停发（对齐内核
  * vudc：gadget 请求耗尽时 OUT 端点 NAK，见 u_serial.c gs_rx_push）。
@@ -42,7 +42,7 @@ namespace usbipdcpp::device {
  *    on_disconnection 时调 on_disconnection（清挂起请求、唤醒阻塞的 take）
  */
 template <typename Derived>
-class OutEndpointChannelBase {
+class OutChannelBase {
 public:
     /// take() 返回的一次消费（业务侧拿到数据后自行处理）
     struct Pending {
@@ -54,7 +54,7 @@ public:
     /**
      * @brief 设置挂起请求上限（0 = 无限，默认）。挂起请求数达到上限后，主机新
      * OUT 请求立即回 EPIPE（设备忙）、不占队列；业务消费腾出空位后才放行。
-     * 与 InEndpointChannelBase::set_max_pending_requests 同方向：都限「主机
+     * 与 InChannelBase::set_max_pending_requests 同方向：都限「主机
      * 发来的请求」堆积（设备没空位可收时），非数据缓冲上限
      */
     void set_max_pending_requests(std::size_t max_pending) {
@@ -229,10 +229,10 @@ private:
  *
  * 派生类需实现 reply()（CRTP 接口，应答一个请求）：通常走
  * responder->submit_ret_submit 回 RET_SUBMIT（status=0：OUT 数据消费完成；
- * 非 0：如上限拒绝的 EPIPE）。测试可继承 OutEndpointChannelBase 提供自己的
+ * 非 0：如上限拒绝的 EPIPE）。测试可继承 OutChannelBase 提供自己的
  * reply() 记录应答，不产生虚函数开销
  */
-class OutEndpointChannel : public OutEndpointChannelBase<OutEndpointChannel> {
+class OutTransferChannel : public OutChannelBase<OutTransferChannel> {
 public:
     /**
      * @brief 应答一个挂起的请求（本通道的 CRTP 实现，内部调用，无需直接使用）

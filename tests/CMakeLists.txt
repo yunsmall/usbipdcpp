@@ -214,12 +214,16 @@ if (TARGET usbipdcpp_virtual_device)
     target_link_libraries(test_transfer_scheduler PRIVATE usbipdcpp_virtual_device)
 
     # IN 数据通道组件（挂起-应答模式）测试
-    add_test_file(test_in_endpoint_channel)
-    target_link_libraries(test_in_endpoint_channel PRIVATE usbipdcpp_virtual_device)
+    add_test_file(test_in_channel)
+    target_link_libraries(test_in_channel PRIVATE usbipdcpp_virtual_device)
 
     # OUT 数据通道组件（NAK 背压模式）测试
-    add_test_file(test_out_endpoint_channel)
-    target_link_libraries(test_out_endpoint_channel PRIVATE usbipdcpp_virtual_device)
+    add_test_file(test_out_transfer_channel)
+    target_link_libraries(test_out_transfer_channel PRIVATE usbipdcpp_virtual_device)
+
+    # OUT 完整消息通道（跨传输重组后的排队与背压）测试
+    add_test_file(test_out_message_channel)
+    target_link_libraries(test_out_message_channel PRIVATE usbipdcpp_virtual_device)
 
     # 音频汇（UAC 扬声器方向）AC/AS 描述符拓扑测试
     add_usbip_test_file(test_audio_sinks)
