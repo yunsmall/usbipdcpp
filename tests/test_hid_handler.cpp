@@ -173,11 +173,11 @@ TEST(VirtualDeviceHandlers, HidSendInputReportQueuesWhenNoRequest) {
 
     // 没有排队的端点请求时，报告进入 pending 队列
     const std::array<std::uint8_t, 3> report = {1, 2, 3};
-    env.handler.send_input_report(asio::buffer(report));
+    env.handler.send_input_report(report);
     EXPECT_TRUE(env.handler.has_pending_reports_for_test());
 
     // 再次发送继续排队
-    env.handler.send_input_report(asio::buffer(report));
+    env.handler.send_input_report(report);
     EXPECT_TRUE(env.handler.has_pending_reports_for_test());
 
     // 断连时清空队列
@@ -200,7 +200,7 @@ TEST(VirtualDeviceHandlers, HidInterruptInServedBySendInputReport) {
     ASSERT_FALSE(env.ec);
     EXPECT_TRUE(env.stub.submits.empty()); // 无报告：请求挂起未应答
 
-    env.handler.send_input_report(asio::buffer(report));
+    env.handler.send_input_report(report);
     ASSERT_EQ(env.stub.submits.size(), 1u);
     EXPECT_EQ(env.stub.submits[0].id, 1u);
     EXPECT_EQ(env.stub.submits[0].status, 0u);
@@ -238,7 +238,7 @@ TEST(VirtualDeviceHandlers, HidSendInputReportDisconnectedRejected) {
     TestHidHandler handler(intf); // 未调 on_new_connection
 
     const std::array<std::uint8_t, 2> report = {1, 2};
-    handler.send_input_report(asio::buffer(report));
+    handler.send_input_report(report);
     EXPECT_FALSE(handler.has_pending_reports_for_test());
 }
 
@@ -250,7 +250,7 @@ TEST(VirtualDeviceHandlers, HidInputReportQueueDropsOldestOverLimit) {
     for (int i = 0; i < 1025; i++) {
         const std::array<std::uint8_t, 2> report = {static_cast<std::uint8_t>(i & 0xFF),
                                                     static_cast<std::uint8_t>((i >> 8) & 0xFF)};
-        env.handler.send_input_report(asio::buffer(report));
+        env.handler.send_input_report(report);
     }
 
     env.handler.handle_interrupt_transfer(

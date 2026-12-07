@@ -3,13 +3,11 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
-#include <thread>
+#include <optional>
 #include <unordered_map>
-
-#include <asio/io_context.hpp>
-#include <asio/steady_timer.hpp>
 
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/Export.h"
@@ -21,6 +19,8 @@ class TransferResponder;
 }
 
 namespace usbipdcpp::device {
+
+class IsoSchedulerDriver;
 
 /**
  * @brief 传输帧调度器（对齐内核 usbip vudc_transfer.c 的帧调度思想）
@@ -62,9 +62,14 @@ namespace usbipdcpp::device {
  *     服务一个 URB（vudc 帧驱动语义）
  *   - 端点间独立：一个端点挂起（处理中/NAK）不影响其他端点
  *
- * 线程模型：自持 io_context + 一个调度线程，连接建立时 start()、断开时
- * stop()。队列空时定时器不排期（对齐 vudc 的 IDLE 状态），新 URB 入队
- * 重新排期（对齐 v_kick_timer）。session 由调用方保证存活至 stop()。
+ * 线程模型：本类只做排队与到期判断（无 asio、无线程）。start() 时由
+ * IsoSchedulerDriver 驱动：驱动线程到点调用 poll(now)，有新提交时 wake()
+ * 唤醒重算 deadline。未显式安装驱动时使用内置的 ThreadIsoSchedulerDriver
+ * （std::thread + condition_variable）；RTOS 应用可通过
+ * VirtualDeviceHandler::set_iso_scheduler_driver 注入自己的定时器驱动。
+ * 连接建立时 start()、断开时 stop()；队列空时驱动阻塞等待，新 URB 入队
+ * 唤醒（对齐 vudc 的 IDLE 状态和 v_kick_timer）。session 由调用方保证存活
+ * 至 stop()。
  */
 class USBIPDCPP_API TransferScheduler {
 public:
@@ -93,10 +98,19 @@ public:
      * @param speed 设备总线速度（设备级属性，由 VirtualDeviceHandler 构造时
      * 从 UsbDevice 传入），端点事务间隔按它推导
      */
-    explicit TransferScheduler(UsbSpeed speed) : speed(speed) {}
+    explicit TransferScheduler(UsbSpeed speed);
 
     /**
-     * @brief 连接建立时启动调度线程
+     * @brief 安装唤醒驱动（start() 之前调用；不拥有驱动）
+     * @param driver 驱动实现；nullptr = 使用内置的 ThreadIsoSchedulerDriver
+     *
+     * RTOS 应用注入自己的定时器驱动；驱动对象须活到 stop() 返回。同一个
+     * 设备先后连接不同后端时可以重新安装（须在两次连接之间）。
+     */
+    void set_driver(IsoSchedulerDriver *driver);
+
+    /**
+     * @brief 连接建立时启动调度（创建/启动驱动）
      * @note 幂等；断连后再次 start 前必须先 stop
      */
     void start();
@@ -105,12 +119,33 @@ public:
      * @brief 连接断开时停止
      *
      * 丢弃未完成 URB（连接已断，不响应，对齐 vudc 的 stop_activity 清空
-     * 队列）、取消定时器、停止调度线程。
+     * 队列）、停止驱动线程。
      * @note 幂等，析构时自动调用
      */
     void stop();
 
     ~TransferScheduler();
+
+    /**
+     * @brief 处理所有已到期的队头 URB，并返回下一次需要服务的时刻
+     *
+     * 与旧的定时器回调语义一致：不同端点可同时在到期时服务，每个端点
+     * 至多取出一笔；处理器回调在锁外执行（可安全重入 submit/on_urb_done）。
+     * 同一驱动内必须串行调用（本类只保证数据竞争安全，不保证多个 poll
+     * 并发时服务语义正确）。
+     *
+     * 返回值在服务取项的同一把锁内算出（队列空/全部处理中为 nullopt）。
+     * 处理器在锁外可能又提交了更早的 URB：驱动等待时必须同时观察 wake，
+     * 被唤醒后重新 poll 即可。
+     * @param now 当前时刻（便于测试用假时钟或驱动缓存的时间）
+     */
+    std::optional<std::chrono::steady_clock::time_point> poll(std::chrono::steady_clock::time_point now);
+
+    /**
+     * @brief 最早的队头服务时刻（驱动据此睡到该时刻；队列空/全部处理中
+     *        返回 nullopt）
+     */
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> next_deadline() const;
 
     /**
      * @brief 提交一个待处理的 URB（通知语义）
@@ -229,28 +264,6 @@ private:
         std::uint32_t processing_seqnum = 0; // 处理中的 seqnum（on_urb_done 校验）
     };
 
-    void run();
-
-    /**
-     * @brief 持锁调用：定时器未排期（IDLE）时 post 到调度线程排期
-     *
-     * 已排期（RUNNING）时什么都不做——新 URB 只入队，到期处理时会扫到。
-     * 队列空则保持 IDLE。排期一旦生效不取消（对齐 vudc 的 v_timer）
-     */
-    void kick();
-
-    /**
-     * @brief 调度线程：处理 kick 的 post 请求，按最早的队头服务时刻排期定时器
-     */
-    void schedule_on_thread();
-
-    /**
-     * @brief 持锁调用：按最早的队头服务时刻排期定时器；队列空则不排期（IDLE）
-     * @note 只能在调度线程调用：跨线程注册 timer 的 async_wait 在 Windows 上
-     * 偶发不唤醒（run() 无事件挂起时的注册竞态），统一在调度线程注册则无此问题
-     */
-    void schedule_next();
-
     /**
      * @brief 持锁调用：端点空闲（无处理中）且队列非空时，按自持链计算队头
      * 服务时刻并推进链基准
@@ -266,24 +279,22 @@ private:
      */
     static std::chrono::steady_clock::time_point align_to_frame(std::chrono::steady_clock::time_point t);
 
-    void on_timer(const asio::error_code &ec);
+    /// 通知驱动重算 deadline：只有候选时刻早于驱动当前等待的 deadline 才
+    /// 真正唤醒（与旧实现 timer_pending 判断等价，避免每个 URB 完成都空转
+    /// 唤醒）；调用者必须持有 mutex
+    void wake_locked(std::chrono::steady_clock::time_point candidate);
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     std::unordered_map<std::uint8_t, EndpointState> endpoints;
     // 设备总线速度：端点事务间隔按它推导（高速 125µs×2^(bInterval-1) 等）
     UsbSpeed speed;
-    asio::io_context io_context;
-    // run() 保活：io_context 无 pending 操作时 run() 会立即返回（之后才
-    // 到达的 post/timer 注册无人处理，导致调度死等）。work_guard 保证
-    // run() 常驻，直到 stop() 显式 reset 放行。用 unique_ptr 持有：
-    // work_guard 带引用成员不可重新赋值
-    std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_guard;
-    asio::steady_timer timer{io_context};
-    std::thread thread;
     bool started = false;
-    // 定时器是否已排期（RUNNING）：排期生效期间新 URB 只入队不重排，
-    // 到期处理（on_timer）后按队列重排；队列空转 IDLE（false）
-    bool timer_pending = false;
+    /// 驱动当前等待的 deadline（poll 在锁内更新）；新 URB 只有比它早才唤醒
+    std::chrono::steady_clock::time_point armed_deadline{std::chrono::steady_clock::time_point::max()};
+    /// 唤醒驱动（非拥有）；start() 前为空时改用内置线程驱动
+    IsoSchedulerDriver *driver = nullptr;
+    /// 内置默认驱动（未显式安装驱动时创建），断开时随调度器销毁
+    std::unique_ptr<IsoSchedulerDriver> default_driver;
 };
 
 } // namespace usbipdcpp::device

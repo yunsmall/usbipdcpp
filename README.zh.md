@@ -133,8 +133,9 @@ int main() {
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
 
-`asio` 只在编译 USB/IP、usbredir 或虚拟设备组件时需要。这些关掉后，
-core、loopback、raw-gadget、DCD 和 libusb 执行器都可以在没有 asio 的环境下编译。
+`asio` 只在编译 USB/IP 或 usbredir 时需要。这些关掉后，core、loopback、
+raw-gadget、DCD、虚拟设备组件（等时调度器用普通 `std::thread` 驱动，RTOS 应用
+可注入自己的定时器驱动）和 libusb 执行器都可以在没有 asio 的环境下编译。
 
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
@@ -409,6 +410,10 @@ UDC）、`usbipdcpp::dcd`（MCU 设备控制器，硬件访问由集成方实现
 连接概念（`start()` 即接入，`stop()` 即断开）。等时端点同样不需要改设备代码：
 DCD 每帧提交一个包，节拍由控制器 SOF 驱动；USB/IP、usbredir 和 loopback 由
 设备栈的软件节拍器模拟帧节奏（传输层会自动声明，同一个设备可以直接换后端）。
+软件节拍器本身是被动调度：由 `IsoSchedulerDriver` 决定何时调用 `poll()`。
+PC 上默认用内置的 `std::thread` 驱动；RTOS 应用可以调用
+`VirtualDeviceHandler::set_iso_scheduler_driver` 传入自己的定时器/任务驱动，
+完全不用 `std::thread`。
 
 ### 🧩 扩展功能
 

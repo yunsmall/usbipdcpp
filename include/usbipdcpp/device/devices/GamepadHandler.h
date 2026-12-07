@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -97,7 +98,7 @@ public:
                             std::uint32_t *p_status) override;
 
     /// 中断 OUT 输出报告：主机经 OUT 端点下发震动强度时调用（有 OUT 端点时）
-    void on_output_report_received(asio::const_buffer data) override;
+    void on_output_report_received(std::span<const std::uint8_t> data) override;
 
     /// 当前左/右马达强度（0-255，主机最近一次 Output report 的值）
     [[nodiscard]] std::uint8_t get_rumble_left() const {

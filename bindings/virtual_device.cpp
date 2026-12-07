@@ -200,7 +200,8 @@ void bind_virtual_device(py::module_ &m) {
         .def("get_report_descriptor_size", &usbipdcpp::device::HidVirtualInterfaceHandler::get_report_descriptor_size)
         .def("send_input_report", [](usbipdcpp::device::HidVirtualInterfaceHandler &self, py::bytes data) {
             std::string str = data;
-            self.send_input_report(asio::buffer(str.data(), str.size()));
+            self.send_input_report(std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t *>(str.data()), str.size()));
         });
 
     // AbstDeviceHandler - 基类（不直接构造，仅供继承链注册）

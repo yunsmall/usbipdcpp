@@ -19,6 +19,8 @@
 
 namespace usbipdcpp::device {
 
+class IsoSchedulerDriver;
+
 class USBIPDCPP_API VirtualDeviceHandler : public AbstDeviceHandler {
 public:
     explicit VirtualDeviceHandler(UsbDevice &handle_device,
@@ -168,6 +170,19 @@ public:
     /// 节拍下调度线程不会启动
     void set_use_transfer_scheduler(bool enable) {
         use_transfer_scheduler = enable;
+    }
+
+    /**
+     * @brief 安装软件节拍的唤醒驱动（可选；默认使用内置 std::thread 驱动）
+     *
+     * RTOS/裸机应用用自己的定时器/任务驱动调度器时，在建立连接之前传入；
+     * 驱动对象须活到连接断开（on_disconnection 返回）。nullptr = 使用内置
+     * ThreadIsoSchedulerDriver。同一设备先后挂到不同后端时可在两次连接之间
+     * 重新安装。硬件节拍（DCD/raw-gadget）下不会使用驱动。
+     * @param driver 驱动实现（非拥有）
+     */
+    void set_iso_scheduler_driver(IsoSchedulerDriver *driver) {
+        iso_scheduler_driver = driver;
     }
 
     /**
@@ -496,11 +511,12 @@ protected:
 
     Version usb_version;
 
-    /// 软件节拍调度器：只在当前会话确实需要软件节拍时才创建。构造
-    /// TransferScheduler 会创建 asio 的 io_context/定时器，在没有网络的
-    /// 嵌入式平台（如 ESP-IDF）上会强制依赖网络初始化，纯键盘等设备
-    /// 不应该为此付出代价
+    /// 软件节拍调度器：只在当前会话确实需要软件节拍时才创建。调度器本身
+    /// 不依赖 asio/线程，由驱动（默认内置 std::thread 驱动，或应用注入的
+    /// RTOS 驱动）负责到点调用 poll()
     std::unique_ptr<TransferScheduler> transfer_scheduler;
+    /// 应用注入的调度驱动（非拥有）；为空时调度器用内置线程驱动
+    IsoSchedulerDriver *iso_scheduler_driver = nullptr;
     std::unique_ptr<SoftwareIsoPacer> software_iso_pacer;
     /// 硬件节拍无状态，所有会话共用一个实例
     HardwareIsoPacer hardware_iso_pacer;

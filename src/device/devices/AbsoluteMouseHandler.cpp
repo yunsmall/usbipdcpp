@@ -206,7 +206,7 @@ void AbsoluteMouseHandler::send_current_state() {
     report[4] = (hid_y_ >> 8) & 0xFF;
     report[5] = static_cast<std::uint8_t>(wheel_);
 
-    send_input_report(asio::buffer(report));
+    send_input_report(report);
     wheel_ = 0; // 滚轮发送后归零
 }
 

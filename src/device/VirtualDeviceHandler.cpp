@@ -315,9 +315,11 @@ void VirtualDeviceHandler::on_new_connection(TransferResponder &current_session,
     // 延迟，否则每帧都会被推迟一拍；只有没有帧时钟的后端才启动调度线程
     software_pacer_started = use_transfer_scheduler && requested_iso_pacing == IsoPacing::Software;
     if (software_pacer_started) {
-        // 只有真正需要软件节拍时才构造调度器：TransferScheduler 会创建
-        // asio 的 io_context，在没有网络的嵌入式平台上会强制网络初始化
+        // 只有真正需要软件节拍时才构造调度器；它本身不含线程/asio，由驱动
+        // 到点调用 poll()。应用没有注入驱动时用内置的 std::thread 驱动；
+        // 嵌入式平台可先 set_iso_scheduler_driver 传自己的 RTOS 定时器驱动
         transfer_scheduler = std::make_unique<TransferScheduler>(get_speed());
+        transfer_scheduler->set_driver(iso_scheduler_driver);
         software_iso_pacer = std::make_unique<SoftwareIsoPacer>(*transfer_scheduler);
         active_iso_pacer = software_iso_pacer.get();
         software_iso_pacer->start();

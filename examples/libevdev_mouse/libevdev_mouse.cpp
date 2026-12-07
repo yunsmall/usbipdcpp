@@ -48,7 +48,7 @@ void LibevdevMouseInterfaceHandler::on_new_connection(TransferResponder &current
             report[2] = static_cast<std::uint8_t>(current_state.move_vertical);
             report[3] = static_cast<std::uint8_t>(current_state.wheel_vertical);
 
-            send_input_report(asio::buffer(report));
+            send_input_report(report);
             reset_relative_data();
             last_state = current_state;
         }

@@ -137,9 +137,10 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_TESTS` | ON (top-level) | Build test suite |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
 
-`asio` is only required when USB/IP, usbredir or the virtual-device component is
-built. With those disabled, core, loopback, raw-gadget, DCD and the libusb executor
-build without asio.
+`asio` is only required when USB/IP or usbredir is built. With those disabled, core,
+loopback, raw-gadget, DCD, the virtual-device component (its ISO scheduler uses a
+plain `std::thread` driver; an RTOS app can install its own timer driver) and the
+libusb executor build without asio.
 
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
 do not carry an unbundled runtime dependency on `libusbredirparser`; build from
@@ -425,7 +426,11 @@ connection concept at all (`start()` = attach, `stop()` = detach). Isochronous
 endpoints also keep the same device code: DCD submits one packet per frame,
 paced by the controller's SOF, while USB/IP, usbredir and loopback use the
 device stack's software pacer (the transport declares this automatically, so a
-device can move between backends unchanged).
+device can move between backends unchanged). The software pacer is a passive
+scheduler driven by an `IsoSchedulerDriver`: PC builds use the built-in
+`std::thread` driver; an RTOS application can call
+`VirtualDeviceHandler::set_iso_scheduler_driver` with its own timer/task driver
+and avoid `std::thread` entirely.
 
 ### 🧩 Extending Functionality
 

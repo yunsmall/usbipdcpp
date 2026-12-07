@@ -3,7 +3,6 @@
 #include <chrono>
 #include <thread>
 
-#include <asio.hpp>
 #include <spdlog/spdlog.h>
 
 namespace usbipdcpp::device {
@@ -204,7 +203,7 @@ void KeyboardHandler::on_new_connection(TransferResponder &current_session, erro
                     for (std::size_t i = 0; i < MAX_KEYS; ++i) {
                         report[2 + i] = current_state_.keys[i];
                     }
-                    send_input_report(asio::buffer(report));
+                    send_input_report(report);
                 }
                 else {
                     std::array<std::uint8_t, 9> report{};
@@ -214,7 +213,7 @@ void KeyboardHandler::on_new_connection(TransferResponder &current_session, erro
                     for (std::size_t i = 0; i < MAX_KEYS; ++i) {
                         report[3 + i] = current_state_.keys[i];
                     }
-                    send_input_report(asio::buffer(report));
+                    send_input_report(report);
                 }
             }
             // Report ID 2: Consumer Control（3 字节含 Report ID），单次触发后自动清零。
@@ -226,7 +225,7 @@ void KeyboardHandler::on_new_connection(TransferResponder &current_session, erro
                     uint16_t usage = current_state_.consumer_usage;
                     report[1] = usage & 0xFF;
                     report[2] = (usage >> 8) & 0xFF;
-                    send_input_report(asio::buffer(report));
+                    send_input_report(report);
                 }
                 current_state_.consumer_usage = 0;
             }

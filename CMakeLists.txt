@@ -136,9 +136,9 @@ option(USBIPDCPP_INSTALL_EXAMPLES "Install example executables" OFF)
 option(USBIPDCPP_FORCE_TRACK_PACKAGE "Force to track package even in Release build" OFF)
 option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_package" OFF)
 
-# asio 只被 USB/IP、usbredir 和虚拟设备库的帧调度器使用；
-# core/loopback/raw-gadget 不依赖它，全关掉时无需查找
-if (USBIPDCPP_BUILD_USBIP OR USBIPDCPP_BUILD_USBREDIR OR USBIPDCPP_BUILD_VIRTUAL_DEVICE)
+# asio 只被 USB/IP 和 usbredir 使用；core/loopback/raw-gadget/virtual_device
+# 不依赖它，全关掉时无需查找（虚拟设备的帧调度器由线程驱动，不含 asio）
+if (USBIPDCPP_BUILD_USBIP OR USBIPDCPP_BUILD_USBREDIR)
     if (USBIPDCPP_USE_PKGCONF_ASIO)
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(asio REQUIRED IMPORTED_TARGET asio)
@@ -332,9 +332,10 @@ if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
             ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES}
             ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES}
             ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
-    # 帧调度与 HID 缓冲区接口用的是 asio 的定时器/const_buffer，属于通用
-    # 异步 I/O 工具，不是 USB/IP 依赖
-    usbipdcpp_link_asio(${PROJECT_NAME}_virtual_device)
+    # RawImageBackend 的 TransmitFile 零拷贝路径（asio 不再传递这两个系统库）
+    if (WIN32)
+        target_link_libraries(${PROJECT_NAME}_virtual_device PRIVATE ws2_32 mswsock)
+    endif ()
 endif ()
 
 if (USBIPDCPP_BUILD_LIBUSB_COMPONENTS)

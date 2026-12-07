@@ -171,7 +171,7 @@ void RelativeMouseHandler::send_report() {
     report[4] = (y >> 8) & 0xFF;
     report[5] = static_cast<std::uint8_t>(current_rs.wheel);
 
-    send_input_report(asio::buffer(report));
+    send_input_report(report);
 }
 
 void RelativeMouseHandler::notify() {

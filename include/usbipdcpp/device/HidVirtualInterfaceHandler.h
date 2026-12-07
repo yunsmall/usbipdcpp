@@ -1,7 +1,7 @@
 #pragma once
 
 
-#include <asio.hpp>
+#include <span>
 
 #include "usbipdcpp/device/HidConstants.h"
 #include "usbipdcpp/core/SetupPacket.h"
@@ -72,13 +72,13 @@ public:
     // ========== 发送数据 API ==========
 
     /**
-     * @brief 发送输入报告（零拷贝）
+     * @brief 发送输入报告（数据复制进通道，返回后调用方缓冲可复用）
      *
      * 如果有队列中的请求，立即响应第一个；否则存储数据等待下一个请求。
      *
-     * @param data 报告数据（可以使用栈上的 std::array + asio::buffer）
+     * @param data 报告数据（栈上的 std::array / std::vector 可直接传入）
      */
-    void send_input_report(asio::const_buffer data);
+    void send_input_report(std::span<const std::uint8_t> data);
 
     // ========== 子类可选重写的回调 ==========
 
@@ -98,9 +98,9 @@ public:
     /**
      * @brief 收到输出报告时回调
      *
-     * @param data 输出报告数据
+     * @param data 输出报告数据（指向本次传输的缓冲，返回后失效）
      */
-    virtual void on_output_report_received(asio::const_buffer data);
+    virtual void on_output_report_received(std::span<const std::uint8_t> data);
 
     // ========== HID 类特定请求（子类可选重写） ==========
 

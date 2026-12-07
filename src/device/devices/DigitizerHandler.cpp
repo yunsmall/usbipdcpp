@@ -2,8 +2,6 @@
 
 #include <chrono>
 
-#include <asio.hpp>
-
 namespace usbipdcpp::device {
 
 DigitizerHandler::DigitizerHandler(UsbInterface &handle_interface, std::uint16_t x_max,
@@ -166,7 +164,7 @@ void DigitizerHandler::on_new_connection(TransferResponder &current_session, err
             }
             // 不触摸时发送全零报告（tip=0, in_range=0）
 
-            send_input_report(asio::buffer(report));
+            send_input_report(report);
             last_state_ = current_state_;
         }
     });

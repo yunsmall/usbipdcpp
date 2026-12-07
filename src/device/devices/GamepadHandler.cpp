@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 
-#include <asio.hpp>
 #include <spdlog/spdlog.h>
 
 namespace usbipdcpp::device {
@@ -134,8 +133,8 @@ void GamepadHandler::apply_output_report(const std::uint8_t *data, std::size_t s
     rumble_right_ = size > 1 ? data[1] : data[0];
 }
 
-void GamepadHandler::on_output_report_received(asio::const_buffer data) {
-    apply_output_report(static_cast<const std::uint8_t *>(data.data()), data.size());
+void GamepadHandler::on_output_report_received(std::span<const std::uint8_t> data) {
+    apply_output_report(data.data(), data.size());
 }
 
 void GamepadHandler::request_set_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
@@ -187,7 +186,7 @@ void GamepadHandler::on_new_connection(TransferResponder &current_session, error
                 report[4 + i * 2] = (val >> 8) & 0xFF;
             }
 
-            send_input_report(asio::buffer(report));
+            send_input_report(report);
             last_state_ = current_state_;
         }
     });

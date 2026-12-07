@@ -30,7 +30,7 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(st
         // 中断 OUT：主机发送输出报告
         auto *trx = GenericTransfer::from_handle(transfer.get());
         auto received_size = static_cast<std::uint32_t>(trx->data.size());
-        on_output_report_received(asio::buffer(trx->data));
+        on_output_report_received(trx->data);
 
         // transfer 析构时自动释放
         responder->submit(
@@ -40,11 +40,10 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(st
 
 // ========== 发送输入报告 ==========
 
-void usbipdcpp::device::HidVirtualInterfaceHandler::send_input_report(asio::const_buffer data) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::send_input_report(std::span<const std::uint8_t> data) {
     // 推入通道：有挂起请求直接应答，否则入缓冲等待（超上限丢最旧，见
     // MAX_PENDING_INPUT_REPORTS）
-    input_channel.push(data_type(static_cast<const std::uint8_t *>(data.data()),
-                                 static_cast<const std::uint8_t *>(data.data()) + data.size()));
+    input_channel.push(data_type(data.begin(), data.end()));
 }
 
 // ========== 回调默认实现 ==========
@@ -53,7 +52,7 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::on_input_report_requested(st
     // 默认空实现，子类可重写
 }
 
-void usbipdcpp::device::HidVirtualInterfaceHandler::on_output_report_received(asio::const_buffer data) {
+void usbipdcpp::device::HidVirtualInterfaceHandler::on_output_report_received(std::span<const std::uint8_t> data) {
     // 默认空实现，子类可重写
 }
 
