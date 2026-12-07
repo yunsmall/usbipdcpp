@@ -37,9 +37,6 @@ using detail::to_kernel_speed;
 /// 设备侧按自己的消息/流规则截断，不影响 USB 协议语义
 constexpr std::uint32_t min_in_request_length = 4096;
 
-/// OUT 读缓冲下限（必须是端点包长的整数倍，见 run_out_worker）
-constexpr std::size_t min_out_buffer_length = 4096;
-
 void disable_cancellation() {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
 }
@@ -745,11 +742,12 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
 void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
     disable_cancellation();
     const UsbEndpoint endpoint = runtime->endpoint;
-    // 缓冲必须是 wMaxPacketSize 的整数倍：设备请求以非整包长度结束后，
-    // dummy_hcd 会以 EOVERFLOW 提前结束主机 URB（对主机是短写）
-    const auto packet = static_cast<std::size_t>(endpoint.max_packet_size);
-    const auto raw_size = std::max(min_out_buffer_length, packet);
-    const auto buffer_length = raw_size - raw_size % packet;
+    // OUT 请求长度必须正好是一包。gadget 侧看不到主机 URB 的边界，UDC 只在
+    // 请求被填满或收到短包/ZLP 时完成它：主机发一个整包（恰好 maxpacket，
+    // usb-storage 又不设 URB_ZERO_PACKET）时，比它大的请求永远等不到完成，
+    // 表现为主机发了数据、设备再也收不到、主机等 CSW 超时复位。请求正好
+    // 一包时，任意长度的主机传输都由若干整包请求加最后一包短包完成
+    const auto buffer_length = static_cast<std::size_t>(endpoint.max_packet_size);
     // 内核把 EP_READ 的数据直接写进 storage 的数据区，交给设备侧时不再拷贝
     std::vector<std::uint8_t> io_storage(sizeof(usb_raw_ep_io) + buffer_length);
     std::uint8_t *buffer = io_data(io_storage);
