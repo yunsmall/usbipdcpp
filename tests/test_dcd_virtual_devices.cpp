@@ -125,6 +125,12 @@ std::array<std::uint8_t, 16> read10_cdb(std::uint32_t lba, std::uint16_t blocks)
     return cdb;
 }
 
+std::array<std::uint8_t, 16> write10_cdb(std::uint32_t lba, std::uint16_t blocks) {
+    auto cdb = read10_cdb(lba, blocks);
+    cdb[0] = 0x2A; // WRITE(10)
+    return cdb;
+}
+
 bool has_halt(const MockDcd &ops, std::uint8_t address, bool halt) {
     return std::any_of(ops.halts.begin(), ops.halts.end(),
                        [address, halt](const std::pair<std::uint8_t, bool> &entry) {
@@ -400,6 +406,50 @@ TEST(TestDcdVirtualDevices, MscPreArmedInIsHeldAndBotFlowWorks) {
     gadget.post_xfer_complete(0x81, static_cast<std::uint16_t>(sizeof(CSW)), 0);
     gadget.poll();
     EXPECT_EQ(count_xfers(ops, 0x81), 2u);
+    EXPECT_TRUE(ops.halts.empty());
+
+    gadget.stop();
+}
+
+TEST(TestDcdVirtualDevices, MscWriteOutRequestUsesDataPhaseHint) {
+    // WRITE(10) 的数据阶段长度来自 CBW：MSC 通过 completion 提示 DCD，
+    // 下一笔 OUT 请求直接按整段数据阶段挂，不必按包拆成多次 ep_xfer
+    MemoryBackend *backend = nullptr;
+    auto device = make_dcd_msc_device(&backend);
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+    configure(gadget);
+
+    // 还没有 CBW：默认一包（High speed 512）
+    auto index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(ops.xfers[index].length, 512u);
+
+    constexpr std::uint16_t blocks = 2;
+    const auto total = static_cast<std::uint32_t>(blocks) * msc_block_size;
+    ASSERT_TRUE(ops.deliver_out_for(0x02, make_msc_cbw(0x2222, 0x00, write10_cdb(0, blocks), total)));
+    gadget.poll();
+
+    // CBW 完成后下一笔 OUT 请求 = 数据阶段总长
+    index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(ops.xfers[index].length, total);
+
+    // 数据收完 → CSW
+    data_type payload(total, 0x5A);
+    ASSERT_TRUE(ops.deliver_out_for(0x02, payload));
+    gadget.poll();
+
+    index = find_last_xfer(ops, 0x81, static_cast<std::int32_t>(sizeof(CSW)), static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    CSW csw{};
+    std::memcpy(&csw, ops.xfers[index].data.data(), sizeof(CSW));
+    EXPECT_EQ(csw.dCSWTag, 0x2222u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
     EXPECT_TRUE(ops.halts.empty());
 
     gadget.stop();

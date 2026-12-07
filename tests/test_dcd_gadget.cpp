@@ -15,6 +15,8 @@
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/transport/dcd/DcdGadget.h"
 
 using namespace usbipdcpp;
@@ -301,6 +303,48 @@ bool contains_halt(const MockDcd &ops, std::uint8_t address) {
                        });
 }
 
+/// 只验证 OUT 请求长度提示：收到一笔 OUT 后用固定 hint 应答
+class HintOutInterface : public VirtualInterfaceHandler {
+public:
+    HintOutInterface(UsbInterface &intf, std::uint32_t hint) :
+        VirtualInterfaceHandler(intf), hint_(hint) {
+    }
+
+    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
+                              TransferHandle transfer, std::error_code &ec) override {
+        (void) transfer;
+        (void) ec;
+        auto completion = TransferCompletion::ok(seqnum, length);
+        completion.next_out_transfer_length = hint_;
+        responder->submit(std::move(completion));
+    }
+
+private:
+    std::uint32_t hint_;
+};
+
+std::shared_ptr<UsbDevice> make_hint_device(std::uint32_t hint) {
+    std::vector<UsbInterface> interfaces = {
+            UsbInterface{.interface_class = 0xFF,
+                         .interface_subclass = 0x00,
+                         .interface_protocol = 0x00,
+                         .endpoints = {{UsbEndpoint{.address = 0x02,
+                                                    .attributes = 0x02,
+                                                    .max_packet_size = 64,
+                                                    .interval = 0}}}}};
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
+    device->assign_interface_numbers();
+    auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    handler->bind_interface<HintOutInterface>(0, hint);
+    handler->setup_interface_handlers();
+    return device;
+}
+
+std::uint16_t last_out_request_length(const MockDcd &ops) {
+    const auto index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    return index == std::string::npos ? 0 : ops.xfers[index].length;
+}
+
 } // namespace
 
 TEST(TestDcdGadget, StartAndStopLifecycle) {
@@ -382,10 +426,65 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
     EXPECT_GE(fixture.ops.close_all_calls, 1);
     EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
               std::string::npos);
-    EXPECT_NE(find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data)),
-              std::string::npos);
+    const auto out_index = find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(out_index, std::string::npos);
+    // 默认 OUT 请求一包（pipe 全速 MPS=64）：不依赖主机补 ZLP
+    EXPECT_EQ(fixture.ops.xfers[out_index].length, 64u);
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 0u);
     EXPECT_TRUE(fixture.ops.halts.empty());
+}
+
+TEST(TestDcdGadget, OutBufferLengthOptionKeepsExplicitSize) {
+    // 显式调大 out_buffer_length 的老配置仍然生效（只对确认主机会用短包/ZLP
+    // 收尾的场景安全）
+    DcdFixture fixture(true, false, {}, DcdGadgetOptions{.out_buffer_length = 4096});
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    const auto index = find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].length, 4096u);
+}
+
+TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
+    // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
+    // 非法/缺失回退到默认的一包
+    auto run = [](std::uint32_t hint, std::uint16_t expected) {
+        auto device = make_hint_device(hint);
+        MockDcd ops;
+        DcdGadget gadget(device, ops);
+        ops.gadget = &gadget;
+        usbipdcpp::error_code ec;
+        gadget.start(ec);
+        ASSERT_FALSE(ec);
+
+        SetupPacket configure{
+                .request_type = 0x00,
+                .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+                .value = 1,
+                .index = 0,
+                .length = 0,
+        };
+        const auto setup = configure.to_bytes();
+        gadget.post_setup(setup.data());
+        gadget.poll();
+
+        // 还没有任何提示：第一笔按一包（MPS=64）
+        ASSERT_EQ(last_out_request_length(ops), 64u);
+
+        // 完成一笔 OUT，handler 带回 hint；DCD 用它挂下一笔
+        ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x5A)));
+        gadget.poll();
+        EXPECT_EQ(last_out_request_length(ops), expected);
+
+        gadget.stop();
+    };
+
+    run(128, 128);       // 合法的包长整数倍
+    run(0xFFC0, 0xFFC0); // 单笔上限内、包长整数倍
+    run(0, 64);          // 无提示
+    run(100, 64);        // 不是包长整数倍
+    run(0x20000, 64);    // 超过单笔上限
 }
 
 TEST(TestDcdGadget, SetAddressBeforeStatusByDefault) {

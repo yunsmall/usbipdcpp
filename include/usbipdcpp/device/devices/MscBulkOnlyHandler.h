@@ -6,7 +6,7 @@
 #include <string>
 
 #include "usbipdcpp/core/transfer/TransferHandle.h"
-#include "usbipdcpp/device/InEndpointChannel.h"
+#include "usbipdcpp/device/InChannel.h"
 #include "usbipdcpp/device/MscConstants.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
@@ -151,6 +151,10 @@ private:
     std::size_t write_accumulated_ = 0;
 
     void send_stall(std::uint32_t seqnum);
+
+    /// 当前 DataOut 阶段剩余的字节数（填 TransferCompletion 的 OUT 长度提示，
+    /// 让 DCD 预挂精确长度的请求）；调用者必须持有 mutex_
+    std::uint32_t remaining_out_data() const;
 
     /// 按当前 BOT 状态回复一个 IN URB（DataIn 发数据 / Status 发 CSW）
     void serve_in(std::uint32_t seqnum, std::uint32_t transfer_buffer_length, TransferHandle transfer);

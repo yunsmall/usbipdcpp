@@ -37,6 +37,25 @@ using detail::to_kernel_speed;
 /// 设备侧按自己的消息/流规则截断，不影响 USB 协议语义
 constexpr std::uint32_t min_in_request_length = 4096;
 
+/// OUT 请求的长度上限：完成提示超过它时按上限取整，避免为单笔请求分配
+/// 不受控的内存（提示来自 MSC 数据阶段总长等，可以被主机报得很大；
+/// 超过上限的部分只是多拆几笔，事件数不会回到按包拆的数量级）
+constexpr std::uint32_t max_out_request_length = 64 * 1024;
+
+/// 由完成提示算下一笔 OUT 请求长度：0（无提示）或提示无效时退回一包，
+/// 否则向下对齐到包长并夹在 [mps, max_out_request_length] 内
+std::uint32_t next_out_request_length(std::uint32_t hint, std::uint32_t mps) {
+    if (mps == 0) {
+        return hint;
+    }
+    if (hint == 0) {
+        return mps;
+    }
+    const auto capped = std::min(hint, max_out_request_length);
+    const auto aligned = capped - capped % mps;
+    return aligned < mps ? mps : aligned;
+}
+
 void disable_cancellation() {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);
 }
@@ -742,20 +761,22 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
 void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
     disable_cancellation();
     const UsbEndpoint endpoint = runtime->endpoint;
-    // OUT 请求长度必须正好是一包。gadget 侧看不到主机 URB 的边界，UDC 只在
+    const auto mps = static_cast<std::uint32_t>(endpoint.max_packet_size);
+    // OUT 请求长度必须是一包的整数倍。gadget 侧看不到主机 URB 的边界，UDC 只在
     // 请求被填满或收到短包/ZLP 时完成它：主机发一个整包（恰好 maxpacket，
     // usb-storage 又不设 URB_ZERO_PACKET）时，比它大的请求永远等不到完成，
-    // 表现为主机发了数据、设备再也收不到、主机等 CSW 超时复位。请求正好
-    // 一包时，任意长度的主机传输都由若干整包请求加最后一包短包完成
-    const auto buffer_length = static_cast<std::size_t>(endpoint.max_packet_size);
+    // 表现为主机发了数据、设备再也收不到、主机等 CSW 超时复位。默认一包时，
+    // 任意长度的主机传输都由若干整包请求加最后一包短包完成。设备模型知道
+    // 后续数据量时（MSC 数据阶段、ECM 整帧、RNDIS 整条消息）会在完成里带
+    // 提示，按提示一次收完可以避免按包拆分带来的完成事件放大
+    std::uint32_t buffer_length = mps;
     // 内核把 EP_READ 的数据直接写进 storage 的数据区，交给设备侧时不再拷贝
     std::vector<std::uint8_t> io_storage(sizeof(usb_raw_ep_io) + buffer_length);
     std::uint8_t *buffer = io_data(io_storage);
 
     while (!runtime->stop.load(std::memory_order_acquire) &&
            !stopping_.load(std::memory_order_acquire)) {
-        const int got = ep_io(false, runtime->handle, io_storage,
-                              static_cast<std::uint32_t>(buffer_length), false);
+        const int got = ep_io(false, runtime->handle, io_storage, buffer_length, false);
         if (got < 0) {
             if (got == -EINTR || got == -ESHUTDOWN) {
                 break;
@@ -765,6 +786,10 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
         }
 
         const auto id = next_id_.fetch_add(1, std::memory_order_relaxed);
+        auto pending = register_pending(id, endpoint.address, runtime);
+        if (!pending) {
+            break;
+        }
         TransferRequest request{};
         request.id = id;
         request.endpoint = endpoint.address;
@@ -773,10 +798,29 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
                 reinterpret_cast<const std::byte *>(buffer), static_cast<std::size_t>(got)));
         const auto submit_ec = submit_to_device(request, source, endpoint);
         if (submit_ec) {
+            remove_pending(id);
             SPDLOG_ERROR("OUT 端点 0x{:02x} 处理失败：{}", endpoint.address, submit_ec.message());
             break;
         }
-        // OUT 完成没有等待者：数据阶段主机已经 ACK，状态只能丢弃
+
+        // 等设备模型处理完这一笔再读下一包：主机的数据在 ep_io 返回时已被
+        // UDC ACK，这里等的是设备侧处理（ECM/RNDIS 挂起模式要到 take_frame()
+        // 才应答，等待同时给主机侧背压）。完成里带下一笔请求长度提示
+        TransferCompletion completion;
+        if (!wait_completion(pending, completion)) {
+            if (runtime->stop.load(std::memory_order_acquire) ||
+                stopping_.load(std::memory_order_acquire)) {
+                break;
+            }
+            continue;
+        }
+
+        const auto next_length = next_out_request_length(completion.next_out_transfer_length, mps);
+        if (next_length != buffer_length) {
+            buffer_length = next_length;
+            io_storage.resize(sizeof(usb_raw_ep_io) + buffer_length);
+            buffer = io_data(io_storage);
+        }
     }
 }
 

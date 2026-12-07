@@ -140,6 +140,8 @@ struct EndpointRuntime {
     std::uint32_t pending_id = 0;
     /// IN：待发送数据；OUT：接收缓冲
     std::vector<std::uint8_t> buffer;
+    /// 设备模型对下一笔 OUT 的精确长度（0 = 由传输层决定）
+    std::uint32_t next_out_transfer_length = 0;
 };
 
 } // namespace
@@ -882,12 +884,16 @@ void DcdGadget::Impl::handle_out_completion(PendingTransfer &pending) {
     runtime->pending_id = 0;
 
     if (pending.completion.status != 0) {
+        runtime->next_out_transfer_length = 0;
         if (pending.completion.status == static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE)) {
             update_endpoint_halt(runtime->endpoint.address, true);
             return;
         }
         SPDLOG_DEBUG("dcd: OUT 端点 0x{:02x} 完成状态 {}", runtime->endpoint.address,
                      static_cast<std::int32_t>(pending.completion.status));
+    }
+    else {
+        runtime->next_out_transfer_length = pending.completion.next_out_transfer_length;
     }
     issue_out(*runtime);
 }
@@ -911,17 +917,37 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
         stop_requested_.store(true, std::memory_order_release);
         return;
     }
-    std::size_t size;
+    std::size_t size = 0;
     if (runtime.is_iso) {
         // 等时 OUT 每帧收一个包；短包是正常的一帧，不能补齐到整包
         size = packet;
     }
     else {
-        // 缓冲必须是包长整数倍：DCD 以非整包结束接收时，主机的 OUT 请求会被
-        // 提前按短包完成；与 raw-gadget 后端的缓冲规则保持一致
-        size = std::max<std::size_t>(options_.out_buffer_length, packet);
-        size = std::min<std::size_t>(size, 0xFFFF);
-        size -= size % packet;
+        // 设备模型可以按协议给出下一笔 OUT 的精确长度（如 MSC 从 CBW 得到
+        // 数据阶段总长）。提示是包长整数倍、不超过单笔上限时直接使用，
+        // 省掉“每包一次完成/重挂”；其余情况退回默认长度
+        const auto hint = runtime.next_out_transfer_length;
+        runtime.next_out_transfer_length = 0;
+        if (hint != 0 && hint <= 0xFFFF && hint % packet == 0) {
+            size = hint;
+        }
+        else {
+            if (hint != 0) {
+                SPDLOG_DEBUG("dcd: 端点 0x{:02x} 的 OUT 长度提示 {} 不是 {} 的整数倍或超限，回退默认长度",
+                             runtime.endpoint.address, hint, packet);
+            }
+            if (options_.out_buffer_length == 0) {
+                // 默认一包：主机任意长度的传输都由整包序列加最后一包短包/
+                // ZLP 完成，不依赖主机补 ZLP（usb-storage 不补）
+                size = packet;
+            }
+            else {
+                // 显式调大的老配置：只有确认主机一定用短包/ZLP 收尾时才安全
+                size = std::max<std::size_t>(options_.out_buffer_length, packet);
+                size = std::min<std::size_t>(size, 0xFFFF);
+                size -= size % packet;
+            }
+        }
     }
     runtime.buffer.resize(size);
     runtime.hw_in_flight = send_xfer(runtime.endpoint.address, runtime.buffer.data(),

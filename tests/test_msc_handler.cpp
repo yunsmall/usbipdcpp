@@ -1699,3 +1699,95 @@ TEST(TestMscHandler, WriteCommandWithPreArmedInServesCswAfterData) {
     usbipdcpp::error_code disc_ec;
     fixture.device->handler->on_disconnection(disc_ec);
 }
+
+// ==================== OUT 下一笔长度提示（DCD 预挂精确请求用） ====================
+
+TEST(TestMscHandler, OutCompletionCarriesRemainingWriteDataHint) {
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // WRITE10 2 块 = 1024 字节：CBW 的 OUT 应答提示整段数据阶段
+    deliver_bulk_out_urb(fixture, 1, make_cbw(0x6001, 0x00, write10_cdb(0, 2), 1024), ec);
+    ASSERT_FALSE(ec);
+    const auto *ack = find_submit(stub, 1);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 1024u);
+
+    // 收到一半：提示剩余 512
+    deliver_bulk_out_urb(fixture, 2, data_type(512, 0xAA), ec);
+    ASSERT_FALSE(ec);
+    ack = find_submit(stub, 2);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 512u);
+
+    // 收完进入 Status：不再提示，传输层回到默认长度
+    deliver_bulk_out_urb(fixture, 3, data_type(512, 0xBB), ec);
+    ASSERT_FALSE(ec);
+    ack = find_submit(stub, 3);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, OutCompletionCarriesUnmapParameterLengthHint) {
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    std::array<std::uint8_t, 16> cdb{};
+    cdb[0] = ScsiCmd::Unmap;
+    // UNMAP 参数表 40 字节（8 字节头 + 2 个 16 字节描述符）
+    deliver_bulk_out_urb(fixture, 1, make_cbw(0x6002, 0x00, cdb, 40), ec);
+    ASSERT_FALSE(ec);
+    const auto *ack = find_submit(stub, 1);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 40u);
+
+    data_type unmap_data(40, 0);
+    unmap_data[15] = 2; // LBA=2
+    unmap_data[19] = 1; // cnt=1
+    unmap_data[31] = 5; // LBA=5
+    unmap_data[35] = 2; // cnt=2
+    deliver_bulk_out_urb(fixture, 2, unmap_data, ec);
+    ASSERT_FALSE(ec);
+    ack = find_submit(stub, 2);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, OutCompletionCarriesWriteSameFillLengthHint) {
+    auto fixture = make_msc_device(std::make_unique<MemoryBackend>(8));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    std::array<std::uint8_t, 16> cdb{};
+    cdb[0] = 0x93; // WRITE SAME(16)
+    cdb[9] = 1;    // LBA=1
+    cdb[13] = 3;   // cnt=3
+    deliver_bulk_out_urb(fixture, 1, make_cbw(0x6003, 0x00, cdb, 512), ec);
+    ASSERT_FALSE(ec);
+    const auto *ack = find_submit(stub, 1);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 512u); // 只收 1 块填充数据
+
+    deliver_bulk_out_urb(fixture, 2, data_type(512, 0x5A), ec);
+    ASSERT_FALSE(ec);
+    ack = find_submit(stub, 2);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(ack->next_out_transfer_length, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}

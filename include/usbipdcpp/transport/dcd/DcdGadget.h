@@ -16,9 +16,11 @@ struct DcdGadgetOptions {
     /// 合成 IN 请求的长度：一次让设备模型尽量多产出数据，减少调度次数。
     /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t in_request_length = 4096;
-    /// OUT 接收缓冲下限；实际长度会向上取整到端点包长的整数倍。
+    /// OUT 接收缓冲长度；0 = 每个请求只收一个包（默认，最稳妥）。
+    /// 非零值会向上取整到端点包长的整数倍，只有确认主机一定用短包/ZLP
+    /// 结束传输时才可调大（usb-storage 不设 URB_ZERO_PACKET）。
     /// 等时端点固定一帧一包，不受这个值影响
-    std::uint32_t out_buffer_length = 4096;
+    std::uint32_t out_buffer_length = 0;
     /// 硬件事件队列容量（限制在 2..64）。必须大于一次 poll 处理的事件数，
     /// 给中断批量投递留余量；溢出会丢弃事件并停止会话
     std::size_t event_queue_capacity = 32;

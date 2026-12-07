@@ -761,6 +761,29 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
     serve_pending_in();
 }
 
+std::uint32_t MscBulkOnlyHandler::remaining_out_data() const {
+    // 调用者必须持有 mutex_
+    if (state_ != BotState::DataOut || !backend_) {
+        return 0;
+    }
+    const auto bs = backend_->block_size();
+    if (bs == 0) {
+        return 0;
+    }
+    if (data_out_unmap_) {
+        return staging_data_.size() < unmap_data_length_
+                       ? unmap_data_length_ - static_cast<std::uint32_t>(staging_data_.size())
+                       : 0;
+    }
+    if (data_out_write_same_) {
+        // WRITE SAME 只收 1 个逻辑块的填充数据
+        return staging_data_.size() < bs ? static_cast<std::uint32_t>(bs - staging_data_.size()) : 0;
+    }
+    const auto total = static_cast<std::size_t>(write_count_) * bs;
+    const auto received = write_mmap_base_ ? write_accumulated_ : staging_data_.size();
+    return received < total ? static_cast<std::uint32_t>(total - received) : 0;
+}
+
 void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
                                               std::uint32_t transfer_buffer_length, TransferHandle transfer,
                                               std::error_code &ec) {
@@ -785,8 +808,12 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
     }
     else {
         SPDLOG_DEBUG("MSC::hb OUT drop handle={:p}", static_cast<const void *>(transfer.get()));
-        responder->submit(TransferCompletion::with_status(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length));
+        auto completion = TransferCompletion::with_status(
+                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), transfer_buffer_length);
+        // 告诉传输层下一笔 OUT 应该挂多长（DCD 用它恢复大传输吞吐）；
+        // USB/IP 等按主机 URB 长度处理的传输忽略这个值
+        completion.next_out_transfer_length = remaining_out_data();
+        responder->submit(std::move(completion));
     }
 }
 
