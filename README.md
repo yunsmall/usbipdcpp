@@ -142,6 +142,26 @@ loopback, raw-gadget, DCD, the virtual-device component (its ISO scheduler uses 
 plain `std::thread` driver; an RTOS app can install its own timer driver) and the
 libusb executor build without asio.
 
+#### Resource-constrained / MCU builds
+
+In steady state the device stack performs no per-URB heap allocation: transfer
+handles come from a static object pool, DCD pending tables use inline storage,
+and HID reports are written straight into the waiting transfer (no message
+buffer allocation while the host keeps polling). Two CMake cache variables
+bound the pool for small heaps:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `USBIPDCPP_TRANSFER_POOL_SIZE` | 8 | slots in the `GenericTransfer` pool |
+| `USBIPDCPP_MAX_CACHED_TRANSFER_BYTES` | 65536 | payload bytes kept per slot; larger buffers are freed |
+
+Useful runtime knobs: `HidVirtualInterfaceHandler::set_max_pending_input_reports`,
+`PipeDeviceHandler::set_in_fifo_capacity`, `CdcAcmDataInterfaceHandler::set_capacity`,
+`EcmDataInterfaceHandler::set_rx_max_pending`, `RndisDataInterfaceHandler::set_rx_max_buffer`,
+and `DcdGadgetOptions::{in_request_length, max_out_request_length}`. The ISO
+scheduler avoids `std::thread` when `VirtualDeviceHandler::set_iso_scheduler_driver`
+is given an RTOS timer driver.
+
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
 do not carry an unbundled runtime dependency on `libusbredirparser`; build from
 source (or install the system usbredir development package) to use usbredir.

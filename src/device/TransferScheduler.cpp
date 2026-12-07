@@ -276,7 +276,7 @@ std::optional<std::chrono::steady_clock::time_point> TransferScheduler::poll(
             auto &front = state.queue.front();
             if (front.service_time <= now) {
                 due.push_back({front.responder, std::move(front), addr});
-                state.queue.pop_front();
+                state.queue.erase(state.queue.begin());
                 state.processing = true;
                 state.processing_seqnum = due.back().urb.seqnum;
                 // 下一个变队头：立即按自持链定死服务时刻（取走时定死，

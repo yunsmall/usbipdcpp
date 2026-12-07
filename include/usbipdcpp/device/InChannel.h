@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
@@ -346,6 +347,38 @@ public:
     }
 
     /**
+     * @brief 非阻塞推入一条消息（span 版）
+     *
+     * 与 data_type 版语义一致。若此刻有挂起的 IN 请求，直接把数据写进
+     * transfer、不经过消息缓冲——HID 这类高频小报告在稳态（主机持续轮询、
+     * 请求总是挂起）下因此零堆分配。
+     */
+    bool push(std::span<const std::uint8_t> data, bool drop_oldest = true) {
+        std::lock(this->channel_mutex, this->requests_mutex);
+        std::lock_guard lock1(this->channel_mutex, std::adopt_lock);
+        std::lock_guard lock2(this->requests_mutex, std::adopt_lock);
+        if (this->disconnected) {
+            return false;
+        }
+        if (!drop_oldest && max_pending_ != 0 && pending.size() >= max_pending_) {
+            return false;
+        }
+        // 有挂起请求且缓冲为空时直接应答，不打乱 FIFO；否则入缓冲等待
+        if (pending.empty()) {
+            if (auto request = this->endpoint_requests.dequeue_any()) {
+                send_span_one(request->second.seqnum, request->second.length,
+                              std::move(request->second.transfer), data);
+                return true;
+            }
+        }
+        if (max_pending_ != 0 && pending.size() >= max_pending_) {
+            pending.pop_front();
+        }
+        pending.emplace_back(data.begin(), data.end());
+        return true;
+    }
+
+    /**
      * @brief 阻塞推入一条消息：缓冲满时等待主机读走腾出空位再入队
      *
      * 适用「数据必须完整送达、可等待」的场景（对称 ByteStream 的阻塞 write）。
@@ -408,17 +441,22 @@ public:
     }
 
     void try_send_one(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer) {
-        // 调用者已持双锁且缓冲非空：取最旧一条消息，按请求长度截断应答
+        // 调用者已持双锁且缓冲非空：取最旧一条消息，按请求长度截断应答。
+        // 直接以 span 交给 op（不再构造临时 data_type）
         auto &front = pending.front();
-        auto send_len = std::min(front.size(), static_cast<std::size_t>(length));
-        data_type data(front.begin(), front.begin() + send_len);
+        send_span_one(seqnum, length, std::move(transfer), std::span<const std::uint8_t>(front));
         pending.pop_front();
+        this->space_cv.notify_one(); // 消息取走腾出空位，唤醒阻塞的 push_blocking
+    }
+
+    /// 把一段数据写进挂起的 transfer 并应答（调用者已持双锁）
+    void send_span_one(std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer,
+                       std::span<const std::uint8_t> data) {
         // 数据填充由 op 完成（组件不假设 transfer 内部结构）。
         // 前置条件：能到达这里的 transfer 必然持有 op（CMD_SUBMIT 解析时由
         // alloc_transfer_handle 创建并封装进 TransferHandle，空句柄不会入队）
         assert(transfer.get_operator() != nullptr);
         auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
-        this->space_cv.notify_one(); // 消息取走腾出空位，唤醒阻塞的 push_blocking
         auto completion = TransferCompletion::ok_with_transfer(
                 seqnum, static_cast<std::uint32_t>(written), std::move(transfer));
         // 流式/消息式端点的数据块：整包长度时由控制器后端补 ZLP 结束主机 URB

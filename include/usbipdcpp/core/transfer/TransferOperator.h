@@ -67,6 +67,18 @@ public:
     }
 
     /**
+     * @brief 同 set_transfer_data，但数据以 span 传入
+     *
+     * InChannel 的消息缓冲用内联小向量（SmallVector）保存，不保证是 data_type；
+     * 走这个重载可以直接按指针拷贝，避免为每条消息构造临时 vector。
+     * 默认实现退回 data_type 版本；需要零分配的 op 应 override。
+     */
+    virtual std::size_t set_transfer_data(void *handle, std::span<const std::uint8_t> data,
+                                          std::size_t max_length) {
+        return set_transfer_data(handle, data_type(data.begin(), data.end()), max_length);
+    }
+
+    /**
      * @brief 从 handle 读出已接收的数据，追加到 out 末尾（OUT 数据消费）
      *
      * 由 OutTransferChannel 等组件的消费路径调用：挂起的 OUT 请求在业务侧
@@ -184,6 +196,8 @@ public:
     void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
     std::size_t set_transfer_data(void *handle, const data_type &data, std::size_t max_length) override;
+    std::size_t set_transfer_data(void *handle, std::span<const std::uint8_t> data,
+                                  std::size_t max_length) override;
     std::size_t get_transfer_data(void *handle, data_type &out, bool &supported) override;
 
     void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
@@ -191,8 +205,12 @@ public:
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
 
 private:
-    /// 对象池槽位数；池满时 alloc 回退到 new
-    static constexpr std::size_t transfer_pool_size = 8;
+    /// 对象池槽位数；池满时 alloc 回退到 new。MCU 构建可通过 CMake 选项
+    /// USBIPDCPP_TRANSFER_POOL_SIZE 调整（必须所有 TU 一致）
+#ifndef USBIPDCPP_TRANSFER_POOL_SIZE
+#define USBIPDCPP_TRANSFER_POOL_SIZE 8
+#endif
+    static constexpr std::size_t transfer_pool_size = USBIPDCPP_TRANSFER_POOL_SIZE;
     /// alloc 和 free 可能来自不同线程（提交线程/完成消费者线程）
     StaticObjectPool<GenericTransfer, transfer_pool_size, true> pool_;
 };

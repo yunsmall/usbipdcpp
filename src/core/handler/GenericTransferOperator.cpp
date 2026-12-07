@@ -13,8 +13,12 @@ using namespace usbipdcpp;
 namespace {
 
 /// 池里每槽最多保留的 payload 容量。超过这个值的缓冲（UVC 大帧等）
-/// 在归还时释放，避免一个偶尔的大传输永久占住槽位
-constexpr std::size_t max_cached_transfer_bytes = 64 * 1024;
+/// 在归还时释放，避免一个偶尔的大传输永久占住槽位。
+/// MCU 构建可通过 CMake 选项 USBIPDCPP_MAX_CACHED_TRANSFER_BYTES 调小
+#ifndef USBIPDCPP_MAX_CACHED_TRANSFER_BYTES
+#define USBIPDCPP_MAX_CACHED_TRANSFER_BYTES (64 * 1024)
+#endif
+constexpr std::size_t max_cached_transfer_bytes = USBIPDCPP_MAX_CACHED_TRANSFER_BYTES;
 
 /**
  * @brief 把复用的 GenericTransfer 重置成本次请求需要的状态
@@ -70,8 +74,14 @@ std::size_t GenericTransferOperator::get_actual_length(void *handle) {
 }
 
 std::size_t GenericTransferOperator::set_transfer_data(void *handle, const data_type &data, std::size_t max_length) {
+    return set_transfer_data(handle, std::span<const std::uint8_t>(data), max_length);
+}
+
+std::size_t GenericTransferOperator::set_transfer_data(void *handle, std::span<const std::uint8_t> data,
+                                                       std::size_t max_length) {
     auto *trx = GenericTransfer::from_handle(handle);
     auto send_len = std::min(data.size(), max_length);
+    // assign 在容量足够时复用池槽的缓冲，不分配
     trx->data.assign(data.begin(), data.begin() + send_len);
     trx->actual_length = send_len;
     return send_len;

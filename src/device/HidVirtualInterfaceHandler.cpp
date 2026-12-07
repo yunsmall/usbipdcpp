@@ -18,13 +18,11 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(st
                                                                       TransferHandle transfer, std::error_code &ec) {
     if (ep.is_in()) {
         // 中断 IN：主机请求输入报告
-        // 先让子类现场生成报告（pull 模型），子类可调用 send_input_report()
-        // 将数据推入通道，后续走正常 push 流程。
-        // 必须在锁外调用：子类实现里可能调用 send_input_report()
-        on_input_report_requested(transfer_buffer_length);
-
-        // 通道内部处理：缓冲有报告立即应答，否则挂起请求等待 send_input_report()
+        // 先把请求挂进通道，再让子类现场生成报告（pull 模型）。顺序不能反：
+        // 子类在 on_input_report_requested 里调用 send_input_report 时，通道
+        // 里已有挂起请求，数据可以直接写进 transfer，稳态下零消息缓冲分配
         input_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
+        on_input_report_requested(transfer_buffer_length);
     }
     else {
         // 中断 OUT：主机发送输出报告
@@ -41,9 +39,9 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(st
 // ========== 发送输入报告 ==========
 
 void usbipdcpp::device::HidVirtualInterfaceHandler::send_input_report(std::span<const std::uint8_t> data) {
-    // 推入通道：有挂起请求直接应答，否则入缓冲等待（超上限丢最旧，见
-    // MAX_PENDING_INPUT_REPORTS）
-    input_channel.push(data_type(data.begin(), data.end()));
+    // 有挂起请求时直接写进 transfer（稳态零分配）；否则入缓冲等待
+    // （超上限丢最旧，见 MAX_PENDING_INPUT_REPORTS）
+    input_channel.push(data);
 }
 
 // ========== 回调默认实现 ==========

@@ -80,6 +80,16 @@ public:
      */
     void send_input_report(std::span<const std::uint8_t> data);
 
+    /**
+     * @brief 设置待发输入报告上限（默认 1024 条；MCU 上建议调小）
+     *
+     * 主机长期不读时超上限丢最旧，防止内存无限增长。须在设备开始接收
+     * 主机请求前设置（运行期修改是线程安全的，但语义按设置后的上限生效）。
+     */
+    void set_max_pending_input_reports(std::size_t max_pending) {
+        input_channel.set_max_pending_messages(max_pending);
+    }
+
     // ========== 子类可选重写的回调 ==========
 
     /**

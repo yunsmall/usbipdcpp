@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -13,6 +12,7 @@
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/utils/SmallVector.h"
 
 namespace usbipdcpp {
 class TransferResponder;
@@ -253,7 +253,9 @@ private:
         TransferResponder *responder = nullptr;           // 服务时传给处理器/发送（提交方保证存活至 stop）
     };
     struct EndpointState {
-        std::deque<PendingUrb> queue;
+        /// 栈上放 8 条常见队列深度（UAC 主机池通常 2~4 条），更深才上堆；
+        /// 用 SmallVector 代替 deque 是为了避免每个队列块的堆分配
+        SmallVector<PendingUrb, 8> queue;
         // 上次计划服务时刻（提交时定死的自持链基准）：服务间隔只由
         // data_duration（含收流闭环修正）决定——处理耗时、定时器触发延迟
         // 不进入节奏（on_urb_done 只放行不重算）。若按实际完成时刻推进，

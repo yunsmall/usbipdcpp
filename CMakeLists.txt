@@ -135,6 +135,10 @@ option(USBIPDCPP_INSTALL_EXAMPLES "Install example executables" OFF)
 
 option(USBIPDCPP_FORCE_TRACK_PACKAGE "Force to track package even in Release build" OFF)
 option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_package" OFF)
+# 资源受限平台（MCU）可按需调小：传输池槽位数与每槽缓存的最大 payload 容量
+set(USBIPDCPP_TRANSFER_POOL_SIZE 8 CACHE STRING "GenericTransfer object pool slots")
+set(USBIPDCPP_MAX_CACHED_TRANSFER_BYTES 65536 CACHE STRING
+        "Max payload bytes kept per transfer pool slot (larger buffers are freed)")
 
 # asio 只被 USB/IP 和 usbredir 使用；core/loopback/raw-gadget/virtual_device
 # 不依赖它，全关掉时无需查找（虚拟设备的帧调度器由线程驱动，不含 asio）
@@ -284,6 +288,10 @@ endif ()
 if (USBIPDCPP_DISABLE_SIGNAL)
     target_compile_definitions(${PROJECT_NAME}_core PUBLIC USBIPDCPP_DISABLE_SIGNAL)
 endif ()
+# 传输池布局参数：PUBLIC 保证所有 include 该头的使用者看到同一组常量
+target_compile_definitions(${PROJECT_NAME}_core PUBLIC
+        USBIPDCPP_TRANSFER_POOL_SIZE=${USBIPDCPP_TRANSFER_POOL_SIZE}
+        USBIPDCPP_MAX_CACHED_TRANSFER_BYTES=${USBIPDCPP_MAX_CACHED_TRANSFER_BYTES})
 
 # USB/IP 传输库：USB/IP 线协议、Server/Session 与 Socket 适配层
 if (USBIPDCPP_BUILD_USBIP)

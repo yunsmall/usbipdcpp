@@ -137,6 +137,24 @@ int main() {
 raw-gadget、DCD、虚拟设备组件（等时调度器用普通 `std::thread` 驱动，RTOS 应用
 可注入自己的定时器驱动）和 libusb 执行器都可以在没有 asio 的环境下编译。
 
+#### 资源受限 / MCU 构建
+
+稳态下设备栈不会按 URB 分配堆内存：传输句柄来自静态对象池，DCD 的挂起表
+用栈内存储，HID 报告在主机持续轮询时直接写进挂起的 transfer（不经过消息
+缓冲分配）。两个 CMake 缓存变量用来约束小堆场景：
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `USBIPDCPP_TRANSFER_POOL_SIZE` | 8 | `GenericTransfer` 对象池槽位数 |
+| `USBIPDCPP_MAX_CACHED_TRANSFER_BYTES` | 65536 | 每个槽位保留的最大 payload 容量；更大的缓冲归还时释放 |
+
+常用的运行期配置：`HidVirtualInterfaceHandler::set_max_pending_input_reports`、
+`PipeDeviceHandler::set_in_fifo_capacity`、`CdcAcmDataInterfaceHandler::set_capacity`、
+`EcmDataInterfaceHandler::set_rx_max_pending`、`RndisDataInterfaceHandler::set_rx_max_buffer`，
+以及 `DcdGadgetOptions::{in_request_length, max_out_request_length}`。用
+`VirtualDeviceHandler::set_iso_scheduler_driver` 注入 RTOS 定时器驱动后，
+等时调度器不需要 `std::thread`。
+
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
 usbredir 开发包后自行构建）。
