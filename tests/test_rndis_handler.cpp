@@ -750,6 +750,44 @@ TEST(TestRndisHandler, OutCompletionHintRoundsDownToPacketSize) {
     EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 128u);
 }
 
+TEST(TestRndisHandler, OutCompletionHintZeroBelowOnePacket) {
+    // 消息头已经收全，但剩余不足一包：默认单包请求就能收完，不预取
+    RndisTestEnv env;
+    auto chunk = partial_host_packet_payload(24);
+    chunk[4] = 30; // message_length = 30，已收 24，剩余 6 < 64
+    send_rndis_chunk(env, 1, chunk);
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 0u);
+}
+
+TEST(TestRndisHandler, OutCompletionHintZeroWhenMessageExceedsBufferCap) {
+    // 声明的消息长度超过重组缓冲上限：这条消息最终会被丢弃，不按它预取
+    RndisTestEnv env;
+    env.data.set_rx_max_buffer(100);
+    send_rndis_chunk(env, 1, partial_host_packet_payload(24)); // 声明 200
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 0u);
+}
+
+TEST(TestRndisHandler, OutCompletionHintUsesTailMessageAfterFirstConsumed) {
+    // 一笔传输里第一条消息完整、第二条只到消息头：提示按第二条的剩余量算，
+    // 不能拿已经消费掉的第一条算
+    RndisTestEnv env;
+    const auto p1 = make_host_packet(TEST_FRAME);
+    const data_type frame2(200, 0x5A);
+    const auto p2 = make_host_packet(frame2); // 总长 224
+
+    data_type payload = p1;
+    payload.insert(payload.end(), p2.begin(), p2.begin() + 24);
+    send_rndis_chunk(env, 1, payload);
+
+    ASSERT_EQ(env.backend.frames.size(), 1u);
+    EXPECT_EQ(env.backend.frames[0], TEST_FRAME);
+    ASSERT_EQ(env.stub.submits.size(), 1u);
+    // 第二条剩余 224 - 24 = 200，按 64 对齐 → 192
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 192u);
+}
+
 TEST(TestRndisHandler, OutRejectedMessageSpanningTransfersQueued) {
     GenericTransferOperator op;
     UsbInterface intf = RndisDataInterfaceHandler::make_interface(EP_IN, EP_OUT);

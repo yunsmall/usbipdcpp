@@ -323,7 +323,104 @@ private:
     std::uint32_t hint_;
 };
 
-std::shared_ptr<UsbDevice> make_hint_device(std::uint32_t hint) {
+/// 只在第一笔 OUT 完成里带提示，之后不带：验证提示只作用于紧接的下一笔
+class HintOnceOutInterface : public VirtualInterfaceHandler {
+public:
+    HintOnceOutInterface(UsbInterface &intf, std::uint32_t hint) :
+        VirtualInterfaceHandler(intf), hint_(hint) {
+    }
+
+    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
+                              TransferHandle transfer, std::error_code &ec) override {
+        (void) transfer;
+        (void) ec;
+        auto completion = TransferCompletion::ok(seqnum, length);
+        if (!sent_) {
+            completion.next_out_transfer_length = hint_;
+            sent_ = true;
+        }
+        responder->submit(std::move(completion));
+    }
+
+private:
+    std::uint32_t hint_;
+    bool sent_ = false;
+};
+
+/// 第一笔 OUT 带提示正常完成，之后的 OUT 回 EPIPE：验证错误完成会清掉提示
+class HintThenEpipeOutInterface : public VirtualInterfaceHandler {
+public:
+    HintThenEpipeOutInterface(UsbInterface &intf, std::uint32_t hint) :
+        VirtualInterfaceHandler(intf), hint_(hint) {
+    }
+
+    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
+                              TransferHandle transfer, std::error_code &ec) override {
+        (void) transfer;
+        (void) ec;
+        if (!sent_hint_) {
+            auto completion = TransferCompletion::ok(seqnum, length);
+            completion.next_out_transfer_length = hint_;
+            sent_hint_ = true;
+            responder->submit(std::move(completion));
+            return;
+        }
+        responder->submit(TransferCompletion::with_status(
+                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), 0));
+    }
+
+private:
+    std::uint32_t hint_;
+    bool sent_hint_ = false;
+};
+
+/// 等时 OUT：每帧完成后用固定 hint 应答，验证等时端点不接受长度提示
+class HintIsoOutInterface : public VirtualInterfaceHandler {
+public:
+    HintIsoOutInterface(UsbInterface &intf, std::uint32_t hint) :
+        VirtualInterfaceHandler(intf), hint_(hint) {
+    }
+
+    void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t,
+                                     std::uint32_t length, TransferHandle transfer, int, std::error_code &ec) override {
+        (void) transfer;
+        (void) ec;
+        auto completion = TransferCompletion::ok(seqnum, length);
+        completion.next_out_transfer_length = hint_;
+        responder->submit(std::move(completion));
+    }
+
+private:
+    std::uint32_t hint_;
+};
+
+/// 单接口、alt1 才有一个等时 OUT 端点的设备
+std::shared_ptr<UsbDevice> make_iso_hint_device(std::uint32_t hint) {
+    std::vector<UsbInterface> interfaces = {
+            UsbInterface{.interface_class = 0xFF,
+                         .interface_subclass = 0x00,
+                         .interface_protocol = 0x00,
+                         .endpoints = {{},
+                                       {UsbEndpoint{.address = 0x02,
+                                                    .attributes = 0x01, // Isochronous
+                                                    .max_packet_size = 64,
+                                                    .interval = 1}}}}};
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
+    device->assign_interface_numbers();
+    auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    handler->bind_interface<HintIsoOutInterface>(0, hint);
+    handler->setup_interface_handlers();
+    return device;
+}
+
+std::uint16_t last_out_request_length(const MockDcd &ops) {
+    const auto index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
+    return index == std::string::npos ? 0 : ops.xfers[index].length;
+}
+
+/// 单接口、一个 bulk OUT 端点的设备；Handler 构造签名为 (UsbInterface&, std::uint32_t)
+template <typename Handler>
+std::shared_ptr<UsbDevice> make_hint_style_device(std::uint32_t hint) {
     std::vector<UsbInterface> interfaces = {
             UsbInterface{.interface_class = 0xFF,
                          .interface_subclass = 0x00,
@@ -335,14 +432,23 @@ std::shared_ptr<UsbDevice> make_hint_device(std::uint32_t hint) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
     device->assign_interface_numbers();
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
-    handler->bind_interface<HintOutInterface>(0, hint);
+    handler->bind_interface<Handler>(0, hint);
     handler->setup_interface_handlers();
     return device;
 }
 
-std::uint16_t last_out_request_length(const MockDcd &ops) {
-    const auto index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
-    return index == std::string::npos ? 0 : ops.xfers[index].length;
+void send_standard_setup(DcdGadget &gadget, std::uint8_t request_type, std::uint8_t request, std::uint16_t value,
+                         std::uint16_t index, std::uint16_t length = 0) {
+    SetupPacket setup{
+            .request_type = request_type,
+            .request = request,
+            .value = value,
+            .index = index,
+            .length = length,
+    };
+    const auto bytes = setup.to_bytes();
+    gadget.post_setup(bytes.data());
+    gadget.poll();
 }
 
 } // namespace
@@ -450,7 +556,7 @@ TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
     // 非法/缺失回退到默认的一包
     auto run = [](std::uint32_t hint, std::uint16_t expected) {
-        auto device = make_hint_device(hint);
+        auto device = make_hint_style_device<HintOutInterface>(hint);
         MockDcd ops;
         DcdGadget gadget(device, ops);
         ops.gadget = &gadget;
@@ -485,6 +591,79 @@ TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     run(0, 64);          // 无提示
     run(100, 64);        // 不是包长整数倍
     run(0x20000, 64);    // 超过单笔上限
+}
+
+TEST(TestDcdGadget, OutHintIsConsumedByOneRequest) {
+    // 提示只描述紧接的下一笔：用完就清掉，后续 OUT 回到默认一包
+    auto device = make_hint_style_device<HintOnceOutInterface>(128);
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+
+    ASSERT_EQ(last_out_request_length(ops), 64u);
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x11)));
+    gadget.poll();
+    ASSERT_EQ(last_out_request_length(ops), 128u);
+
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(128, 0x22)));
+    gadget.poll();
+    EXPECT_EQ(last_out_request_length(ops), 64u);
+
+    gadget.stop();
+}
+
+TEST(TestDcdGadget, OutHintClearedOnErrorCompletion) {
+    // 带错误的完成（设备忙/EPIPE）不能把旧提示留到下一笔
+    auto device = make_hint_style_device<HintThenEpipeOutInterface>(128);
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+
+    ASSERT_EQ(last_out_request_length(ops), 64u);
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x11)));
+    gadget.poll();
+    ASSERT_EQ(last_out_request_length(ops), 128u);
+
+    // 第二笔 EPIPE：端点 halt，提示清零
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x22),
+                                    static_cast<std::int32_t>(UrbStatusType::StatusEPIPE)));
+    gadget.poll();
+    EXPECT_TRUE(contains_halt(ops, 0x02));
+
+    // 清 halt 后端点在重新挂请求时不能沿用出错前的 128
+    send_standard_setup(gadget, 0x02, static_cast<std::uint8_t>(StandardRequest::ClearFeature), 0, 0x02);
+    EXPECT_EQ(last_out_request_length(ops), 64u);
+
+    gadget.stop();
+}
+
+TEST(TestDcdGadget, IsoOutIgnoresLengthHint) {
+    // 等时端点固定一帧一包，设备模型给的提示不参与请求长度计算
+    auto device = make_iso_hint_device(192);
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+    // 切到 alt1 才打开 ISO OUT 端点
+    send_standard_setup(gadget, 0x01, static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0);
+
+    ASSERT_EQ(last_out_request_length(ops), 64u);
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x33)));
+    gadget.poll();
+    EXPECT_EQ(last_out_request_length(ops), 64u);
+
+    gadget.stop();
 }
 
 TEST(TestDcdGadget, SetAddressBeforeStatusByDefault) {

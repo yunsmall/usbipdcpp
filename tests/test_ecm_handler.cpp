@@ -432,6 +432,9 @@ TEST(TestEcmDataHandler, OutSplitFrameHangsUntilTakeFrame) {
     ASSERT_EQ(stub.submits.size(), 3u);
     EXPECT_EQ(stub.submits[2].id, 3u);
     EXPECT_EQ(stub.submits[2].actual_length, 22u); // 应答最后一笔的实际长度
+    // 挂起帧由通道在取走时统一应答，不带下一笔长度提示（后续传输的应答
+    // 会重新带上）；这里锁定当前契约，避免通道悄悄改变应答内容
+    EXPECT_EQ(stub.submits[2].next_out_transfer_length, 0u);
 }
 
 TEST(TestEcmDataHandler, OutAckCarriesLargeRequestHint) {
@@ -466,6 +469,8 @@ TEST(TestEcmDataHandler, OutEmptyZlpWithoutFrameIsAckedAndIgnored) {
     ASSERT_EQ(env.stub.submits.size(), 1u);
     EXPECT_EQ(env.stub.submits[0].id, 1u);
     EXPECT_EQ(env.stub.submits[0].actual_length, 0u);
+    // 空 ZLP 也是帧边界，后续照常按大缓冲预取
+    EXPECT_EQ(env.stub.submits[0].next_out_transfer_length, 4096u);
 }
 
 TEST(TestEcmDataHandler, OutPartialFrameDroppedOnDisconnection) {

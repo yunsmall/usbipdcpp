@@ -16,6 +16,7 @@
 #include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/transport/raw_gadget/OutRequestLength.h"
 #include "usbipdcpp/utils/utils.h"
 
 // 必须在 Internal.h 之前包含：Internal.h 里的内核 ch9.h 宏会破坏
@@ -36,25 +37,6 @@ using detail::to_kernel_speed;
 /// 合成 IN 请求的长度下限：一次让设备尽量多产出数据，减少 ioctl 次数。
 /// 设备侧按自己的消息/流规则截断，不影响 USB 协议语义
 constexpr std::uint32_t min_in_request_length = 4096;
-
-/// OUT 请求的长度上限：完成提示超过它时按上限取整，避免为单笔请求分配
-/// 不受控的内存（提示来自 MSC 数据阶段总长等，可以被主机报得很大；
-/// 超过上限的部分只是多拆几笔，事件数不会回到按包拆的数量级）
-constexpr std::uint32_t max_out_request_length = 64 * 1024;
-
-/// 由完成提示算下一笔 OUT 请求长度：0（无提示）或提示无效时退回一包，
-/// 否则向下对齐到包长并夹在 [mps, max_out_request_length] 内
-std::uint32_t next_out_request_length(std::uint32_t hint, std::uint32_t mps) {
-    if (mps == 0) {
-        return hint;
-    }
-    if (hint == 0) {
-        return mps;
-    }
-    const auto capped = std::min(hint, max_out_request_length);
-    const auto aligned = capped - capped % mps;
-    return aligned < mps ? mps : aligned;
-}
 
 void disable_cancellation() {
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr);

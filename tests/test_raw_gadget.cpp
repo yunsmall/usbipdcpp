@@ -9,6 +9,7 @@
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/transport/raw_gadget/EndpointInfo.h"
 #include "usbipdcpp/transport/raw_gadget/Gadget.h"
+#include "usbipdcpp/transport/raw_gadget/OutRequestLength.h"
 
 // 内核 uapi 头会带进 USB_* 宏（与 SetupPacket 的静态常量同名），必须放在
 // 项目头文件之后包含；endpoint_infos_from_raw 是组件内部接口
@@ -231,6 +232,47 @@ TEST(RawGadgetStart, RejectsWirelessSpeed) {
     gadget.start(ec);
     EXPECT_TRUE(ec);
     EXPECT_FALSE(gadget.is_started());
+}
+
+// ==================== OUT 请求长度（完成提示 → 下一笔 EP_READ） ====================
+
+TEST(RawGadgetOutRequestLength, NoHintFallsBackToOnePacket) {
+    EXPECT_EQ(next_out_request_length(0, 64), 64u);
+    EXPECT_EQ(next_out_request_length(0, 512), 512u);
+    EXPECT_EQ(next_out_request_length(0, 1024), 1024u);
+}
+
+TEST(RawGadgetOutRequestLength, ExactMultipleIsUsedAsIs) {
+    EXPECT_EQ(next_out_request_length(128, 64), 128u);
+    EXPECT_EQ(next_out_request_length(1024, 512), 1024u);
+    EXPECT_EQ(next_out_request_length(4096, 512), 4096u);
+}
+
+TEST(RawGadgetOutRequestLength, RoundsDownToPacketSize) {
+    // 提示不是包长整数倍：只收整包部分，尾巴由主机的短包结束
+    EXPECT_EQ(next_out_request_length(100, 64), 64u);
+    EXPECT_EQ(next_out_request_length(4097, 512), 4096u);
+    EXPECT_EQ(next_out_request_length(1023, 512), 512u);
+}
+
+TEST(RawGadgetOutRequestLength, HintSmallerThanPacketStillRequestsOnePacket) {
+    EXPECT_EQ(next_out_request_length(1, 64), 64u);
+    EXPECT_EQ(next_out_request_length(63, 64), 64u);
+    EXPECT_EQ(next_out_request_length(100, 512), 512u);
+}
+
+TEST(RawGadgetOutRequestLength, CapsAtMaxRequestLength) {
+    EXPECT_EQ(next_out_request_length(max_out_request_length, 512), max_out_request_length);
+    EXPECT_EQ(next_out_request_length(max_out_request_length + 1, 64), max_out_request_length);
+    // 超过上限后先截断再对齐，不会因为截断产生半个包
+    EXPECT_EQ(next_out_request_length(0x20000, 512), max_out_request_length);
+    EXPECT_EQ(next_out_request_length(0xFFFF, 512), std::uint32_t{0xFFFF - 0x1FF});
+}
+
+TEST(RawGadgetOutRequestLength, ZeroPacketSizeReturnsHintVerbatim) {
+    // 端点未启用时 mps 不会为 0；这里只验证不会除零
+    EXPECT_EQ(next_out_request_length(0, 0), 0u);
+    EXPECT_EQ(next_out_request_length(777, 0), 777u);
 }
 
 // 注意：真正打开 /dev/raw-gadget、绑定 UDC、枚举设备的验证不在单测里做
