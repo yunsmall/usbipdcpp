@@ -405,6 +405,20 @@ TEST(TransferSchedulerTest, RestartAfterStopWorks) {
     fx.scheduler.stop();
 }
 
+TEST(TransferSchedulerTest, RepeatedRestartKeepsWaking) {
+    // 回归：stop/start 后驱动线程可能丢失唤醒（TSan 下曾表现为 2s 超时）
+    TestFixture fx;
+    for (std::uint32_t cycle = 1; cycle <= 32; ++cycle) {
+        fx.start();
+        submit_iso(fx.scheduler, fx.responder, 0x81, 1ms, 1, cycle);
+        ASSERT_TRUE(fx.scheduler.wait_for_response_count(1, 2s)) << "cycle " << cycle;
+        auto responses = fx.scheduler.take_responses();
+        ASSERT_EQ(responses.size(), 1u);
+        EXPECT_EQ(responses[0].id, cycle);
+        fx.scheduler.stop();
+    }
+}
+
 TEST(TransferSchedulerTest, StopIsIdempotent) {
     TestFixture fx;
     fx.start();
