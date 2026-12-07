@@ -127,10 +127,11 @@ struct USBIPDCPP_CORE_API TransferCompletion {
     /**
      * 设备模型对下一笔 OUT 传输期望的总字节数；0 = 不提供提示。
      *
-     * 传输适配器（DCD、raw-gadget）可据此为下一笔 OUT 预挂精确长度的
-     * 请求，不必依赖主机用短包/ZLP 结束请求。值必须是端点 max_packet_size
-     * 的整数倍且不超过适配器支持的单笔长度；不合法时适配器回退到默认长度。
-     * USB/IP、usbredir 等本来就知道主机 URB 长度，忽略本字段。
+     * 传输适配器（DCD、raw-gadget）据此预挂下一笔 OUT 请求：按端点
+     * max_packet_size 向下对齐，并夹到适配器自己的单笔上限后使用。
+     * 提示小于一包、超过上限或为 0 时由适配器决定默认值（通常一包）；
+     * 非整包或超限不会让传输出错，只是少预取。USB/IP、usbredir 本来就
+     * 知道主机 URB 长度，忽略本字段。
      */
     std::uint32_t next_out_transfer_length = 0;
     /// IN 数据载体；OUT 或无数据阶段时为空

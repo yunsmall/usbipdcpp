@@ -364,7 +364,7 @@ void EcmDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
 }
 
 void EcmDataInterfaceHandler::set_rx_max_pending(std::size_t max_pending) {
-    out_message_channel.set_max_pending(max_pending);
+    out_message_channel.set_max_pending_messages(max_pending);
 }
 
 void EcmDataInterfaceHandler::on_new_connection(TransferResponder &current_session, std::error_code &ec) {

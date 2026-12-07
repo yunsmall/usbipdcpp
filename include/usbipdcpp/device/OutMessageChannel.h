@@ -118,7 +118,7 @@ public:
      * 达到上限后 push() 返回 Full，由 handler 对当前传输回 EPIPE（设备忙）；
      * 消费方腾出空位后主机恢复发送。
      */
-    void set_max_pending(std::size_t max_pending) {
+    void set_max_pending_messages(std::size_t max_pending) {
         std::lock_guard lock(mutex_);
         max_pending_ = max_pending;
     }

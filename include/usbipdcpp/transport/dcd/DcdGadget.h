@@ -16,15 +16,10 @@ struct DcdGadgetOptions {
     /// 合成 IN 请求的长度：一次让设备模型尽量多产出数据，减少调度次数。
     /// 等时端点固定一帧一包，不受这个值影响
     std::uint32_t in_request_length = 4096;
-    /// OUT 接收缓冲长度；0 = 每个请求只收一个包（默认，最稳妥）。
-    /// 非零值会向上取整到端点包长的整数倍，只有确认主机一定用短包/ZLP
-    /// 结束传输时才可调大（usb-storage 不设 URB_ZERO_PACKET）。
-    /// 等时端点固定一帧一包，不受这个值影响
-    std::uint32_t out_buffer_length = 0;
     /// 设备模型 OUT 长度提示（next_out_transfer_length）的单笔上限，最大
-    /// 0xFFFF（DcdXfer 长度是 16 位）；超过上限的提示按上限向下对齐。
-    /// 0 = 完全忽略提示。只约束提示路径，不影响上面显式配置的
-    /// out_buffer_length；MCU 端可据此限制单笔缓冲的内存占用
+    /// 0xFFFF（DcdXfer 长度是 16 位）；超过上限的提示按上限向下对齐，
+    /// 不会整个丢弃。0 = 完全忽略提示（退回每请求一包）。
+    /// MCU 端可据此限制单笔 OUT 缓冲的内存占用
     std::uint32_t max_out_request_length = 0xFFFF;
     /// 硬件事件队列容量（限制在 2..64）。必须大于一次 poll 处理的事件数，
     /// 给中断批量投递留余量；溢出会丢弃事件并停止会话

@@ -232,7 +232,7 @@ public:
      * 最早的请求，并应答空完成（actual_length=0、status 正常）——主机 URB
      * 空完成即重新提交，等价 USB 总线的 NAK 背压，挂起队列保持有界
      * @note 这是「主机发来的请求」的上限，与数据缓冲上限
-     * （InMessageChannel::set_max_pending / InByteStreamChannel::set_capacity）
+     * （InMessageChannel::set_max_pending_messages / InByteStreamChannel::set_capacity）
      * 方向相反：前者限请求堆积（设备没数据应答时），后者限数据堆积（主机不读时）
      */
     void set_max_pending_requests(std::size_t max_pending) {

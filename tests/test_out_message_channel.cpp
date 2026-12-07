@@ -70,7 +70,7 @@ TEST(TestOutMessageChannel, MaxPendingReturnsFull) {
     CaptureResponder stub;
     OutMessageChannel channel;
     channel.on_new_connection(&stub);
-    channel.set_max_pending(1);
+    channel.set_max_pending_messages(1);
 
     EXPECT_EQ(channel.push(EP_OUT, 1, 8, data_type{1}), OutMessageChannel::PushResult::Queued);
     EXPECT_EQ(channel.push(EP_OUT, 2, 8, data_type{2}), OutMessageChannel::PushResult::Full);

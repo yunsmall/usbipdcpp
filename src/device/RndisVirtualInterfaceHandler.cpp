@@ -708,7 +708,7 @@ void RndisDataInterfaceHandler::set_tx_max_pending(std::size_t max_pending) {
 }
 
 void RndisDataInterfaceHandler::set_rx_max_pending(std::size_t max_pending) {
-    out_message_channel.set_max_pending(max_pending);
+    out_message_channel.set_max_pending_messages(max_pending);
 }
 
 void RndisDataInterfaceHandler::set_rx_max_buffer(std::size_t max_bytes) {

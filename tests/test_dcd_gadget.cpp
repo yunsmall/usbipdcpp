@@ -540,18 +540,6 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, OutBufferLengthOptionKeepsExplicitSize) {
-    // 显式调大 out_buffer_length 的老配置仍然生效（只对确认主机会用短包/ZLP
-    // 收尾的场景安全）
-    DcdFixture fixture(true, false, {}, DcdGadgetOptions{.out_buffer_length = 4096});
-    ASSERT_FALSE(fixture.ec);
-    fixture.configure();
-
-    const auto index = find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data));
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(fixture.ops.xfers[index].length, 4096u);
-}
-
 TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
     // 非法/缺失回退到默认的一包

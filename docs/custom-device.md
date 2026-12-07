@@ -394,6 +394,15 @@ USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数�
 | 消息模式 | `InMessageChannel` | 一条数据 = 一个完整消息：HID 输入报告、UVC 状态通知 | `push(data)` 非阻塞，缓冲超上限丢最旧 |
 | 字节流模式 | `InByteStreamChannel` | 数据是连续字节流按请求长度分片：CDC 数据接口、通用管道 | `write(data, timeout_ms)` 阻塞，缓冲满等宿主取走（对齐内核 FIFO） |
 
+> **OUT 方向的传输边界**：USB/IP 上一笔 OUT 通常就是一个完整 URB，但
+> DCD / raw-gadget 按端点包交付，同一条帧/消息会跨多笔 `handle_bulk_transfer`。
+> 纯字节流的 handler 可以直接消费每次回调的数据；有消息边界的协议必须自己
+> 按协议判断结尾（短包/ZLP 或长度字段），拼完整后再交给业务侧。内置的
+> `EcmDataInterfaceHandler`（短包/ZLP 定界）和 `RndisDataInterfaceHandler`
+> （`message_length` 定界）是两种参考实现。知道后续数据量时，可以在应答的
+> `TransferCompletion::next_out_transfer_length` 里给出剩余长度，DCD /
+> raw-gadget 会据此预挂更大的 OUT 请求（USB/IP 本来就知道 URB 长度，忽略该字段）。
+
 **完整示例：一个回显接口 handler**（OUT 收什么，IN 还什么，顺带响应一个 vendor 控制请求）：
 
 ```cpp

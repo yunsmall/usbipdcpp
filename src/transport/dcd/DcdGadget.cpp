@@ -926,8 +926,7 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
     else {
         // 设备模型可以按协议给出下一笔 OUT 的精确长度（如 MSC 从 CBW 得到
         // 数据阶段总长）。提示经统一规则对齐到包长、夹到单笔上限后使用，
-        // 省掉“每包一次完成/重挂”；提示不可用时退回默认长度。
-        // 等时端点不走这里：一帧一包是它的语义，不接受提示
+        // 省掉“每包一次完成/重挂”；提示不可用时退回一包
         const auto hint = runtime.next_out_transfer_length;
         runtime.next_out_transfer_length = 0;
         const auto limit = std::min<std::uint32_t>(options_.max_out_request_length, 0xFFFF);
@@ -937,20 +936,12 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
         }
         else {
             if (hint != 0 && limit != 0) {
-                SPDLOG_DEBUG("dcd: 端点 0x{:02x} 的 OUT 长度提示 {} 无法对齐到包长 {}（上限 {}），回退默认长度",
+                SPDLOG_DEBUG("dcd: 端点 0x{:02x} 的 OUT 长度提示 {} 无法对齐到包长 {}（上限 {}），回退一包",
                              runtime.endpoint.address, hint, packet, limit);
             }
-            if (options_.out_buffer_length == 0) {
-                // 默认一包：主机任意长度的传输都由整包序列加最后一包短包/
-                // ZLP 完成，不依赖主机补 ZLP（usb-storage 不补）
-                size = packet;
-            }
-            else {
-                // 显式调大的老配置：只有确认主机一定用短包/ZLP 收尾时才安全
-                size = std::max<std::size_t>(options_.out_buffer_length, packet);
-                size = std::min<std::size_t>(size, 0xFFFF);
-                size -= size % packet;
-            }
+            // 一包：主机任意长度的传输都由整包序列加最后一包短包/ZLP 完成，
+            // 不依赖主机补 ZLP（usb-storage 不补）
+            size = packet;
         }
     }
     runtime.buffer.resize(size);
