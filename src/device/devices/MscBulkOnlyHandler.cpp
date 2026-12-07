@@ -73,15 +73,28 @@ void MscBulkOnlyHandler::on_setup_interface_handlers() {
 
 void MscBulkOnlyHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
     VirtualInterfaceHandler::on_new_connection(current_session, ec);
+    std::lock_guard lock(mutex_);
     reset_bot_state();
 }
 
 void MscBulkOnlyHandler::on_disconnection(error_code &ec) {
-    reset_bot_state(); // 挂起的 IN URB 在 reset 里释放，不向已断开的会话应答
+    {
+        std::lock_guard lock(mutex_);
+        reset_bot_state(); // 挂起的 IN URB 在 reset 里释放，不向已断开的会话应答
+    }
     VirtualInterfaceHandler::on_disconnection(ec);
 }
 
+void MscBulkOnlyHandler::request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) {
+    VirtualInterfaceHandler::request_set_interface(alternate_setting, p_status);
+    if (*p_status == 0) {
+        std::lock_guard lock(mutex_);
+        reset_bot_state();
+    }
+}
+
 void MscBulkOnlyHandler::reset_bot_state() {
+    // 调用者必须持有 mutex_（on_new_connection / on_disconnection / Reset 命令）
     state_ = BotState::Idle;
     current_cbw_ = {};
     staging_data_.clear();
@@ -90,6 +103,7 @@ void MscBulkOnlyHandler::reset_bot_state() {
     command_failed_ = false;
     data_out_unmap_ = false;
     data_out_write_same_ = false;
+    unmap_data_length_ = 0;
     read_mmap_base_ = nullptr;
     read_total_size_ = 0;
     write_mmap_base_ = nullptr;
@@ -98,6 +112,7 @@ void MscBulkOnlyHandler::reset_bot_state() {
 }
 
 bool MscBulkOnlyHandler::cancel_pending_urb(std::uint32_t transfer_id) {
+    std::lock_guard lock(mutex_);
     return pending_in_.cancel_by_seqnum(transfer_id);
 }
 
@@ -106,6 +121,7 @@ void MscBulkOnlyHandler::handle_non_standard_request_type_control_urb(std::uint3
                                                                       std::uint32_t transfer_buffer_length,
                                                                       const SetupPacket &setup_packet,
                                                                       TransferHandle transfer, std::error_code &ec) {
+    std::lock_guard lock(mutex_);
     (void) ep;
     (void) transfer_flags;
     (void) ec;
@@ -151,6 +167,7 @@ void MscBulkOnlyHandler::handle_non_standard_request_type_control_urb(std::uint3
  *  DataOut: 写数据直入 mmap 或累积到 staging
  *  其他状态为协议异常，记录警告 */
 void *MscBulkOnlyHandler::prepare_out_buffer(std::size_t length, StorageIoTransfer *trx) {
+    std::lock_guard lock(mutex_);
     SPDLOG_DEBUG("MSC::prepare_out len={} state={}", length, static_cast<int>(state_));
     switch (state_) {
         case BotState::Idle:
@@ -201,6 +218,7 @@ void *MscBulkOnlyHandler::prepare_out_buffer(std::size_t length, StorageIoTransf
  *  OUT 数据经 prepare_out_buffer → recv_transfer_data → on_out_data_received 进入本函数。
  *  staging_data_ 清空延迟到下一个 CBW（Idle 分支），防止上一个 IN 传输的 sender 线程还在读 */
 void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_t length) {
+    std::lock_guard lock(mutex_);
     SPDLOG_DEBUG("MSC::on_out_data_recv len={} state={}", length, static_cast<int>(state_));
     switch (state_) {
         case BotState::Idle: {
@@ -618,7 +636,7 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
                         state_ = BotState::Status;
                         break;
                     }
-                    write_count_ = data_len;
+                    unmap_data_length_ = data_len;
                     data_out_unmap_ = true;
                     staging_offset_ = 0;
                     staging_data_.clear();
@@ -638,7 +656,7 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
 
         case BotState::DataOut: {
             if (data_out_unmap_) {
-                if (staging_data_.size() >= write_count_) {
+                if (staging_data_.size() >= unmap_data_length_) {
                     auto &d = staging_data_;
                     // SBC-4 UNMAP 参数表：前 8 字节是列表头，其后每个块描述符
                     // 16 字节。先整体校验再执行——LBA 或块数超出介质范围时必须
@@ -746,6 +764,7 @@ void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_
 void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
                                               std::uint32_t transfer_buffer_length, TransferHandle transfer,
                                               std::error_code &ec) {
+    std::lock_guard lock(mutex_);
     SPDLOG_DEBUG("BULK {} ep={:02x} len={} state={}", ep.is_in() ? "IN" : "OUT", ep.address, transfer_buffer_length,
                  static_cast<int>(state_));
 
@@ -773,6 +792,7 @@ void MscBulkOnlyHandler::handle_bulk_transfer(std::uint32_t seqnum, const UsbEnd
 
 void MscBulkOnlyHandler::serve_in(std::uint32_t seqnum, std::uint32_t transfer_buffer_length,
                                   TransferHandle transfer) {
+    // 调用者必须持有 mutex_
     switch (state_) {
         case BotState::DataIn: {
             auto total = read_mmap_base_ ? read_total_size_ : staging_data_.size();
@@ -861,6 +881,7 @@ void MscBulkOnlyHandler::serve_in(std::uint32_t seqnum, std::uint32_t transfer_b
 }
 
 void MscBulkOnlyHandler::serve_pending_in() {
+    // 调用者必须持有 mutex_
     while (state_ == BotState::DataIn || state_ == BotState::Status) {
         auto pending = pending_in_.dequeue_any();
         if (!pending) {

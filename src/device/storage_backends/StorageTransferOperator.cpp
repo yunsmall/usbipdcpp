@@ -96,6 +96,13 @@ void StorageTransferOperator::recv_transfer_data(void *handle, TransferSource &s
     auto *backend = handler_->get_backend();
     const auto length = source.remaining();
 
+    // 0 长度 OUT 是主机发的 ZLP（URB_ZERO_PACKET，用于结束正好整包对齐的
+    // 传输）。BOT 的数据阶段长度由 CBW 决定，不存在 0 字节数据阶段，不能
+    // 交给 MSC 状态机解析；该 transfer 仍会由 handle_bulk_transfer 正常 ack
+    if (length == 0) {
+        return;
+    }
+
     SPDLOG_DEBUG("STO::recv handle={:p} len={} direct_io={} lba={} offset={} ext_buf={:p}",
                  static_cast<const void *>(handle), length, trx->direct_io, trx->file_lba, trx->file_offset,
                  static_cast<const void *>(trx->external_buf));

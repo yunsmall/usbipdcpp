@@ -1564,6 +1564,74 @@ TEST(TestMscHandler, ResetRecoverySequenceThenNewCommand) {
     fixture.device->handler->on_disconnection(disc_ec);
 }
 
+TEST(TestMscHandler, ZeroLengthOutZlpDoesNotPolluteBotState) {
+    // 主机可能把整包对齐的传输用独立 ZLP 收尾（URB_ZERO_PACKET），传输层会
+    // 把它作为一笔 0 长度 OUT 交付；MSC 不能把它当成 0 字节 CBW
+    auto backend = std::make_unique<MemoryBackend>(8);
+    auto fixture = make_msc_device(std::move(backend));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // WRITE10 8 块 = 4096 字节
+    deliver_bulk_in_urb(fixture, 10, 4096, ec);
+    deliver_bulk_out_urb(fixture, 11, make_cbw(0x7777, 0x00, write10_cdb(0, 8), 4096), ec);
+    data_type payload(4096, 0x3C);
+    deliver_bulk_out_urb(fixture, 12, payload, ec);
+    ASSERT_NE(find_submit(stub, 10), nullptr);
+    EXPECT_EQ(csw_from_submit(*find_submit(stub, 10)).dCSWTag, 0x7777u);
+
+    // 独立的 0 长度 OUT（ZLP）：被忽略，状态保持 Idle
+    deliver_bulk_out_urb(fixture, 13, {}, ec);
+    ASSERT_FALSE(ec);
+
+    // 下一条 CBW 必须还能正常解析并得到自己的 CSW
+    deliver_bulk_in_urb(fixture, 14, 13, ec);
+    deliver_bulk_out_urb(fixture, 15, make_cbw(0x8888, 0x00, {}, 0), ec);
+    ASSERT_NE(find_submit(stub, 14), nullptr);
+    const auto csw = csw_from_submit(*find_submit(stub, 14));
+    EXPECT_EQ(csw.dCSWTag, 0x8888u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
+TEST(TestMscHandler, SetConfigurationResetsBotState) {
+    // 总线复位后主机会重新发 SET_CONFIGURATION；BOT 状态必须回到 Idle，
+    // 不能把旧命令的 DataIn/DataOut 状态带进新会话
+    auto backend = std::make_unique<MemoryBackend>(8);
+    auto fixture = make_msc_device(std::move(backend));
+    CaptureResponder stub;
+    usbipdcpp::error_code ec;
+    fixture.device->handler->on_new_connection(stub, ec);
+    ASSERT_FALSE(ec);
+
+    // 进入 DataIn（READ10），不取数据
+    deliver_bulk_out_urb(fixture, 1, make_cbw(0x9999, 0x80, read10_cdb(0, 1), 512), ec);
+
+    // 重新配置：状态机复位
+    const SetupPacket set_config{
+            .request_type = 0x00,
+            .request = 0x09, // SET_CONFIGURATION
+            .value = 1,
+            .index = 0,
+            .length = 0,
+    };
+    deliver_control_urb(fixture, 2, UsbIpDirection::Out, set_config, ec);
+    ASSERT_FALSE(ec);
+
+    // 新命令从 Idle 开始，能正常返回 CSW
+    deliver_bulk_in_urb(fixture, 3, 13, ec);
+    deliver_bulk_out_urb(fixture, 4, make_cbw(0xAAAA, 0x00, {}, 0), ec);
+    ASSERT_NE(find_submit(stub, 3), nullptr);
+    EXPECT_EQ(csw_from_submit(*find_submit(stub, 3)).dCSWTag, 0xAAAAu);
+
+    usbipdcpp::error_code disc_ec;
+    fixture.device->handler->on_disconnection(disc_ec);
+}
+
 TEST(TestMscHandler, MultiplePendingInRequestsServedInOrder) {
     // 主机流水线提交多笔 IN（BOT 主机不会这样，但传输层可能预挂）：
     // 按 FIFO 依次用数据/CSW 应答，不能乱序

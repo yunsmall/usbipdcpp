@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "usbipdcpp/core/transfer/TransferHandle.h"
@@ -88,6 +89,15 @@ public:
     /** 客户端断开时重置 BOT 状态机 */
     void on_disconnection(error_code &ec) override;
 
+    /**
+     * @brief SET_INTERFACE / SET_CONFIGURATION 时复位 BOT 状态
+     *
+     * 主机重新枚举（包括总线复位后的 SET_CONFIGURATION）会回到这里；
+     * BOT 状态机不能跨配置/复位保留，否则新会话的第一条 CBW 会被旧状态
+     * 误判（raw-gadget 的超时复位后尤其明显）
+     */
+    void request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) override;
+
     /** 取消挂起的 IN URB（连接断开/主机 UNLINK） */
     bool cancel_pending_urb(std::uint32_t transfer_id) override;
 
@@ -120,6 +130,9 @@ private:
     /** WRITE 命令的目标 LBA 和块数（10 字节 CDB，LBA 为 32 位） */
     std::uint64_t write_lba_ = 0;
     std::uint16_t write_count_ = 0;
+    /// UNMAP 参数表的总字节数（dCBWDataTransferLength，32 位；不能复用
+    /// write_count_ 的 uint16_t 块数，否则大参数表会被截断）
+    std::uint32_t unmap_data_length_ = 0;
     /** true 时 DataOut 走 UNMAP 描述符解析，不走 WRITE 写盘 */
     bool data_out_unmap_ = false;
 
@@ -149,6 +162,11 @@ private:
     /// 已挂起、等待数据就绪的 IN URB（复用通道组件的请求队列，数据仍由
     /// MSC 按 BOT 状态直接产生，不走通道的缓冲/pull 机制）
     EndpointRequestQueue pending_in_;
+
+    /// 保护 BOT 状态机、staging/mmap 元数据和 pending_in_。raw-gadget 的 IN/OUT
+    /// 端点各有一个 worker 线程，控制请求又来自事件线程，入口不是串行的；
+    /// EndpointRequestQueue 本身不加锁（其文档要求调用者提供互斥）
+    std::mutex mutex_;
 
     /** 记录失败命令的 sense，REQUEST SENSE 原样返回 */
     void set_sense(std::uint8_t key, std::uint8_t asc, std::uint8_t ascq = 0) {
