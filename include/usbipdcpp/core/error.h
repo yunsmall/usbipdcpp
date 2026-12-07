@@ -38,6 +38,9 @@ enum class ErrorType {
     DEVICE_FEATURE_UNSUPPORTED,
     // 同一个端点地址被多个接口占用（同一接口的不同 alt 复用合法）
     ENDPOINT_CONFLICT,
+    // 多个接口声明了相同的 bInterfaceNumber（多接口虚拟设备未调用
+    // assign_interface_numbers() 时最容易出现）
+    INTERFACE_NUMBER_CONFLICT,
     // 接口字符串登记时设备字符串池已满
     STRING_POOL_FULL,
 };

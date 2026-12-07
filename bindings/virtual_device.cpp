@@ -1,6 +1,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
+#include <stdexcept>
+#include <system_error>
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
@@ -213,7 +215,12 @@ void bind_virtual_device(py::module_ &m) {
              py::arg("handle_device"),
              // 同接口 handler：设备的引用由 handler 长期持有
              py::keep_alive<1, 2>())
-        .def("setup_interface_handlers", &usbipdcpp::device::SimpleVirtualDeviceHandler::setup_interface_handlers)
+        .def("setup_interface_handlers",
+             [](usbipdcpp::device::SimpleVirtualDeviceHandler &self) {
+                 if (auto ec = self.setup_interface_handlers()) {
+                     throw std::runtime_error("setup_interface_handlers failed: " + ec.message());
+                 }
+             })
         .def("bind_interface",
              [](usbipdcpp::device::SimpleVirtualDeviceHandler &self, std::size_t index,
                 std::shared_ptr<usbipdcpp::device::VirtualInterfaceHandler> handler) {

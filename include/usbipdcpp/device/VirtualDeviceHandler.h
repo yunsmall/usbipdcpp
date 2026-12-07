@@ -5,6 +5,7 @@
 #include <concepts>
 #include <memory>
 #include <optional>
+#include <system_error>
 #include <vector>
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
@@ -192,9 +193,12 @@ public:
      * 会重复调用，字符串登记和端点注册都按幂等处理。
      * 顺序是硬约束：register_strings 必须在 on_setup_interface_handlers 之前。
      * 字符串池满时 register_strings 会抛 std::system_error，设备构造失败。
+     * 接口号（bInterfaceNumber）必须唯一；重复时打 ERROR 并直接返回错误，
+     * 不登记任何 handler（低层创建路径需先调用 assign_interface_numbers()）。
      * 设为 virtual：子类重写后能自定义初始化 interface_handlers 的流程
+     * @return 接口号重复时返回 INTERFACE_NUMBER_CONFLICT，成功返回空
      */
-    virtual void setup_interface_handlers();
+    virtual std::error_code setup_interface_handlers();
 
     /**
      * @brief 一个接口关联描述符（IAD）覆盖的接口组

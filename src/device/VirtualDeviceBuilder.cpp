@@ -195,7 +195,9 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
     }
 
     try {
-        handler->setup_interface_handlers();
+        if (auto ec = handler->setup_interface_handlers()) {
+            return {nullptr, ec};
+        }
     }
     catch (const std::system_error &) {
         // StringPool 满时 register_strings 抛 std::system_error（见

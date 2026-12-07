@@ -58,6 +58,9 @@ std::string TransferErrorCategory::message(int _Errval) const {
         case ErrorType::ENDPOINT_CONFLICT: {
             return "Endpoint Address Conflict";
         }
+        case ErrorType::INTERFACE_NUMBER_CONFLICT: {
+            return "Interface Number Conflict";
+        }
         case ErrorType::STRING_POOL_FULL: {
             return "String Pool Full";
         }

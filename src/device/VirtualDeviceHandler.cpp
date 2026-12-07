@@ -204,7 +204,21 @@ void VirtualDeviceHandler::dispatch_urb(const TransferRequest &request, std::uin
     }
 }
 
-void VirtualDeviceHandler::setup_interface_handlers() {
+std::error_code VirtualDeviceHandler::setup_interface_handlers() {
+    // 接口号必须唯一：重复会让下面的 interface_number_handlers 静默覆盖，
+    // 并生成重复 bInterfaceNumber 的非法配置描述符。低层创建路径
+    // （UsbDevice::make + with_handler）需要先调用 assign_interface_numbers()
+    std::array<bool, 256> seen{};
+    for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
+        const auto number = handle_device.interfaces[index].interface_number;
+        if (seen[number]) {
+            SPDLOG_ERROR("接口号 {} 重复（接口下标 {}）：多接口虚拟设备请先调用 assign_interface_numbers()",
+                         number, index);
+            return make_error_code(ErrorType::INTERFACE_NUMBER_CONFLICT);
+        }
+        seen[number] = true;
+    }
+
     // 将各接口的 TransferOperator 注册到设备级路由表，按端点分发；
     // 同时建立端点/接口号 → handler 的直接索引表
     auto *device_op = static_cast<VirtualDeviceTransferOperator *>(get_transfer_operator());
@@ -229,6 +243,7 @@ void VirtualDeviceHandler::setup_interface_handlers() {
         interface_number_handlers[intf.interface_number] = virtual_handler;
         virtual_handler->on_setup_interface_handlers();
     }
+    return {};
 }
 
 std::error_code VirtualDeviceHandler::add_interface_association(std::uint8_t first_interface_number,

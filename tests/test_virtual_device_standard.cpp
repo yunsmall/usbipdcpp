@@ -11,6 +11,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
@@ -32,6 +33,7 @@ public:
     using VirtualDeviceHandler::get_device_qualifier_descriptor;
     using VirtualDeviceHandler::get_other_speed_descriptor;
     using VirtualDeviceHandler::get_string_descriptor;
+    using VirtualDeviceHandler::handler_for_interface;
     using VirtualDeviceHandler::request_clear_feature;
     using VirtualDeviceHandler::request_get_configuration;
     using VirtualDeviceHandler::request_get_status;
@@ -260,6 +262,28 @@ TEST(VirtualDeviceStandard, BindInterfaceValidatesIndexAndOwnership) {
     auto second = device_handler->bind_interface<ProbeInterface>(0);
     ASSERT_NE(second, nullptr);
     EXPECT_EQ(device_handler->interface_handler(0), second.get());
+}
+
+TEST(VirtualDeviceStandard, DuplicateInterfaceNumberRejectedAtSetup) {
+    // 多接口设备忘记 assign_interface_numbers() 时所有接口号都是 0；
+    // setup 必须报错并拒绝登记，不能静默覆盖接口 handler 映射
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {UsbInterface{}, UsbInterface{}});
+    auto device_handler = device->with_handler<ProbeDevice>();
+    auto first = device_handler->bind_interface<ProbeInterface>(0);
+    auto second = device_handler->bind_interface<ProbeInterface>(1);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+
+    EXPECT_EQ(device_handler->setup_interface_handlers(),
+              make_error_code(ErrorType::INTERFACE_NUMBER_CONFLICT));
+    EXPECT_EQ(device_handler->handler_for_interface(0), nullptr);
+    EXPECT_EQ(device_handler->handler_for_interface(1), nullptr);
+
+    // 调用者分配编号后初始化成功，两个接口各自映射到自己的 handler
+    device->assign_interface_numbers();
+    EXPECT_FALSE(device_handler->setup_interface_handlers());
+    EXPECT_EQ(device_handler->handler_for_interface(0), first.get());
+    EXPECT_EQ(device_handler->handler_for_interface(1), second.get());
 }
 
 TEST(VirtualDeviceStandard, HaltedEndpointUrbCompletesWithEpipe) {

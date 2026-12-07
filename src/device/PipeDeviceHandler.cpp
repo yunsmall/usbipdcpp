@@ -171,7 +171,7 @@ PipeDeviceHandler::PipeDeviceHandler(UsbDevice &handle_device) :
     SimpleVirtualDeviceHandler(handle_device) {
 }
 
-void PipeDeviceHandler::setup_interface_handlers() {
+std::error_code PipeDeviceHandler::setup_interface_handlers() {
     // 强制所有接口都改为管道接口 handler：数据面/标准请求统一走管道转发
     // （read/write 拿到全部端点数据流），不允许混合使用其他接口 handler，
     // 否则 read/write 会漏掉部分端点。创建放在这个阶段而不是构造函数里，
@@ -179,7 +179,7 @@ void PipeDeviceHandler::setup_interface_handlers() {
     for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
         bind_interface<PipeInterfaceHandler>(index, this);
     }
-    VirtualDeviceHandler::setup_interface_handlers();
+    return VirtualDeviceHandler::setup_interface_handlers();
 }
 
 bool PipeDeviceHandler::read(PipeXfer &xfer, std::uint32_t timeout_ms) {
