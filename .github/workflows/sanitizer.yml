@@ -129,7 +129,9 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
             -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap }} \
-            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap }} \
+            # TSan 运行时自带 operator new/delete 的强定义，堆守卫与之链接
+            # 冲突，且分配本来就被 TSan 接管，堆守卫在这里无法工作
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=OFF \
             -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
