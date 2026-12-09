@@ -1,5 +1,5 @@
 // 运行期零堆分配的验收测试：初始化完成后武装全局堆守卫，跑设备栈的稳态
-// 路径并断言 0 次分配。需要零堆配置构建（USBIPDCPP_TRANSFER_DATA_BYTES 等），
+// 路径并断言 0 次分配。需要零堆配置构建（USBIPDCPP_RUNTIME_NO_HEAP=ON 等），
 // 默认构建下相关用例跳过
 
 #include <gtest/gtest.h>
@@ -96,8 +96,8 @@ TEST(HeapGuard, AbortsWhenConfigured) {
 }
 
 TEST(ZeroHeap, GenericTransferSteadyStateDoesNotAllocate) {
-    if (config::transfer_data_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_TRANSFER_DATA_BYTES > 0）";
+    if (config::transfer_payload_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_TRANSFER_PAYLOAD_BYTES > 0）";
     }
 
     // 构造期预热是允许的：构造完成后进入运行期

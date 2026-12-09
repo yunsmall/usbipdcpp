@@ -29,7 +29,7 @@ constexpr std::size_t max_cached_transfer_bytes = config::max_cached_transfer_by
  * 不释放（否则下一笔传输又会分配），resize 被 alloc 的长度检查保证在容量内。
  */
 void prepare_transfer(GenericTransfer &trx, const TransferRequest &request) {
-    if constexpr (config::transfer_data_bytes == 0) {
+    if constexpr (config::transfer_payload_bytes == 0) {
         if (trx.data.capacity() > max_cached_transfer_bytes) {
             data_type().swap(trx.data);
         }
@@ -55,7 +55,7 @@ void prepare_transfer(GenericTransfer &trx, const TransferRequest &request) {
 GenericTransferOperator::GenericTransferOperator() {
     // 预算模式：初始化阶段给每个槽一次性预留容量，运行期不再分配。
     // 必须全量预热，否则第一次用到某个槽时 reserve 仍会发生在运行期
-    if (config::transfer_data_bytes == 0 && config::max_iso_packets == 0) {
+    if (config::transfer_payload_bytes == 0 && config::transfer_iso_packets == 0) {
         return;
     }
     const auto slots = pool_.capacity();
@@ -64,11 +64,11 @@ GenericTransferOperator::GenericTransferOperator() {
         if (!trx) {
             break;
         }
-        if (config::transfer_data_bytes != 0) {
-            trx->data.reserve(config::transfer_data_bytes);
+        if (config::transfer_payload_bytes != 0) {
+            trx->data.reserve(config::transfer_payload_bytes);
         }
-        if (config::max_iso_packets != 0) {
-            trx->iso_descriptors.reserve(config::max_iso_packets);
+        if (config::transfer_iso_packets != 0) {
+            trx->iso_descriptors.reserve(config::transfer_iso_packets);
         }
         pool_.free(trx);
     }
@@ -76,19 +76,19 @@ GenericTransferOperator::GenericTransferOperator() {
 
 void *GenericTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
     // 预算模式的边界检查：超过配置长度的请求在这里拒绝，不能进 resize
-    if (config::transfer_data_bytes != 0 && request.transfer_buffer_length > config::transfer_data_bytes) {
-        SPDLOG_ERROR("传输长度 {} 超过预算 {}（USBIPDCPP_TRANSFER_DATA_BYTES）",
-                     request.transfer_buffer_length, config::transfer_data_bytes);
+    if (config::transfer_payload_bytes != 0 && request.transfer_buffer_length > config::transfer_payload_bytes) {
+        SPDLOG_ERROR("传输长度 {} 超过预算 {}（USBIPDCPP_TRANSFER_PAYLOAD_BYTES）",
+                     request.transfer_buffer_length, config::transfer_payload_bytes);
         return nullptr;
     }
-    if (config::max_iso_packets != 0 && request.iso_packet_count() > config::max_iso_packets) {
-        SPDLOG_ERROR("ISO 包数 {} 超过预算 {}（USBIPDCPP_TRANSFER_MAX_ISO_PACKETS）",
-                     request.iso_packet_count(), config::max_iso_packets);
+    if (config::transfer_iso_packets != 0 && request.iso_packet_count() > config::transfer_iso_packets) {
+        SPDLOG_ERROR("ISO 包数 {} 超过预算 {}（USBIPDCPP_TRANSFER_ISO_PACKETS）",
+                     request.iso_packet_count(), config::transfer_iso_packets);
         return nullptr;
     }
     auto *trx = pool_.alloc();
     if (!trx) {
-        if constexpr (!config::transfer_pool_heap_fallback) {
+        if constexpr (!config::transfer_pool_allow_heap) {
             // 零堆配置：池满直接拒绝（调用方走 no_buffer_space 错误路径）
             SPDLOG_ERROR("传输池已满（{} 槽），拒绝本次传输", pool_.capacity());
             return nullptr;
@@ -175,7 +175,7 @@ void GenericTransferOperator::recv_transfer_data(void *handle, TransferSource &s
     if (source.remaining() > 0) {
         // 预算模式下实际长度不能超过请求长度（分配时已检查），否则 resize 会
         // 突破预留容量，运行期重新分配
-        if (config::transfer_data_bytes != 0 && source.remaining() > config::transfer_data_bytes) {
+        if (config::transfer_payload_bytes != 0 && source.remaining() > config::transfer_payload_bytes) {
             ec = std::make_error_code(std::errc::no_buffer_space);
             return;
         }

@@ -135,33 +135,99 @@ option(USBIPDCPP_INSTALL_EXAMPLES "Install example executables" OFF)
 
 option(USBIPDCPP_FORCE_TRACK_PACKAGE "Force to track package even in Release build" OFF)
 option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_package" OFF)
+# ==================== 运行期零堆配置 ====================
+# 契约：初始化/连接建立阶段允许分配；主机流量处理阶段零分配。
+# 优先级：显式 -D 单项 > 配置档 USBIPDCPP_RUNTIME_NO_HEAP > 0（无上限）。
+# 所有预算项统一语义：0 = 不设上限/按需分配，非 0 = 预算值。
+option(USBIPDCPP_RUNTIME_NO_HEAP "Runtime zero-heap profile for MCU/DCD (init may allocate)" OFF)
+
+# 数值项：auto + OFF → 0；auto + ON → MCU 默认值；显式数字原样
+function(usbipdcpp_resolve_budget name mcu_default)
+    set(value "${${name}}")
+    if (value STREQUAL "auto")
+        if (USBIPDCPP_RUNTIME_NO_HEAP)
+            set(value "${mcu_default}")
+        else ()
+            set(value "0")
+        endif ()
+    endif ()
+    if (NOT value MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "${name} must be a non-negative integer or auto, got '${value}'")
+    endif ()
+    set(${name} "${value}" PARENT_SCOPE)
+endfunction()
+
+# 布尔项：auto + OFF → off_default；auto + ON → on_default；显式只接受 0/1
+function(usbipdcpp_resolve_bool name off_default on_default)
+    set(value "${${name}}")
+    if (value STREQUAL "auto")
+        if (USBIPDCPP_RUNTIME_NO_HEAP)
+            set(value "${on_default}")
+        else ()
+            set(value "${off_default}")
+        endif ()
+    endif ()
+    if (NOT value MATCHES "^[01]$")
+        message(FATAL_ERROR "${name} must be 0, 1 or auto, got '${value}'")
+    endif ()
+    set(${name} "${value}" PARENT_SCOPE)
+endfunction()
+
 # 资源受限平台（MCU）可按需调小：传输池槽位数与每槽缓存的最大 payload 容量
 set(USBIPDCPP_TRANSFER_POOL_SIZE 8 CACHE STRING "GenericTransfer object pool slots")
 set(USBIPDCPP_MAX_CACHED_TRANSFER_BYTES 65536 CACHE STRING
         "Max payload bytes kept per transfer pool slot (larger buffers are freed)")
-# 固定容量容器的上限（FixedVector）。主机输入超过这些值时协议层必须拒绝或
-# 丢弃；资源受限平台按实际设备调小，避免内嵌数组占用过多 RAM
-set(USBIPDCPP_MAX_ENDPOINTS 32 CACHE STRING "Maximum endpoints tracked by fixed containers")
-set(USBIPDCPP_MAX_RNDIS_FRAMES 16 CACHE STRING "Maximum RNDIS frames aggregated per transfer")
-set(USBIPDCPP_MAX_IADS 8 CACHE STRING "Maximum interface association descriptors per device")
-# 运行期零堆分配预算（0 = 不启用，保持按需分配的默认行为）。启用后缓冲在
-# 初始化阶段一次性预留，运行期不再分配；超过预算的请求在边界处被拒绝
-set(USBIPDCPP_TRANSFER_DATA_BYTES 0 CACHE STRING
-        "Per-transfer payload budget reserved at init (0 = allocate on demand)")
-set(USBIPDCPP_TRANSFER_MAX_ISO_PACKETS 0 CACHE STRING
-        "ISO descriptor budget per transfer reserved at init (0 = allocate on demand)")
-set(USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK 1 CACHE STRING
-        "1 = allocate on pool exhaustion (default), 0 = reject the transfer")
-set(USBIPDCPP_DCD_BUFFER_BYTES 0 CACHE STRING
-        "Per-endpoint DCD buffer budget reserved at endpoint enable (0 = allocate on demand)")
-set(USBIPDCPP_IN_PENDING_REQUESTS 0 CACHE STRING
-        "Per-endpoint suspended IN request slots (0 = unbounded); fixed storage is slots x USBIPDCPP_MAX_ENDPOINTS")
-set(USBIPDCPP_IN_MESSAGE_SLOTS 0 CACHE STRING
-        "Fixed message slots for InMessageChannel (0 = unbounded deque)")
-set(USBIPDCPP_IN_MESSAGE_BYTES 0 CACHE STRING
-        "Inline bytes per message slot (required when USBIPDCPP_IN_MESSAGE_SLOTS > 0)")
-set(USBIPDCPP_IN_STREAM_SCRATCH_BYTES 0 CACHE STRING
-        "Inline scratch bytes for byte-stream IN responses (0 = reusable heap buffer)")
+# USB 规范硬上限：数据端点数最大 32；可按设备调小以省 RAM
+set(USBIPDCPP_MAX_ENDPOINTS 32 CACHE STRING "Maximum endpoints tracked by fixed containers (1..32)")
+# RNDIS 聚合帧上限；0 = 动态（零堆配置档下按 TRANSFER_PAYLOAD_BYTES / 44 + 1 推导）
+set(USBIPDCPP_MAX_RNDIS_FRAMES 0 CACHE STRING
+        "Max RNDIS frames per transfer (0 = dynamic; derived from payload budget in zero-heap profile)")
+
+# 预算项（0 = 不设上限）
+set(USBIPDCPP_TRANSFER_PAYLOAD_BYTES auto CACHE STRING
+        "Per-transfer payload budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+set(USBIPDCPP_TRANSFER_ISO_PACKETS auto CACHE STRING
+        "ISO descriptor budget per transfer (0 = allocate on demand; auto = 8 in runtime-no-heap)")
+set(USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP auto CACHE STRING
+        "1 = allocate on transfer pool exhaustion; 0 = reject (auto = 0 in runtime-no-heap)")
+set(USBIPDCPP_DCD_ENDPOINT_BYTES auto CACHE STRING
+        "Per-endpoint DCD buffer budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+set(USBIPDCPP_DCD_CONTROL_BYTES auto CACHE STRING
+        "EP0 control buffer budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+set(USBIPDCPP_IN_REQUESTS_PER_ENDPOINT auto CACHE STRING
+        "Suspended IN requests per endpoint (0 = unbounded; auto = 8 in runtime-no-heap)")
+set(USBIPDCPP_IN_MESSAGE_SLOTS auto CACHE STRING
+        "InMessageChannel fixed slots (0 = unbounded deque; auto = 8 in runtime-no-heap)")
+set(USBIPDCPP_IN_MESSAGE_BYTES auto CACHE STRING
+        "Inline bytes per message slot (required when slots > 0; auto = 1024 in runtime-no-heap)")
+set(USBIPDCPP_IN_STREAM_SCRATCH_BYTES auto CACHE STRING
+        "Inline scratch for byte-stream IN responses (0 = reusable heap buffer; auto = 256 in runtime-no-heap)")
+
+usbipdcpp_resolve_budget(USBIPDCPP_TRANSFER_PAYLOAD_BYTES 4096)
+usbipdcpp_resolve_budget(USBIPDCPP_TRANSFER_ISO_PACKETS 8)
+usbipdcpp_resolve_bool(USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP 1 0)
+usbipdcpp_resolve_budget(USBIPDCPP_DCD_ENDPOINT_BYTES 4096)
+usbipdcpp_resolve_budget(USBIPDCPP_DCD_CONTROL_BYTES 4096)
+usbipdcpp_resolve_budget(USBIPDCPP_IN_REQUESTS_PER_ENDPOINT 8)
+usbipdcpp_resolve_budget(USBIPDCPP_IN_MESSAGE_SLOTS 8)
+usbipdcpp_resolve_budget(USBIPDCPP_IN_MESSAGE_BYTES 1024)
+usbipdcpp_resolve_budget(USBIPDCPP_IN_STREAM_SCRATCH_BYTES 256)
+
+if (NOT USBIPDCPP_MAX_ENDPOINTS MATCHES "^[0-9]+$" OR USBIPDCPP_MAX_ENDPOINTS LESS 1
+        OR USBIPDCPP_MAX_ENDPOINTS GREATER 32)
+    message(FATAL_ERROR "USBIPDCPP_MAX_ENDPOINTS must be an integer in 1..32")
+endif ()
+if (USBIPDCPP_IN_MESSAGE_SLOTS GREATER 0 AND USBIPDCPP_IN_MESSAGE_BYTES EQUAL 0)
+    message(FATAL_ERROR "USBIPDCPP_IN_MESSAGE_BYTES must be > 0 when USBIPDCPP_IN_MESSAGE_SLOTS > 0")
+endif ()
+if (USBIPDCPP_RUNTIME_NO_HEAP AND USBIPDCPP_TRANSFER_PAYLOAD_BYTES EQUAL 0)
+    message(FATAL_ERROR "runtime-no-heap profile requires USBIPDCPP_TRANSFER_PAYLOAD_BYTES > 0 (RNDIS frame capacity derives from it)")
+endif ()
+if (USBIPDCPP_RUNTIME_NO_HEAP)
+    set(USBIPDCPP_RUNTIME_NO_HEAP_DEF 1)
+else ()
+    set(USBIPDCPP_RUNTIME_NO_HEAP_DEF 0)
+endif ()
 # 全局堆守卫：编进一个可选的静态库，替换全局 new/delete，用来在测试/固件里
 # 证明初始化之后不再分配。默认关闭
 option(USBIPDCPP_BUILD_HEAP_GUARD "Build the optional global heap guard library" OFF)
@@ -320,12 +386,13 @@ target_compile_definitions(${PROJECT_NAME}_core PUBLIC
         USBIPDCPP_MAX_CACHED_TRANSFER_BYTES=${USBIPDCPP_MAX_CACHED_TRANSFER_BYTES}
         USBIPDCPP_MAX_ENDPOINTS=${USBIPDCPP_MAX_ENDPOINTS}
         USBIPDCPP_MAX_RNDIS_FRAMES=${USBIPDCPP_MAX_RNDIS_FRAMES}
-        USBIPDCPP_MAX_IADS=${USBIPDCPP_MAX_IADS}
-        USBIPDCPP_TRANSFER_DATA_BYTES=${USBIPDCPP_TRANSFER_DATA_BYTES}
-        USBIPDCPP_TRANSFER_MAX_ISO_PACKETS=${USBIPDCPP_TRANSFER_MAX_ISO_PACKETS}
-        USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK=${USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK}
-        USBIPDCPP_DCD_BUFFER_BYTES=${USBIPDCPP_DCD_BUFFER_BYTES}
-        USBIPDCPP_IN_PENDING_REQUESTS=${USBIPDCPP_IN_PENDING_REQUESTS}
+        USBIPDCPP_RUNTIME_NO_HEAP=${USBIPDCPP_RUNTIME_NO_HEAP_DEF}
+        USBIPDCPP_TRANSFER_PAYLOAD_BYTES=${USBIPDCPP_TRANSFER_PAYLOAD_BYTES}
+        USBIPDCPP_TRANSFER_ISO_PACKETS=${USBIPDCPP_TRANSFER_ISO_PACKETS}
+        USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP=${USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP}
+        USBIPDCPP_DCD_ENDPOINT_BYTES=${USBIPDCPP_DCD_ENDPOINT_BYTES}
+        USBIPDCPP_DCD_CONTROL_BYTES=${USBIPDCPP_DCD_CONTROL_BYTES}
+        USBIPDCPP_IN_REQUESTS_PER_ENDPOINT=${USBIPDCPP_IN_REQUESTS_PER_ENDPOINT}
         USBIPDCPP_IN_MESSAGE_SLOTS=${USBIPDCPP_IN_MESSAGE_SLOTS}
         USBIPDCPP_IN_MESSAGE_BYTES=${USBIPDCPP_IN_MESSAGE_BYTES}
         USBIPDCPP_IN_STREAM_SCRATCH_BYTES=${USBIPDCPP_IN_STREAM_SCRATCH_BYTES})

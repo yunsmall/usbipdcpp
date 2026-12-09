@@ -43,8 +43,6 @@ enum class ErrorType {
     INTERFACE_NUMBER_CONFLICT,
     // 接口字符串登记时设备字符串池已满
     STRING_POOL_FULL,
-    // 固定容量表已满（接口关联描述符/帧列表等超过构建期配置上限）
-    CAPACITY_EXCEEDED,
 };
 
 class USBIPDCPP_CORE_API TransferErrorCategory : public std::error_category {

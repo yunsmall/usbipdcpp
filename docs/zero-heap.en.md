@@ -2,85 +2,166 @@
 
 [中文版本](zero-heap.md)
 
-This document explains how to make the device stack stop allocating heap memory
-at runtime (after the session is established), and how to verify it with the
-heap guard. It applies to the DCD and virtual-device path only; PC transports
-(USB/IP, usbredir, asio) are unaffected and default builds keep their behavior.
-For implementing custom devices see [custom-device.md](custom-device.md).
+**Contract: allocation is allowed during initialization/connection setup;
+the host-traffic path must not allocate at runtime.**
+This is not "the library never touches the heap": device assembly, connection
+setup, strings/descriptors and thread creation still allocate. What becomes
+fixed is the runtime data path.
 
-## Principles
+Default (PC) builds impose no limits; budgets exist only when configured
+explicitly or when the MCU profile is enabled. PC transports (USB/IP,
+usbredir, asio, usbredirparser) are unaffected.
 
-- Allocation during initialization and connection setup is allowed; host
-  traffic handling must not allocate.
-- Capacities are configured through CMake cache variables and exposed as PUBLIC
-  macros on `usbipdcpp_core`; every target using the library must see the same
-  values (linking the exported CMake targets guarantees this). Downstream users
-  do not modify library sources.
-- Counting/structural containers use `FixedVector` (explicit failure when full);
-  byte buffers use budgets plus boundary checks; both are proven by the heap
-  guard.
-
-## Build options
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `USBIPDCPP_TRANSFER_DATA_BYTES` | 0 | Payload budget per transfer; when >0 every pool slot is reserved at construction, no runtime allocation |
-| `USBIPDCPP_TRANSFER_MAX_ISO_PACKETS` | 0 | ISO descriptor budget per transfer |
-| `USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK` | 1 | 0 = reject when the transfer pool is exhausted (`no_buffer_space`), no `new` fallback |
-| `USBIPDCPP_DCD_BUFFER_BYTES` | 0 | Per-endpoint / EP0 DCD buffer budget; validated and reserved at `start()` / endpoint enable |
-| `USBIPDCPP_IN_PENDING_REQUESTS` | 0 | Suspended IN requests allowed per endpoint; inline storage is this value x `USBIPDCPP_MAX_ENDPOINTS` (capacity is independent per endpoint) |
-| `USBIPDCPP_IN_MESSAGE_SLOTS` / `USBIPDCPP_IN_MESSAGE_BYTES` | 0 | Fixed message slots / inline bytes per slot |
-| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | 0 | Inline scratch for byte-stream IN responses; shorter reads when insufficient |
-| `USBIPDCPP_MAX_ENDPOINTS` / `USBIPDCPP_MAX_IADS` / `USBIPDCPP_MAX_RNDIS_FRAMES` | 32 / 8 / 16 | Fixed-capacity container limits |
-
-Typical MCU configuration (adjust to the actual device):
+## Three ways to use it
 
 ```bash
-cmake -B build_mcu -G Ninja \
-  -DUSBIPDCPP_TRANSFER_DATA_BYTES=4096 \
-  -DUSBIPDCPP_TRANSFER_MAX_ISO_PACKETS=8 \
-  -DUSBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK=0 \
-  -DUSBIPDCPP_DCD_BUFFER_BYTES=4096 \
-  -DUSBIPDCPP_IN_PENDING_REQUESTS=8 \
-  -DUSBIPDCPP_IN_MESSAGE_SLOTS=8 \
-  -DUSBIPDCPP_IN_MESSAGE_BYTES=64 \
-  -DUSBIPDCPP_IN_STREAM_SCRATCH_BYTES=256 \
-  -DUSBIPDCPP_MAX_ENDPOINTS=8
+# PC: no configuration, behaves like a normal build
+cmake -B build -G Ninja ...
+
+# MCU: one switch enables the profile (unset budgets take the defaults below)
+cmake -B build_mcu -G Ninja -DUSBIPDCPP_RUNTIME_NO_HEAP=ON ...
+
+# Tune a single item: explicit numbers always win, 0 means "no limit"
+cmake -B build_mcu -G Ninja -DUSBIPDCPP_RUNTIME_NO_HEAP=ON \
+      -DUSBIPDCPP_IN_MESSAGE_BYTES=512
 ```
+
+Priority: **explicit item > profile > 0 (unlimited)**. Every budget uses the
+same convention: `0 = unlimited / allocate on demand`, non-zero = budget.
+
+## Passing options on the CMake command line
+
+```bash
+# first configure
+cmake -B build_mcu -G Ninja \
+  -DUSBIPDCPP_RUNTIME_NO_HEAP=ON \
+  -DUSBIPDCPP_IN_MESSAGE_BYTES=512
+
+# adjust an existing build directory (-D updates the cache, then regenerates)
+cmake -B build_mcu -DUSBIPDCPP_IN_MESSAGE_BYTES=256
+
+# inspect the resolved values
+cmake -LA -N build_mcu | grep USBIPDCPP_
+```
+
+Notes:
+
+- `-D` only takes effect at configure time; run `cmake --build` afterwards.
+- Cache variables are not reset when switching profiles: `auto` items are
+  re-resolved against the new `RUNTIME_NO_HEAP` value on the next configure;
+  numbers you set explicitly stay as they are.
+- Set an item back to `auto` to return it to the profile default:
+  `-DUSBIPDCPP_XXX=auto`.
+- CMake validates the values (non-numeric input, endpoint count outside 1..32,
+  message slot/bytes mismatch) and fails at configure time.
+
+## Builds without the library's CMake (ESP-IDF and similar)
+
+The headers only consume compile definitions, not the cache. Without CMake,
+define macros manually following the same priority. **Every translation unit
+must see the same set of values** (`FixedVector` capacities and `inline
+constexpr` constants participate in types/layout; mixing values is an ODR
+violation).
+
+Define only the profile and let the header fill the defaults:
+
+```cmake
+# ESP-IDF component CMakeLists.txt
+idf_component_register(SRCS ${srcs} INCLUDE_DIRS include)
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        USBIPDCPP_RUNTIME_NO_HEAP=1)
+```
+
+Override individual items by adding the macro:
+
+```cmake
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        USBIPDCPP_RUNTIME_NO_HEAP=1
+        USBIPDCPP_TRANSFER_PAYLOAD_BYTES=2048
+        USBIPDCPP_IN_MESSAGE_BYTES=64)
+```
+
+If the framework only offers global compile options (IDF's
+`add_compile_definitions`, `CXXFLAGS`, ...), put the same set at the top level:
+
+```cmake
+add_compile_definitions(
+        USBIPDCPP_RUNTIME_NO_HEAP=1
+        USBIPDCPP_TRANSFER_PAYLOAD_BYTES=4096
+        USBIPDCPP_IN_REQUESTS_PER_ENDPOINT=4)
+```
+
+If you add sources to the project manually, use the library `CMakeLists.txt`
+lists (`CORE_SRC_FILES`, `CORE_TRANSFER_SRC_FILES`, `CORE_HANDLER_SRC_FILES`,
+`UTILS_SRC_FILES`, and the `*_SRC_FILES` of the components you use) rather than
+picking files by hand — the constants live in a header that all of them
+include.
+
+Without CMake there is no `auto` resolution: undefined items are filled by
+`BuildConfig.h` according to `USBIPDCPP_RUNTIME_NO_HEAP`; defined items are used
+verbatim.
+
+## Budgets
+
+| Variable | Meaning of 0 | MCU default | On overflow |
+|---|---|---|---|
+| `USBIPDCPP_TRANSFER_PAYLOAD_BYTES` | allocate on demand | 4096 | transfer handle allocation fails → session `no_buffer_space` / DCD control STALL |
+| `USBIPDCPP_TRANSFER_ISO_PACKETS` | allocate on demand | 8 | same |
+| `USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP` | — (0/1 switch) | 0 | 1 = fall back to `new` when the pool is empty; 0 = reject the transfer |
+| `USBIPDCPP_DCD_ENDPOINT_BYTES` | allocate on demand | 4096 | hints are clamped to the budget; a packet MPS above it stops the device (configuration error) |
+| `USBIPDCPP_DCD_CONTROL_BYTES` | allocate on demand | 4096 | control OUT above budget → STALL; control IN response above budget → STALL |
+| `USBIPDCPP_IN_REQUESTS_PER_ENDPOINT` | unbounded | 8 | evict the oldest of that endpoint only, empty completion (NAK backpressure); capacity is per endpoint |
+| `USBIPDCPP_IN_MESSAGE_SLOTS` | unbounded | 8 | drop the oldest per `drop_oldest`, or return false |
+| `USBIPDCPP_IN_MESSAGE_BYTES` | — | 1024 | oversize messages cannot be queued; a pending request can still be served directly (truncated) |
+| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | reusable heap buffer | 256 | short read; remaining data stays buffered |
+
+`IN_MESSAGE_BYTES` must be > 0 when `IN_MESSAGE_SLOTS > 0` (CMake errors out).
+
+## Hard limits and derived values
+
+| Variable | Default | Notes |
+|---|---|---|
+| `USBIPDCPP_MAX_ENDPOINTS` | 32 | USB specification limit (1..32), not a zero-heap budget |
+| `USBIPDCPP_MAX_RNDIS_FRAMES` | 0 | 0 = dynamic; in the zero-heap profile the inline capacity is derived as `TRANSFER_PAYLOAD_BYTES / 44 + 1`; can be overridden |
+
+IADs no longer have a fixed limit: they are registered during device assembly
+only and use `SmallVector<InterfaceAssociation, 4>`, spilling to the heap in
+that phase when needed.
 
 ## Overflow semantics
 
-- Transfer length / ISO packet count over budget: `alloc_transfer_handle`
-  returns nullptr and the device layer ends the session with
-  `no_buffer_space` (a DCD control request turns into STALL).
-- A DCD control OUT length is host-controlled; over budget it is an
-  unsupported request and gets STALL.
-- A DCD endpoint transfer length is derived from `DcdGadgetOptions`
-  (`in_request_length`, `max_out_request_length`) and the descriptors; values
-  above the budget are clamped. Only an MPS that alone exceeds the budget
-  (not even one packet fits) is a configuration error and stops the device.
-- More suspended IN requests than the **per-endpoint** depth: NAK backpressure
-  (evict the oldest of that endpoint only, reply with an empty completion).
-  Capacity is independent per endpoint, so a busy endpoint never evicts another
-  endpoint's URB. Only exceeding `USBIPDCPP_MAX_ENDPOINTS` (a configuration
-  error) rejects the new request; already suspended URBs are never touched.
+- Transfer length / ISO packets over budget: allocation is refused; USB/IP ends
+  the session with `no_buffer_space`, DCD control requests STALL.
+- Transfer pool exhausted with `ALLOW_HEAP=0`: reject the transfer, no hidden
+  heap growth.
+- Suspended IN requests beyond the per-endpoint depth: evict that endpoint's
+  oldest with an empty completion; other endpoints are untouched. Only
+  exceeding `MAX_ENDPOINTS` (configuration error) rejects a new request, and it
+  never touches already suspended URBs.
+- Message slots full: drop oldest or return false; oversize messages cannot be
+  queued but can be sent directly to a pending request.
+- Byte-stream scratch too small: short read, remaining data stays buffered.
+- DCD endpoint MPS above the endpoint budget: configuration error, stop the device.
 
 ## Verification: heap guard
 
-Configure with `-DUSBIPDCPP_BUILD_HEAP_GUARD=ON` and link
-`usbipdcpp_heap_guard`:
+Configure with `-DUSBIPDCPP_BUILD_HEAP_GUARD=ON` and link `usbipdcpp_heap_guard`:
 
 ```cpp
 #include "usbipdcpp/debug/HeapGuard.h"
 
-// after initialization and connection setup
+// after device assembly and connection setup
 usbipdcpp::debug::arm_heap_guard();   // arm_heap_guard(true) aborts on the first allocation
 // run the worst-case workload
 usbipdcpp::debug::disarm_heap_guard();
 assert(usbipdcpp::debug::heap_allocation_count() == 0);
 ```
 
-The guard replaces the process-wide global `new/delete`; link it only once and
-do not combine it with another allocator replacement. `tests/test_zero_heap.cpp`
-is the minimal example; cases are skipped in builds without the zero-heap
-options enabled.
+The guard replaces the process-wide global `new/delete`; link it only once.
+`tests/test_zero_heap.cpp` is the minimal example; cases are skipped in builds
+without the zero-heap options.
+
+**Scope note**: the zero-allocation verification currently covers the transfer,
+IN-channel and DCD budget paths. Control-plane descriptor construction during
+enumeration, thread creation and string pools belong to initialization /
+connection setup and are outside the runtime zero-allocation promise.

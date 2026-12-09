@@ -324,9 +324,9 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
         pending_.clear();
     }
 
-    if (config::dcd_buffer_bytes != 0) {
+    if (config::dcd_control_bytes != 0) {
         // 预算模式：EP0 控制缓冲一次性预留，运行期 append/resize 不再分配
-        control_buffer_.reserve(config::dcd_buffer_bytes);
+        control_buffer_.reserve(config::dcd_control_bytes);
     }
 
     if (!ops_.init(static_cast<UsbSpeed>(device_->speed))) {
@@ -432,11 +432,11 @@ void DcdGadget::Impl::handle_setup(const std::uint8_t *setup_bytes) {
     control_status_pending_ = false;
 
     if (stage == ControlStage::OutData) {
-        if (config::dcd_buffer_bytes != 0 && setup.length > config::dcd_buffer_bytes) {
+        if (config::dcd_control_bytes != 0 && setup.length > config::dcd_control_bytes) {
             // OUT 数据长度由主机决定；超过设备预算的请求属于无法支持的请求，
             // 按 USB 规范回 STALL，不能分配超过预算的缓冲
             SPDLOG_WARN("dcd: 控制 OUT 长度 {} 超过 DCD 缓冲预算 {}，返回 STALL",
-                        setup.length, config::dcd_buffer_bytes);
+                        setup.length, config::dcd_control_bytes);
             stall_ep0();
             return;
         }
@@ -563,11 +563,11 @@ void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
     switch (pending.stage) {
         case ControlStage::InData: {
             error_code read_ec;
-            if (config::dcd_buffer_bytes != 0 &&
-                pending.completion.actual_length > config::dcd_buffer_bytes) {
+            if (config::dcd_control_bytes != 0 &&
+                pending.completion.actual_length > config::dcd_control_bytes) {
                 // 设备侧应答超过预算属于配置错误，不能为它扩容
                 SPDLOG_ERROR("dcd: 控制 IN 应答 {} 字节超过 DCD 缓冲预算 {}",
-                             pending.completion.actual_length, config::dcd_buffer_bytes);
+                             pending.completion.actual_length, config::dcd_control_bytes);
                 control_phase_ = ControlPhase::Idle;
                 stall_ep0();
                 return;
@@ -1035,12 +1035,12 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     const auto packet = static_cast<std::uint32_t>(binding.endpoint.max_packet_size);
     const bool is_iso = (binding.endpoint.attributes & 0x03) ==
                         static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
-    const auto budget = config::dcd_buffer_bytes == 0
+    const auto budget = config::dcd_endpoint_bytes == 0
                                 ? std::numeric_limits<std::uint32_t>::max()
-                                : static_cast<std::uint32_t>(config::dcd_buffer_bytes);
+                                : static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
     if (packet > budget) {
-        SPDLOG_ERROR("端点 0x{:02x} 的包长 {} 超过 DCD 缓冲预算 {}（USBIPDCPP_DCD_BUFFER_BYTES）",
-                     binding.endpoint.address, packet, config::dcd_buffer_bytes);
+        SPDLOG_ERROR("端点 0x{:02x} 的包长 {} 超过 DCD 缓冲预算 {}（USBIPDCPP_DCD_ENDPOINT_BYTES）",
+                     binding.endpoint.address, packet, config::dcd_endpoint_bytes);
         stop_requested_.store(true, std::memory_order_release);
         return;
     }
@@ -1062,7 +1062,7 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     runtime.endpoint = binding.endpoint;
     runtime.interface_number = binding.interface_number;
     runtime.is_iso = is_iso;
-    if (config::dcd_buffer_bytes != 0) {
+    if (config::dcd_endpoint_bytes != 0) {
         runtime.buffer_limit = needed;
         runtime.buffer.reserve(needed);
     }

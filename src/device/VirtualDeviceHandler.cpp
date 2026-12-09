@@ -280,10 +280,7 @@ std::error_code VirtualDeviceHandler::add_interface_association(std::uint8_t fir
             return make_error_code(ErrorType::INTERFACE_ASSOCIATION_CONFLICT);
         }
     }
-    if (!interface_associations.try_emplace_back(InterfaceAssociation{first_interface_number, descriptor})) {
-        // 复合设备的 IAD 数量超过构建期上限：拒绝登记，避免越界
-        return make_error_code(ErrorType::CAPACITY_EXCEEDED);
-    }
+    interface_associations.push_back(InterfaceAssociation{first_interface_number, descriptor});
     return {};
 }
 

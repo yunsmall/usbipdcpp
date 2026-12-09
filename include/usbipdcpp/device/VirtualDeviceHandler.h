@@ -11,6 +11,7 @@
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/FixedVector.h"
+#include "usbipdcpp/utils/SmallVector.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/device/IsoPacer.h"
 #include "usbipdcpp/device/TransferScheduler.h"
@@ -562,7 +563,8 @@ private:
     /// 接口号 → 处理器（标准请求按 wIndex 路由）
     std::array<VirtualInterfaceHandler *, 256> interface_number_handlers{};
 
-    /// 已登记的功能接口组（数量由 USBIPDCPP_MAX_IADS 限定，嵌入式路径零分配）
-    FixedVector<InterfaceAssociation, config::max_iads> interface_associations;
+    /// 已登记的功能接口组。IAD 只在设备装配阶段登记，属于初始化分配，
+    /// 数量没有规范上限，用 SmallVector 避免人为容量限制（常见 1–4 个内联）
+    SmallVector<InterfaceAssociation, 4> interface_associations;
 };
 } // namespace usbipdcpp::device

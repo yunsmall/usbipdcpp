@@ -1,6 +1,9 @@
 #include "usbipdcpp/device/RndisVirtualInterfaceHandler.h"
 
 #include <cstring>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/error.h"
@@ -64,10 +67,77 @@ struct RndisFrame {
     std::size_t message_offset;
 };
 
+/**
+ * @brief 聚合帧列表：默认动态增长；零堆配置档下按传输预算内联
+ *
+ * 帧数受单笔传输长度约束（每帧至少 44 字节头），不是人为小常数；
+ * 固定存储满时 push 返回 false，调用方按异常主机处理。
+ *
+ * @tparam Storage std::vector 或 FixedVector
+ */
+template<typename Storage>
+class RndisFrameListBase {
+public:
+    static constexpr bool fixed_storage = requires(const Storage &storage) { storage.full(); };
+
+    bool push(RndisFrame frame) {
+        if constexpr (fixed_storage) {
+            return slots_.try_push_back(std::move(frame));
+        }
+        else {
+            slots_.push_back(std::move(frame));
+            return true;
+        }
+    }
+
+    [[nodiscard]] std::size_t size() const {
+        return slots_.size();
+    }
+
+    [[nodiscard]] bool empty() const {
+        return slots_.empty();
+    }
+
+    RndisFrame &operator[](std::size_t index) {
+        return slots_[index];
+    }
+
+    const RndisFrame &operator[](std::size_t index) const {
+        return slots_[index];
+    }
+
+    auto begin() {
+        return slots_.begin();
+    }
+
+    auto end() {
+        return slots_.end();
+    }
+
+    auto begin() const {
+        return slots_.begin();
+    }
+
+    auto end() const {
+        return slots_.end();
+    }
+
+    void clear() {
+        slots_.clear();
+    }
+
+private:
+    Storage slots_;
+};
+
+using RndisFrameList = RndisFrameListBase<
+        std::conditional_t<(config::rndis_inline_frames > 0),
+                           FixedVector<RndisFrame, config::rndis_inline_frames == 0 ? 1 : config::rndis_inline_frames>,
+                           std::vector<RndisFrame>>>;
+
 struct RndisParseResult {
-    /// 帧列表容量由 USBIPDCPP_MAX_RNDIS_FRAMES 限定；超出的聚合消息按
-    /// 异常输入处理（invalid），不分配、不越界
-    FixedVector<RndisFrame, config::max_rndis_frames> frames;
+    /// 聚合帧列表：默认动态；零堆配置档按传输预算内联（见 BuildConfig）
+    RndisFrameList frames;
     /// 已解析完的完整消息字节数（缓冲前缀可以直接丢弃）
     std::size_t consumed = 0;
     /// 消息头非法（长度/类型/字段越界），流已经失步，调用方应清空缓冲
@@ -115,10 +185,10 @@ RndisParseResult unwrap_rndis_packets(const data_type &data) {
             break;
         }
         if (frame_len >= 14) { // 以太网头最小长度（对齐内核 u_ether 的 ETH_HLEN 校验）
-            if (!result.frames.try_emplace_back(
-                        data_type(data.begin() + static_cast<std::ptrdiff_t>(frame_off),
-                                  data.begin() + static_cast<std::ptrdiff_t>(frame_off + frame_len)),
-                        pos)) {
+            if (!result.frames.push(
+                        RndisFrame{data_type(data.begin() + static_cast<std::ptrdiff_t>(frame_off),
+                                             data.begin() + static_cast<std::ptrdiff_t>(frame_off + frame_len)),
+                                   pos})) {
                 // 单笔传输聚合的帧数超过配置上限：视为异常主机，停止解析
                 result.invalid = true;
                 break;

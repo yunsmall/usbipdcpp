@@ -39,7 +39,7 @@ struct EndpointRequestEntry {
  * @brief 端点请求队列（纯数据容器，不加锁）
  *
  * 全局 FIFO 保存挂起的 IN 请求，每端点的先入先出由全局顺序自然保证。
- * 存储由 USBIPDCPP_IN_PENDING_REQUESTS 选择：
+ * 存储由 USBIPDCPP_IN_REQUESTS_PER_ENDPOINT 选择：
  *  - 0：std::vector，按需增长（桌面/服务器默认）；
  *  - >0：FixedVector 内嵌槽位（零堆配置）；满时由调用方按 NAK 语义挤掉
  *    最旧一条并回空完成，保证每个主机 URB 都有应答。
@@ -179,15 +179,15 @@ private:
 };
 
 /// 固定存储的总槽位数：每端点深度 × 端点上限（每端点容量独立，不跨端点共享）
-inline constexpr std::size_t in_pending_capacity =
-        config::in_pending_requests == 0
+inline constexpr std::size_t in_requests_capacity =
+        config::in_requests_per_endpoint == 0
                 ? 1
-                : config::in_pending_requests * config::max_endpoints;
+                : config::in_requests_per_endpoint * config::max_endpoints;
 
 /// 端点请求队列：按构建配置选固定或动态存储
 using EndpointRequestQueue = EndpointRequestQueueBase<
-        std::conditional_t<(config::in_pending_requests > 0),
-                           FixedVector<EndpointRequestEntry, in_pending_capacity>,
+        std::conditional_t<(config::in_requests_per_endpoint > 0),
+                           FixedVector<EndpointRequestEntry, in_requests_capacity>,
                            std::vector<EndpointRequestEntry>>>;
 
 /**
@@ -280,7 +280,7 @@ public:
         // 应答空完成（0 字节）——主机 URB 空完成后重新提交，等价 USB 总线的
         // NAK 背压，挂起队列保持有界。上限取「固定配置的每端点深度」与
         // set_max_pending_requests 的较小者
-        std::size_t per_endpoint_limit = config::in_pending_requests;
+        std::size_t per_endpoint_limit = config::in_requests_per_endpoint;
         if (max_pending_requests_ != 0) {
             per_endpoint_limit = per_endpoint_limit == 0
                                          ? max_pending_requests_
@@ -311,7 +311,7 @@ public:
      * @brief 设置每端点挂起请求上限（0 = 无限，默认）。达到上限时新请求挤掉该
      * 端点最早的请求，并应答空完成（actual_length=0、status 正常）——主机 URB
      * 空完成即重新提交，等价 USB 总线的 NAK 背压，挂起队列保持有界。
-     * 固定容量构建（USBIPDCPP_IN_PENDING_REQUESTS > 0）下实际生效的是两者较小值
+     * 固定容量构建（USBIPDCPP_IN_REQUESTS_PER_ENDPOINT > 0）下实际生效的是两者较小值
      * @note 这是「主机发来的请求」的上限，与数据缓冲上限
      * （InMessageChannel::set_max_pending_messages / InByteStreamChannel::set_capacity）
      * 方向相反：前者限请求堆积（设备没数据应答时），后者限数据堆积（主机不读时）
@@ -376,7 +376,7 @@ protected:
     // mutable：const 查询方法（size/available）也要锁
     mutable std::mutex channel_mutex;
     mutable std::mutex requests_mutex;
-    // 挂起的 IN 传输请求（按端点排队）。配置了 USBIPDCPP_IN_PENDING_REQUESTS
+    // 挂起的 IN 传输请求（按端点排队）。配置了 USBIPDCPP_IN_REQUESTS_PER_ENDPOINT
     // 时用内嵌固定槽位，运行期不分配；默认按需增长
     EndpointRequestQueue endpoint_requests;
     // 挂起请求上限（0 = 无限）；on_in_request 按端点检查

@@ -188,7 +188,7 @@ public:
     /**
      * @brief 构造操作器
      *
-     * 配置了传输预算（USBIPDCPP_TRANSFER_DATA_BYTES / USBIPDCPP_MAX_ISO_PACKETS）
+     * 配置了传输预算（USBIPDCPP_TRANSFER_PAYLOAD_BYTES / USBIPDCPP_TRANSFER_ISO_PACKETS）
      * 时在这里把每个池槽的缓冲一次性预留好，运行期 resize/assign 不再分配。
      */
     GenericTransferOperator();

@@ -324,7 +324,7 @@ TEST(TestInChannel, MultipleEndpointsIndependentFifo) {
 }
 
 TEST(TestInChannel, ManyPendingRequestsServedInOrder) {
-    if (config::in_pending_requests != 0 && config::in_pending_requests < 10) {
+    if (config::in_requests_per_endpoint != 0 && config::in_requests_per_endpoint < 10) {
         GTEST_SKIP() << "固定请求槽位小于本用例的 10 个挂起请求";
     }
     MessageChannelUnderTest channel;
@@ -823,7 +823,7 @@ TEST(TestInChannel, ShardPendingLimitEvictsOldestWithEmptyReply) {
 TEST(TestInChannel, ConcurrentPushAndRequestsMatchAll) {
     // 多线程同时推数据 + 多线程同时发请求：每个请求最终都被应答，应答数据
     // 与对应 push 的消息一致（双锁保证无丢失无错配，TSan 下验证无竞态）
-    if (config::in_pending_requests != 0 && config::in_pending_requests < 80) {
+    if (config::in_requests_per_endpoint != 0 && config::in_requests_per_endpoint < 80) {
         GTEST_SKIP() << "固定请求槽位小于本用例的 80 个并发请求";
     }
     MessageChannelUnderTest channel;
@@ -1029,7 +1029,7 @@ TEST(TestInChannel, ConcurrentRequestAndDisconnection) {
     // 断连后队列与缓冲都被清空；再 push 返回 false（断连后不接收），无残留。
     // 固定槽位模式下队列满时会以空完成应答被挤出的请求，sent 可能非空
     EXPECT_FALSE(channel.push(data_type{0x01}));
-    if (config::in_pending_requests == 0) {
+    if (config::in_requests_per_endpoint == 0) {
         EXPECT_TRUE(channel.sent.empty());
     }
     EXPECT_EQ(channel.size(), 0u);
@@ -1113,7 +1113,7 @@ TEST(TestInChannel, RequestQueueClear) {
 
 TEST(TestInChannel, RequestQueueCapacityFollowsBuildConfig) {
     EndpointRequestQueue queue;
-    if (config::in_pending_requests == 0) {
+    if (config::in_requests_per_endpoint == 0) {
         // 动态存储：没有固定上限
         EXPECT_FALSE(queue.full());
         for (std::uint32_t i = 0; i < 100; ++i) {
@@ -1122,7 +1122,7 @@ TEST(TestInChannel, RequestQueueCapacityFollowsBuildConfig) {
     }
     else {
         // 内嵌存储总量 = 每端点深度 × 端点上限
-        for (std::size_t i = 0; i < in_pending_capacity; ++i) {
+        for (std::size_t i = 0; i < in_requests_capacity; ++i) {
             EXPECT_TRUE(queue.enqueue(0x81, {static_cast<std::uint32_t>(i), 8, {}}));
         }
         EXPECT_TRUE(queue.full());
@@ -1137,12 +1137,12 @@ TEST(TestInChannel, RequestQueueCapacityFollowsBuildConfig) {
 // ==================== 真实 InMessageChannel / InByteStreamChannel ====================
 
 TEST(TestInChannel, FixedPendingSlotsArePerEndpoint) {
-    if (config::in_pending_requests == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_PENDING_REQUESTS > 0）";
+    if (config::in_requests_per_endpoint == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_REQUESTS_PER_ENDPOINT > 0）";
     }
     MessageChannelUnderTest channel;
     TransferMaker maker;
-    const std::size_t depth = config::in_pending_requests;
+    const std::size_t depth = config::in_requests_per_endpoint;
 
     // 填满端点 A 的每端点深度
     for (std::size_t i = 0; i < depth; ++i) {

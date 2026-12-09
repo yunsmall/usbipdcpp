@@ -64,9 +64,6 @@ std::string TransferErrorCategory::message(int _Errval) const {
         case ErrorType::STRING_POOL_FULL: {
             return "String Pool Full";
         }
-        case ErrorType::CAPACITY_EXCEEDED: {
-            return "Capacity Exceeded";
-        }
         default:;
             return "Unknown Error";
     }

@@ -583,7 +583,7 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
 TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
     // 预算模式会把提示夹到预算；本用例验证的是非预算下的对齐/回退规则，
     // 夹紧语义由 DcdBufferBudgetClampsMaxOutLength 覆盖
-    if (config::dcd_buffer_bytes != 0) {
+    if (config::dcd_endpoint_bytes != 0) {
         GTEST_SKIP() << "预算模式改写长度提示，本用例只验证非预算行为";
     }
     // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
@@ -1307,7 +1307,7 @@ TEST(TestDcdGadget, IsoEndpointOpenFailureStopsSession) {
     EXPECT_TRUE(contains(ops.opened, 0x81) || contains(ops.opened, 0x02));
 }
 
-// ==================== 预算模式（USBIPDCPP_DCD_BUFFER_BYTES） ====================
+// ==================== 预算模式（USBIPDCPP_DCD_ENDPOINT_BYTES / DCD_CONTROL_BYTES） ====================
 
 namespace {
 
@@ -1334,14 +1334,14 @@ bool ep0_halted(const MockDcd &ops) {
 } // namespace
 
 TEST(TestDcdGadget, DcdBufferBudgetClampsInRequestLength) {
-    if (config::dcd_buffer_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    if (config::dcd_endpoint_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
     }
     IsoTestHandler *handler = nullptr;
     auto device = make_bulk_in_device(&handler);
     MockDcd ops;
     DcdGadgetOptions options{};
-    options.in_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64);
+    options.in_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64);
     DcdGadget gadget(device, ops, options);
     ops.gadget = &gadget;
     usbipdcpp::error_code ec;
@@ -1359,20 +1359,20 @@ TEST(TestDcdGadget, DcdBufferBudgetClampsInRequestLength) {
         }
     }
     ASSERT_NE(submission, nullptr);
-    EXPECT_EQ(submission->request.transfer_buffer_length, config::dcd_buffer_bytes);
+    EXPECT_EQ(submission->request.transfer_buffer_length, config::dcd_endpoint_bytes);
     gadget.stop();
 }
 
 TEST(TestDcdGadget, DcdBufferBudgetClampsMaxOutLength) {
-    if (config::dcd_buffer_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    if (config::dcd_endpoint_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
     }
     // 设备模型给出超过预算的 OUT 提示：按预算夹紧（再按 MPS 对齐），不越界
     auto device = make_hint_style_device<HintOutInterface>(
-            static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64));
+            static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64));
     MockDcd ops;
     DcdGadgetOptions options{};
-    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64);
+    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64);
     DcdGadget gadget(device, ops, options);
     ops.gadget = &gadget;
     usbipdcpp::error_code ec;
@@ -1395,17 +1395,17 @@ TEST(TestDcdGadget, DcdBufferBudgetClampsMaxOutLength) {
     ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x5A)));
     gadget.poll();
     EXPECT_FALSE(gadget.stop_requested());
-    EXPECT_EQ(last_out_request_length(ops), config::dcd_buffer_bytes);
+    EXPECT_EQ(last_out_request_length(ops), config::dcd_endpoint_bytes);
     gadget.stop();
 }
 
 TEST(TestDcdGadget, DcdBufferBudgetRejectsPacketLargerThanBudget) {
-    if (config::dcd_buffer_bytes == 0 || config::dcd_buffer_bytes >= 0xFFC0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0 且远小于 16 位）";
+    if (config::dcd_endpoint_bytes == 0 || config::dcd_endpoint_bytes >= 0xFFC0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0 且远小于 16 位）";
     }
     // 单包 MPS 本身就超过预算：连一包都装不下，属于配置错误
     auto device = make_pipe_device(true, nullptr, false,
-                                   static_cast<std::uint16_t>(config::dcd_buffer_bytes + 64));
+                                   static_cast<std::uint16_t>(config::dcd_endpoint_bytes + 64));
     MockDcd ops;
     DcdGadget gadget(device, ops);
     ops.gadget = &gadget;
@@ -1418,14 +1418,14 @@ TEST(TestDcdGadget, DcdBufferBudgetRejectsPacketLargerThanBudget) {
 }
 
 TEST(TestDcdGadget, DcdBufferBudgetAcceptsMatchingConfiguration) {
-    if (config::dcd_buffer_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    if (config::dcd_endpoint_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
     }
     auto device = make_pipe_device();
     MockDcd ops;
     DcdGadgetOptions options{};
-    options.in_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes);
-    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes);
+    options.in_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
+    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
     DcdGadget gadget(device, ops, options);
     ops.gadget = &gadget;
     usbipdcpp::error_code ec;
@@ -1439,10 +1439,10 @@ TEST(TestDcdGadget, DcdBufferBudgetAcceptsMatchingConfiguration) {
 }
 
 TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
-    if (config::dcd_buffer_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    if (config::dcd_control_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_CONTROL_BYTES > 0）";
     }
-    if (config::dcd_buffer_bytes >= 0xFFFF) {
+    if (config::dcd_control_bytes >= 0xFFFF) {
         GTEST_SKIP() << "预算已覆盖 16 位 wLength 上限，没有超限长度可取";
     }
     auto device = make_pipe_device();
@@ -1459,7 +1459,7 @@ TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
             .request = 0x40,
             .value = 0,
             .index = 0,
-            .length = static_cast<std::uint16_t>(config::dcd_buffer_bytes + 1),
+            .length = static_cast<std::uint16_t>(config::dcd_control_bytes + 1),
     };
     const auto bytes = setup.to_bytes();
     gadget.post_setup(bytes.data());
