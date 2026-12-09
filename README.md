@@ -68,7 +68,10 @@ int main() {
                                   {KeyboardHandler::make_interface(0x81)});
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<KeyboardHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        std::cerr << "Interface setup failed: " << ec.message() << std::endl;
+        return 1;
+    }
 
     // 3. Start the USB/IP server (TCP, listen on port 53240)
     Server server;
@@ -144,11 +147,16 @@ libusb executor build without asio.
 
 #### Resource-constrained / MCU builds
 
-In steady state the device stack performs no per-URB heap allocation: transfer
-handles come from a static object pool, DCD pending tables use inline storage,
-and HID reports are written straight into the waiting transfer (no message
-buffer allocation while the host keeps polling). Two CMake cache variables
-bound the pool for small heaps:
+A single `-DUSBIPDCPP_RUNTIME_NO_HEAP=ON` enables the runtime zero-heap profile:
+device assembly and connection setup may still allocate, but host-traffic
+processing does not; transfer buffers, IN-channel queues and DCD endpoint
+buffers are all bounded by fixed budgets. See
+[docs/zero-heap.en.md](docs/zero-heap.en.md) for each budget, how to override
+individual items (both with CMake and in non-CMake builds such as ESP-IDF), and
+how to verify with the heap guard.
+
+Without the profile, buffers are allocated on demand; the two object-pool
+variables below still bound heap usage:
 
 | Variable | Default | Meaning |
 |---|---|---|

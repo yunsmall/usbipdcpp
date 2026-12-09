@@ -101,7 +101,9 @@ device_handler->change_string_manufacturer(L"我的公司");
 device_handler->change_string_product(L"我的设备");
 device_handler->change_string_serial(L"0001");     // 默认没有序列号，设置时新分配一个索引
 device_handler->change_string_configuration(L"我的配置");
-device_handler->setup_interface_handlers();
+if (auto ec = device_handler->setup_interface_handlers(); ec) {
+    return 1;   // 接口号冲突、字符串池满等，导出前中止
+}
 ```
 
 **接口名（iInterface）**不是成员变量，要换名字就派生自己的 handler，重写
@@ -188,7 +190,10 @@ auto device = std::make_shared<UsbDevice>(UsbDevice{
 // 1. 创建/绑定设备级 handler，并把各接口的 handler 绑到它上面（关键一步）
 auto handler = device->with_handler<XXXDeviceHandler>();
 handler->bind_interface<XXXInterfaceHandler>(0 /* 接口下标 */);
-handler->setup_interface_handlers();   // 把所有接口 handler 的端点注册进设备级路由表
+// 把所有接口 handler 的端点注册进设备级路由表；失败在导出前中止
+if (auto ec = handler->setup_interface_handlers(); ec) {
+    return 1;   // 端点路由注册失败等
+}
 
 // 2. 注册到服务器并启动
 Server server;
@@ -243,7 +248,9 @@ int main() {
 
     auto device = std::make_shared<UsbDevice>(UsbDevice{ /* 第一步里的设备定义 */ });
     auto pipe = device->with_handler<PipeDeviceHandler>();
-    pipe->setup_interface_handlers();
+    if (auto ec = pipe->setup_interface_handlers(); ec) {
+        return 1;
+    }
 
     Server server;
     server.add_device(std::move(device));

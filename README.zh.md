@@ -65,7 +65,10 @@ int main() {
                                   {KeyboardHandler::make_interface(0x81)});
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<KeyboardHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        std::cerr << "接口初始化失败: " << ec.message() << std::endl;
+        return 1;
+    }
 
     // 3. 启动 USB/IP 服务器（TCP，监听 53240 端口）
     Server server;
@@ -139,9 +142,13 @@ raw-gadget、DCD、虚拟设备组件（等时调度器用普通 `std::thread` �
 
 #### 资源受限 / MCU 构建
 
-稳态下设备栈不会按 URB 分配堆内存：传输句柄来自静态对象池，DCD 的挂起表
-用栈内存储，HID 报告在主机持续轮询时直接写进挂起的 transfer（不经过消息
-缓冲分配）。两个 CMake 缓存变量用来约束小堆场景：
+一行 `-DUSBIPDCPP_RUNTIME_NO_HEAP=ON` 启用运行期零堆配置档：设备装配、
+连接建立阶段仍允许分配，主机流量处理阶段不分配堆内存；传输缓冲、IN 通道
+队列、DCD 端点缓冲全部收敛到固定预算。各预算项的默认值、单独覆盖方式
+（CMake 与 ESP-IDF 等非 CMake 构建）以及堆守卫验收方法见
+[docs/zero-heap.md](docs/zero-heap.md)。
+
+不启用配置档时各项按需分配；下面两个对象池参数仍可用于约束堆占用：
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
