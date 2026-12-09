@@ -51,6 +51,7 @@ public:
 private:
     struct TransferContext;
     struct InterruptStream;
+    struct IsoStream;
 
     // ========== usbredirparser 回调 ==========
     static void log_cb(void *priv, int level, const char *msg);
@@ -78,6 +79,10 @@ private:
                                              usb_redir_start_interrupt_receiving_header *header);
     static void stop_interrupt_receiving_cb(void *priv, std::uint64_t id,
                                             usb_redir_stop_interrupt_receiving_header *header);
+    static void start_iso_stream_cb(void *priv, std::uint64_t id,
+                                    usb_redir_start_iso_stream_header *header);
+    static void stop_iso_stream_cb(void *priv, std::uint64_t id,
+                                   usb_redir_stop_iso_stream_header *header);
     static void cancel_data_packet_cb(void *priv, std::uint64_t id);
     static void filter_reject_cb(void *priv);
     static void filter_filter_cb(void *priv, usbredirfilter_rule *rules, int rules_count);
@@ -111,6 +116,8 @@ private:
                         const std::uint8_t *data, int data_len);
     void submit_bulk(std::uint64_t redir_id, const usb_redir_bulk_packet_header &header,
                      const std::uint8_t *data, int data_len);
+    void submit_iso(std::uint64_t redir_id, const usb_redir_iso_packet_header &header,
+                    const std::uint8_t *data, int data_len);
     void submit_interrupt(std::uint64_t redir_id, const usb_redir_interrupt_packet_header &header,
                           const std::uint8_t *data, int data_len);
     bool submit_transfer(const std::shared_ptr<TransferContext> &context, TransferRequest &request,
@@ -136,6 +143,24 @@ private:
     void stream_finished(const std::shared_ptr<InterruptStream> &stream);
     void cancel_stream_contexts(const std::shared_ptr<InterruptStream> &stream);
     void cancel_all_contexts();
+
+    // ========== 等时流 ==========
+    void start_iso_stream(std::uint64_t id, const usb_redir_start_iso_stream_header &header);
+    void stop_iso_stream(std::uint8_t endpoint, bool send_status, std::uint64_t id);
+    void stop_all_iso_streams();
+    void send_iso_stream_status(std::uint64_t id, std::uint8_t endpoint, std::uint8_t status);
+    void iso_stream_worker(const std::shared_ptr<IsoStream> &stream);
+    void iso_urb_finished(const std::shared_ptr<IsoStream> &stream);
+    void cancel_iso_stream_contexts(const std::shared_ptr<IsoStream> &stream);
+    /// 处理等时流 URB 的完成：IN 逐包上报，OUT 只在出错时回一条流状态
+    void handle_iso_stream_completion(const TransferContext &context, TransferCompletion &completion);
+    /// 发出一个 IN 等时包；流缓冲积压过多时直接丢弃（等时数据可以丢）
+    void send_iso_in_packet(const std::shared_ptr<IsoStream> &stream, std::uint8_t status,
+                            const std::uint8_t *data, std::size_t length);
+    /// 传输上下文属于某个流时，在完成/取消路径统一做在途计数收尾
+    void finish_context_stream(const std::shared_ptr<TransferContext> &context);
+    /// 查找端点上的等时流；没有返回空
+    std::shared_ptr<IsoStream> find_iso_stream(std::uint8_t endpoint);
 
     static std::uint8_t to_redir_status(std::uint32_t urb_status);
 
@@ -165,13 +190,17 @@ private:
     std::mutex submit_mutex_;
 
     std::mutex context_mutex_;
+    /// 在途传输（transfer id → 上下文）。context 内保存 redir_id，取消时
+    /// 按 redir_id 扫描这张表——在途数很小、取消是低频操作，不需要再维护
+    /// 一张容易与这张表失步的反向索引
     std::unordered_map<std::uint32_t, std::shared_ptr<TransferContext>> contexts_;
-    /// redir id → 内部 transfer id（cancel_data_packet 按 redir id 找）
-    std::unordered_map<std::uint64_t, std::uint32_t> redir_ids_;
-    std::uint32_t next_transfer_id_ = 1;
+    /// 读线程和流 worker 都会分配 id，必须原子自增
+    std::atomic<std::uint32_t> next_transfer_id_{1};
 
     std::mutex streams_mutex_;
     std::unordered_map<std::uint8_t, std::shared_ptr<InterruptStream>> streams_;
+    /// 等时流按端点登记；与中断流共用 streams_mutex_
+    std::unordered_map<std::uint8_t, std::shared_ptr<IsoStream>> iso_streams_;
 };
 
 } // namespace usbipdcpp::usbredir::detail

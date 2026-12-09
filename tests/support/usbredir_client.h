@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <usbredirparser.h>
@@ -89,6 +90,19 @@ public:
     std::optional<Response> bulk_in(std::uint8_t endpoint, std::uint16_t length,
                                     int timeout_ms = 3000);
 
+    /// 启动等时流；返回设备回的 iso_stream_status（失败时 status 非 success）
+    std::optional<Response> start_iso_stream(std::uint8_t endpoint,
+                                             std::uint8_t pkts_per_urb,
+                                             std::uint8_t no_urbs,
+                                             int timeout_ms = 3000);
+    std::optional<Response> stop_iso_stream(std::uint8_t endpoint, int timeout_ms = 3000);
+    /// 发一个 OUT 等时包（等时流模型下主机不期待逐包应答）
+    void send_iso_out(std::uint8_t endpoint, std::span<const std::uint8_t> data);
+    /// 从流队列取一个设备推上来的 IN 等时包
+    std::optional<Response> pop_iso_packet(std::uint8_t endpoint, int timeout_ms = 3000);
+    /// 取一条流状态事件（设备主动上报的端点级错误）
+    std::optional<std::pair<std::uint8_t, std::uint8_t>> pop_iso_status(int timeout_ms = 3000);
+
     std::optional<Response> set_configuration(std::uint8_t configuration, int timeout_ms = 3000);
     std::optional<Response> get_configuration(int timeout_ms = 3000);
     std::optional<Response> set_alt_setting(std::uint8_t interface, std::uint8_t alt,
@@ -104,6 +118,9 @@ public:
 
     /// 取消一个在途请求（按发送时用的 id）
     void cancel(std::uint64_t id);
+
+    /// 发送总线复位（设备应停止所有流并回到未配置状态）
+    void reset();
 
 private:
     static void log_cb(void *priv, int level, const char *msg);
@@ -123,11 +140,15 @@ private:
                                       usb_redir_alt_setting_status_header *header);
     static void interrupt_receiving_status_cb(void *priv, std::uint64_t id,
                                               usb_redir_interrupt_receiving_status_header *header);
+    static void iso_stream_status_cb(void *priv, std::uint64_t id,
+                                     usb_redir_iso_stream_status_header *header);
     static void control_packet_cb(void *priv, std::uint64_t id,
                                   usb_redir_control_packet_header *header, std::uint8_t *data,
                                   int data_len);
     static void bulk_packet_cb(void *priv, std::uint64_t id, usb_redir_bulk_packet_header *header,
                                std::uint8_t *data, int data_len);
+    static void iso_packet_cb(void *priv, std::uint64_t id, usb_redir_iso_packet_header *header,
+                              std::uint8_t *data, int data_len);
     static void interrupt_packet_cb(void *priv, std::uint64_t id,
                                     usb_redir_interrupt_packet_header *header, std::uint8_t *data,
                                     int data_len);
@@ -145,8 +166,11 @@ private:
 
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::map<std::uint64_t, Response> responses_;
+    /// 一个 id 可能有多个回复（等时 URB 拆包共用 id），按到达顺序排队
+    std::map<std::uint64_t, std::deque<Response>> responses_;
     std::deque<std::pair<std::uint8_t, std::vector<std::uint8_t>>> interrupts_;
+    std::deque<std::pair<std::uint8_t, Response>> iso_packets_;
+    std::deque<std::pair<std::uint8_t, std::uint8_t>> iso_status_events_;
     std::set<std::uint8_t> streaming_endpoints_;
     DeviceInfo device_info_;
     std::array<EndpointInfo, 32> endpoints_{};

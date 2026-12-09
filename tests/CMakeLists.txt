@@ -283,5 +283,8 @@ if (TARGET usbipdcpp_libusb)
             add_subdirectory(e2e/libusb)
         endif ()
         # QEMU usb-redir 等时 e2e（虚拟 ISO 设备 + Alpine guest），手动运行
+        if (TARGET usbipdcpp_usbredir)
+            add_subdirectory(e2e/usbredir)
+        endif ()
     endif ()
 endif ()

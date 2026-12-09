@@ -1,5 +1,6 @@
 #include "usbredir_client.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -90,8 +91,10 @@ bool Client::connect(const std::string &host, std::uint16_t port, std::string *e
     parser_->configuration_status_func = configuration_status_cb;
     parser_->alt_setting_status_func = alt_setting_status_cb;
     parser_->interrupt_receiving_status_func = interrupt_receiving_status_cb;
+    parser_->iso_stream_status_func = iso_stream_status_cb;
     parser_->control_packet_func = control_packet_cb;
     parser_->bulk_packet_func = bulk_packet_cb;
+    parser_->iso_packet_func = iso_packet_cb;
     parser_->interrupt_packet_func = interrupt_packet_cb;
 
     std::uint32_t caps[USB_REDIR_CAPS_SIZE] = {0};
@@ -176,6 +179,73 @@ std::optional<Response> Client::bulk_in(std::uint8_t endpoint, std::uint16_t len
     header.length_high = 0;
     usbredirparser_send_bulk_packet(parser_, id, &header, nullptr, 0);
     return wait_response(id, timeout_ms);
+}
+
+std::optional<Response> Client::start_iso_stream(std::uint8_t endpoint,
+                                                 std::uint8_t pkts_per_urb,
+                                                 std::uint8_t no_urbs, int timeout_ms) {
+    const auto id = next_id();
+    usb_redir_start_iso_stream_header header{};
+    header.endpoint = endpoint;
+    header.pkts_per_urb = pkts_per_urb;
+    header.no_urbs = no_urbs;
+    usbredirparser_send_start_iso_stream(parser_, id, &header);
+    return wait_response(id, timeout_ms);
+}
+
+std::optional<Response> Client::stop_iso_stream(std::uint8_t endpoint, int timeout_ms) {
+    const auto id = next_id();
+    usb_redir_stop_iso_stream_header header{};
+    header.endpoint = endpoint;
+    usbredirparser_send_stop_iso_stream(parser_, id, &header);
+    return wait_response(id, timeout_ms);
+}
+
+void Client::send_iso_out(std::uint8_t endpoint, std::span<const std::uint8_t> data) {
+    usb_redir_iso_packet_header header{};
+    header.endpoint = endpoint;
+    header.status = usb_redir_success;
+    header.length = static_cast<std::uint16_t>(data.size() & 0xFFFF);
+    usbredirparser_send_iso_packet(parser_, 0, &header,
+                                   data.empty() ? nullptr
+                                                : const_cast<std::uint8_t *>(data.data()),
+                                   static_cast<int>(data.size()));
+}
+
+std::optional<Response> Client::pop_iso_packet(std::uint8_t endpoint, int timeout_ms) {
+    std::unique_lock lock(mutex_);
+    const auto ready = [this, endpoint] {
+        if (disconnected_) {
+            return true;
+        }
+        return std::any_of(iso_packets_.begin(), iso_packets_.end(),
+                           [endpoint](const auto &entry) { return entry.first == endpoint; });
+    };
+    if (!cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready)) {
+        return std::nullopt;
+    }
+    for (auto it = iso_packets_.begin(); it != iso_packets_.end(); ++it) {
+        if (it->first == endpoint) {
+            auto packet = std::move(it->second);
+            iso_packets_.erase(it);
+            return packet;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<std::uint8_t, std::uint8_t>> Client::pop_iso_status(int timeout_ms) {
+    std::unique_lock lock(mutex_);
+    if (!cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                      [this] { return disconnected_ || !iso_status_events_.empty(); })) {
+        return std::nullopt;
+    }
+    if (iso_status_events_.empty()) {
+        return std::nullopt;
+    }
+    auto event = iso_status_events_.front();
+    iso_status_events_.pop_front();
+    return event;
 }
 
 std::optional<Response> Client::set_configuration(std::uint8_t configuration, int timeout_ms) {
@@ -266,6 +336,10 @@ std::optional<std::vector<std::uint8_t>> Client::pop_interrupt(std::uint8_t endp
 
 void Client::cancel(std::uint64_t id) {
     usbredirparser_send_cancel_data_packet(parser_, id);
+}
+
+void Client::reset() {
+    usbredirparser_send_reset(parser_);
 }
 
 // ========== 回调 ==========
@@ -394,6 +468,35 @@ void Client::bulk_packet_cb(void *priv, std::uint64_t id, usb_redir_bulk_packet_
     }
 }
 
+void Client::iso_stream_status_cb(void *priv, std::uint64_t id,
+                                  usb_redir_iso_stream_status_header *header) {
+    auto *self = static_cast<Client *>(priv);
+    {
+        std::lock_guard lock(self->mutex_);
+        self->iso_status_events_.emplace_back(header->endpoint, header->status);
+        // id 0 是设备主动上报的异步错误，没有对应的请求，不必留应答
+        if (id != 0) {
+            self->responses_[id].push_back(Response{header->status, {header->endpoint}, 1});
+        }
+    }
+    self->cv_.notify_all();
+}
+
+void Client::iso_packet_cb(void *priv, std::uint64_t id, usb_redir_iso_packet_header *header,
+                           std::uint8_t *data, int data_len) {
+    auto *self = static_cast<Client *>(priv);
+    auto payload = copy_data(data, data_len);
+    {
+        std::lock_guard lock(self->mutex_);
+        self->iso_packets_.emplace_back(
+                header->endpoint, Response{header->status, std::move(payload), header->length});
+    }
+    self->cv_.notify_all();
+    if (data) {
+        usbredirparser_free_packet_data(self->parser_, data);
+    }
+}
+
 void Client::interrupt_packet_cb(void *priv, std::uint64_t id,
                                  usb_redir_interrupt_packet_header *header, std::uint8_t *data,
                                  int data_len) {
@@ -405,7 +508,8 @@ void Client::interrupt_packet_cb(void *priv, std::uint64_t id,
             self->interrupts_.emplace_back(header->endpoint, std::move(payload));
         }
         else {
-            self->responses_[id] = Response{header->status, std::move(payload), header->length};
+            self->responses_[id].push_back(
+                    Response{header->status, std::move(payload), header->length});
         }
     }
     self->cv_.notify_all();
@@ -464,7 +568,7 @@ std::uint64_t Client::next_id() {
 void Client::store_response(std::uint64_t id, Response response) {
     {
         std::lock_guard lock(mutex_);
-        responses_[id] = std::move(response);
+        responses_[id].push_back(std::move(response));
     }
     cv_.notify_all();
 }
@@ -472,16 +576,20 @@ void Client::store_response(std::uint64_t id, Response response) {
 std::optional<Response> Client::wait_response(std::uint64_t id, int timeout_ms) {
     std::unique_lock lock(mutex_);
     if (!cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this, id] {
-            return responses_.count(id) > 0 || disconnected_;
+            const auto it = responses_.find(id);
+            return (it != responses_.end() && !it->second.empty()) || disconnected_;
         })) {
         return std::nullopt;
     }
     const auto it = responses_.find(id);
-    if (it == responses_.end()) {
+    if (it == responses_.end() || it->second.empty()) {
         return std::nullopt;
     }
-    auto response = std::move(it->second);
-    responses_.erase(it);
+    auto response = std::move(it->second.front());
+    it->second.pop_front();
+    if (it->second.empty()) {
+        responses_.erase(it);
+    }
     return response;
 }
 
