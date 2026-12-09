@@ -15,7 +15,6 @@ struct UsbEndpoint;
 struct SetupPacket;
 
 class TransferResponder;
-class TransferSource;
 
 /**
  * @brief USB 设备处理抽象基类。
@@ -38,13 +37,35 @@ public:
     /**
      * @brief 处理 URB 请求的统一入口
      * @param request 传输无关的请求描述（id/端点/长度/setup/等时包数）
-     * @param source 本次 URB 的字节源（payload + 等时描述符），按需读取
+     * @param transfer 传输层已经分配好的 transfer；OUT 的 payload 已由传输层
+     *                 写入（或通过 storage 直接落位），IN 为空等设备填充
      * @param ep 端点信息
      * @param ec 错误码
-     * @note 返回前必须把需要的字节从 source 读走；未读完的由传输适配器收尾丢弃
      */
-    virtual void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
+    virtual void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
                              usbipdcpp::error_code &ec) = 0;
+
+    /**
+     * @brief 传输层构造并提交一笔 URB
+     *
+     * 传输层按自己的协议拿到请求描述后调用：分配该设备的 transfer（可建议
+     * 自己的 storage），把 payload / 等时描述符写进 transfer，再交给
+     * receive_urb。
+     *
+     * payload_preplaced=true 表示 payload 已经在 storage 指向的内存里
+     * （DCD/raw-gadget 已收进端点缓冲），operator 接受 storage 时不重复拷贝。
+     *
+     * @param request 请求描述
+     * @param ep 端点
+     * @param storage 建议的 payload 存储（可为空）
+     * @param payload OUT payload（IN 为空）
+     * @param payload_preplaced payload 是否已经位于 storage
+     * @param iso_descriptors 等时包描述符
+     * @param ec 错误码
+     */
+    void submit_urb(const TransferRequest &request, UsbEndpoint ep, std::span<std::byte> storage,
+                    std::span<const std::byte> payload, bool payload_preplaced,
+                    std::span<const IsoPacketDescriptor> iso_descriptors, usbipdcpp::error_code &ec);
 
     /**
      * @brief 声明本会话的等时节拍来源

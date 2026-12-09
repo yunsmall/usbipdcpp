@@ -13,7 +13,7 @@
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/host/libusb/LibusbTransferOperator.h"
 #include "usbipdcpp/core/SetupPacket.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
@@ -175,8 +175,8 @@ bool usbipdcpp::libusb::LibusbDeviceHandler::track_transfer_or_reject(std::uint3
     return false;
 }
 
-void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source,
-                                                         UsbEndpoint ep, usbipdcpp::error_code &ec) {
+void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &request, TransferHandle transfer,
+                                                        UsbEndpoint ep, usbipdcpp::error_code &ec) {
 
     if (device_removed) [[unlikely]] {
         // 设备已被物理移除，之后的提交没有意义：返回 NO_DEVICE 让会话停止。
@@ -191,19 +191,8 @@ void usbipdcpp::libusb::LibusbDeviceHandler::receive_urb(const TransferRequest &
     auto transfer_buffer_length = request.transfer_buffer_length;
     const auto &setup_packet = request.setup;
 
-    // 直接在 libusb 缓冲上读取 payload（libusb 要求连续缓冲）
-    const int num_iso = request.iso_packet_count();
-    auto *leaf_op = get_transfer_operator()->get_operator_for_ep(ep.address);
-    auto *raw_handle = leaf_op->alloc_transfer_handle(request);
-    if (!raw_handle) [[unlikely]] {
-        ec = std::make_error_code(std::errc::no_buffer_space);
-        return;
-    }
-    TransferHandle transfer(raw_handle, leaf_op);
-    leaf_op->recv_transfer_data(raw_handle, source, ec);
-    if (ec) {
-        return;
-    }
+    // 传输层已经用本设备的 operator 分配并填好了 transfer（libusb 要求
+    // 连续缓冲，数据直接读进了 libusb_transfer->buffer）
 
     // 根据端点类型分发
     if (ep.attributes == static_cast<std::uint8_t>(EndpointAttributes::Control)) [[unlikely]] {

@@ -13,7 +13,6 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/device/PipeDeviceHandler.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
@@ -93,48 +92,39 @@ public:
         std::vector<IsoPacketDescriptor> iso_descriptors;
     };
 
-    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint,
+    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint,
                      error_code &ec) override {
         Submission submission;
         submission.request = request;
 
-        data_type payload(request.transfer_buffer_length);
-        const auto read = source.read(
-                std::span<std::byte>(reinterpret_cast<std::byte *>(payload.data()), payload.size()), ec);
-        if (ec) {
-            return;
-        }
-        payload.resize(read);
-        submission.payload = std::move(payload);
+        auto *op = transfer.get_operator();
+        auto *trx = GenericTransfer::from_handle(transfer.get());
+        const auto view = trx->payload_span();
+        submission.payload.assign(view.begin(), view.end());
 
         submission.iso_descriptors.resize(static_cast<std::size_t>(request.iso_packet_count()));
-        if (!submission.iso_descriptors.empty()) {
-            source.read_iso_descriptors(std::span(submission.iso_descriptors), ec);
-            if (ec) {
-                return;
-            }
+        for (std::size_t i = 0; i < submission.iso_descriptors.size(); ++i) {
+            submission.iso_descriptors[i] = op->get_iso_descriptor(transfer.get(), static_cast<int>(i));
         }
 
         submissions.push_back(submission);
 
         if (!request.is_in()) {
-            responder->submit(TransferCompletion::ok(request.id, static_cast<std::uint32_t>(read)));
+            responder->submit(TransferCompletion::ok(
+                    request.id, static_cast<std::uint32_t>(submission.payload.size())));
             return;
         }
 
-        auto *op = get_transfer_operator();
-        void *raw = op->alloc_transfer_handle(request);
-        TransferHandle transfer(raw, op);
         std::size_t length = std::min<std::size_t>(in_response.size(), request.transfer_buffer_length);
         if (!submission.iso_descriptors.empty()) {
             length = std::min<std::size_t>(length, submission.iso_descriptors[0].length);
         }
-        op->set_transfer_data(raw, in_response, length);
+        op->set_transfer_data(transfer.get(), in_response, length);
         if (!submission.iso_descriptors.empty()) {
             auto descriptor = submission.iso_descriptors[0];
             descriptor.actual_length = static_cast<std::uint32_t>(length);
             descriptor.status = 0;
-            op->set_iso_descriptor(raw, 0, descriptor);
+            op->set_iso_descriptor(transfer.get(), 0, descriptor);
         }
         responder->submit(TransferCompletion::with_transfer(
                 request.id, 0, static_cast<std::uint32_t>(length),
@@ -327,6 +317,113 @@ struct DcdFixture {
 
     std::shared_ptr<UsbDevice> device;
     PipeDeviceHandler *pipe = nullptr;
+    MockDcd ops;
+    std::unique_ptr<DcdGadget> gadget;
+    usbipdcpp::error_code ec;
+};
+
+/**
+ * @brief 验证传输层提供的 transfer 已带数据的测试 handler
+ */
+class PayloadStorageProbeHandler final : public AbstDeviceHandler {
+public:
+    using AbstDeviceHandler::AbstDeviceHandler;
+
+    CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {
+        return CancelResult::NotFound;
+    }
+
+    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint,
+                     error_code &ec) override {
+        auto *op = transfer.get_operator();
+        if (request.is_in()) {
+            op->set_transfer_data(
+                    transfer.get(), std::span<const std::uint8_t>(in_pattern),
+                    request.transfer_buffer_length);
+            const auto actual = static_cast<std::uint32_t>(op->get_actual_length(transfer.get()));
+            responder->submit(TransferCompletion::with_transfer(
+                    request.id, 0, actual, std::move(transfer)));
+        }
+        else {
+            auto *trx = GenericTransfer::from_handle(transfer.get());
+            const auto payload = trx->payload_span();
+            out_data.assign(payload.begin(), payload.end());
+            responder->submit(TransferCompletion::ok(
+                    request.id, static_cast<std::uint32_t>(out_data.size())));
+        }
+    }
+
+    std::vector<std::uint8_t> in_pattern = {0xDE, 0xAD, 0xBE, 0xEF};
+    std::vector<std::uint8_t> out_data;
+};
+
+std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler **out_handler) {
+    std::vector<std::vector<UsbEndpoint>> alt_settings = {{
+            UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
+            UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
+    }};
+    std::vector<UsbInterface> interfaces = {
+            UsbInterface{
+                    .interface_class = 0xFF,
+                    .interface_subclass = 0x00,
+                    .interface_protocol = 0x00,
+                    .endpoints = std::move(alt_settings),
+            },
+    };
+    auto device = std::make_shared<UsbDevice>(UsbDevice{
+            .path = "/test/dcd_payload_probe",
+            .busid = "1-4",
+            .bus_num = 1,
+            .dev_num = 4,
+            .speed = static_cast<std::uint32_t>(UsbSpeed::Full),
+            .vendor_id = 0x1234,
+            .product_id = 0x5693,
+            .device_bcd = 0x0100,
+            .device_class = 0x00,
+            .device_subclass = 0x00,
+            .device_protocol = 0x00,
+            .configuration_value = 1,
+            .num_configurations = 1,
+            .interfaces = interfaces,
+            .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
+            .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
+    });
+    auto handler = device->with_handler<PayloadStorageProbeHandler>();
+    *out_handler = handler.get();
+    return device;
+}
+
+struct PayloadProbeFixture {
+    PayloadProbeFixture() {
+        device = make_payload_probe_device(&handler);
+        gadget = std::make_unique<DcdGadget>(device, ops);
+        ops.gadget = gadget.get();
+        gadget->start(ec);
+    }
+
+    ~PayloadProbeFixture() {
+        gadget->stop();
+    }
+
+    void poll() {
+        gadget->poll();
+    }
+
+    void configure() {
+        SetupPacket setup{
+                .request_type = 0x00,
+                .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+                .value = 1,
+                .index = 0,
+                .length = 0,
+        };
+        const auto bytes = setup.to_bytes();
+        gadget->post_setup(bytes.data());
+        poll();
+    }
+
+    std::shared_ptr<UsbDevice> device;
+    PayloadStorageProbeHandler *handler = nullptr;
     MockDcd ops;
     std::unique_ptr<DcdGadget> gadget;
     usbipdcpp::error_code ec;
@@ -1467,4 +1564,25 @@ TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
 
     EXPECT_TRUE(ep0_halted(ops));
     gadget.stop();
+}
+
+TEST(TestDcdGadget, InSendsDeviceDataFromTransferBuffer) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
+}
+
+TEST(TestDcdGadget, OutDataReachesDeviceHandler) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    const std::vector<std::uint8_t> payload = {0x10, 0x20, 0x30};
+    ASSERT_TRUE(fixture.ops.deliver_out(payload));
+    fixture.poll();
+    EXPECT_EQ(fixture.handler->out_data, payload);
 }

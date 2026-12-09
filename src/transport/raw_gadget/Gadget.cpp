@@ -14,7 +14,6 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 #include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/utils.h"
@@ -160,8 +159,10 @@ private:
     void on_completion(TransferCompletion &&completion);
     void request_stop();
 
-    usbipdcpp::error_code submit_to_device(const TransferRequest &request, TransferSource &source,
-                                           const UsbEndpoint &endpoint);
+    usbipdcpp::error_code submit_to_device(const TransferRequest &request, std::span<const std::byte> payload,
+                                           bool payload_preplaced,
+                                           std::span<const IsoPacketDescriptor> iso_descriptors,
+                                           const UsbEndpoint &endpoint, std::span<std::byte> storage);
     int ep0_io(bool write, std::uint8_t *data, std::uint32_t length);
     int ep_io(bool write, int handle, std::vector<std::uint8_t> &storage, std::uint32_t length,
               bool zero);
@@ -436,9 +437,9 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
     request.setup = setup;
 
     const UsbEndpoint &ep = request.endpoint == 0x80 ? device_->ep0_in : device_->ep0_out;
-    MemoryTransferSource source(std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(out_data.data()), out_data.size()));
-    const auto submit_ec = submit_to_device(request, source, ep);
+    const auto payload = std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(out_data.data()), out_data.size());
+    const auto submit_ec = submit_to_device(request, payload, false, {}, ep, {});
     if (submit_ec) {
         remove_pending(id);
         SPDLOG_ERROR("控制请求 0x{:02x} 处理失败：{}", setup.request, submit_ec.message());
@@ -669,7 +670,10 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
     const UsbEndpoint endpoint = runtime->endpoint;
     const auto request_length =
             std::max<std::uint32_t>(endpoint.max_packet_size, min_in_request_length);
-    std::vector<std::uint8_t> io_storage;
+    // 数据区提前分配并作为 payload 存储交给模型：IN 数据直接写进 ioctl
+    // 缓冲，EP_WRITE 时不再从中转缓冲拷贝
+    std::vector<std::uint8_t> io_storage(sizeof(usb_raw_ep_io) + request_length);
+    std::uint8_t *buffer = io_data(io_storage);
 
     while (!runtime->stop.load(std::memory_order_acquire) &&
            !stopping_.load(std::memory_order_acquire)) {
@@ -693,8 +697,9 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
         request.id = id;
         request.endpoint = endpoint.address;
         request.transfer_buffer_length = request_length;
-        MemoryTransferSource source;
-        const auto submit_ec = submit_to_device(request, source, endpoint);
+        const auto storage = std::span<std::byte>(
+                reinterpret_cast<std::byte *>(buffer), request_length);
+        const auto submit_ec = submit_to_device(request, {}, false, {}, endpoint, storage);
         if (submit_ec) {
             remove_pending(id);
             SPDLOG_ERROR("IN 端点 0x{:02x} 提交失败：{}", endpoint.address, submit_ec.message());
@@ -720,21 +725,46 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
             continue;
         }
 
+        // operator 接受了 ioctl 缓冲时（transfer_buffer 指向数据区）直接
+        // EP_WRITE；否则把数据拷进 ioctl 缓冲再发
         data_type data;
-        error_code read_ec;
-        read_completion_data(completion, data, read_ec);
-        if (read_ec) {
-            SPDLOG_ERROR("读取 IN 完成数据失败：{}", read_ec.message());
-            break;
+        std::span<const std::byte> payload;
+        bool in_io_buffer = false;
+        if (completion.transfer) {
+            auto *op = completion.transfer.get_operator();
+            const auto transfer_data = op ? op->transfer_buffer(completion.transfer.get()) : std::span<std::byte>{};
+            const auto *io_start = reinterpret_cast<const std::byte *>(io_data(io_storage));
+            if (!transfer_data.empty() && transfer_data.data() == io_start) {
+                const auto length = std::min<std::size_t>(
+                        std::min<std::size_t>(completion.actual_length, transfer_data.size()), 0xFFFF);
+                payload = std::span<const std::byte>(io_start, length);
+                in_io_buffer = true;
+            }
+        }
+        if (!in_io_buffer) {
+            error_code read_ec;
+            read_completion_data(completion, data, read_ec);
+            if (read_ec) {
+                SPDLOG_ERROR("读取 IN 完成数据失败：{}", read_ec.message());
+                break;
+            }
+            payload = std::span<const std::byte>(
+                    reinterpret_cast<const std::byte *>(data.data()), data.size());
+            if (payload.size() > 0xFFFF) {
+                payload = payload.first(0xFFFF);
+            }
         }
         const bool zero = completion.zero_packet &&
-                          device_core::needs_zero_length_packet(data.size(), endpoint.max_packet_size);
-        io_storage.resize(sizeof(usb_raw_ep_io) + data.size());
-        if (!data.empty()) {
-            std::memcpy(io_data(io_storage), data.data(), data.size());
+                          device_core::needs_zero_length_packet(payload.size(), endpoint.max_packet_size);
+        if (!in_io_buffer) {
+            io_storage.resize(sizeof(usb_raw_ep_io) + payload.size());
+            if (!payload.empty()) {
+                std::memcpy(io_data(io_storage), payload.data(), payload.size());
+            }
+            buffer = io_data(io_storage);
         }
         const int sent = ep_io(true, runtime->handle, io_storage,
-                               static_cast<std::uint32_t>(data.size()), zero);
+                               static_cast<std::uint32_t>(payload.size()), zero);
         if (sent < 0) {
             if (sent == -EINTR || sent == -ESHUTDOWN) {
                 break;
@@ -781,9 +811,15 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
         request.id = id;
         request.endpoint = endpoint.address;
         request.transfer_buffer_length = static_cast<std::uint32_t>(got);
-        MemoryTransferSource source(std::span<const std::byte>(
-                reinterpret_cast<const std::byte *>(buffer), static_cast<std::size_t>(got)));
-        const auto submit_ec = submit_to_device(request, source, endpoint);
+        // 数据已经在 ioctl 缓冲里：作为建议存储交给 operator，接受时直接
+        // 借用，不再拷进 transfer
+        const auto storage = got > 0
+                                     ? std::span<std::byte>(
+                                               reinterpret_cast<std::byte *>(buffer), static_cast<std::size_t>(got))
+                                     : std::span<std::byte>{};
+        const auto payload = std::span<const std::byte>(
+                reinterpret_cast<const std::byte *>(buffer), static_cast<std::size_t>(got));
+        const auto submit_ec = submit_to_device(request, payload, true, {}, endpoint, storage);
         if (submit_ec) {
             remove_pending(id);
             SPDLOG_ERROR("OUT 端点 0x{:02x} 处理失败：{}", endpoint.address, submit_ec.message());
@@ -907,13 +943,18 @@ void Gadget::Impl::request_stop() {
     stop_requested_.store(true, std::memory_order_release);
 }
 
-usbipdcpp::error_code Gadget::Impl::submit_to_device(const TransferRequest &request, TransferSource &source,
-                                               const UsbEndpoint &endpoint) {
+usbipdcpp::error_code Gadget::Impl::submit_to_device(const TransferRequest &request,
+                                                     std::span<const std::byte> payload,
+                                                     bool payload_preplaced,
+                                                     std::span<const IsoPacketDescriptor> iso_descriptors,
+                                                     const UsbEndpoint &endpoint,
+                                                     std::span<std::byte> storage) {
     // 设备 handler 假设 URB 按顺序到达（与 USB/IP 的单个收包线程一致），
     // 多个端点 worker 与事件线程并发提交必须串行化
     std::lock_guard lock(submit_mutex_);
     error_code ec;
-    device_->handler->receive_urb(request, source, endpoint, ec);
+    device_->handler->submit_urb(request, endpoint, storage, payload, payload_preplaced,
+                                 iso_descriptors, ec);
     return ec;
 }
 

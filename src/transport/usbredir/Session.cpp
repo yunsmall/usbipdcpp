@@ -14,7 +14,6 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 namespace usbipdcpp::usbredir::detail {
 
@@ -764,11 +763,12 @@ std::shared_ptr<Session::TransferContext> Session::take_context(std::uint32_t tr
 }
 
 bool Session::submit_transfer(const std::shared_ptr<TransferContext> &context,
-                              TransferRequest &request, TransferSource &source,
+                              TransferRequest &request, std::span<const std::byte> payload,
+                              std::span<const IsoPacketDescriptor> iso_descriptors,
                               const UsbEndpoint &endpoint) {
     std::lock_guard lock(submit_mutex_);
     error_code ec;
-    device_->handler->receive_urb(request, source, endpoint, ec);
+    device_->handler->submit_urb(request, endpoint, {}, payload, false, iso_descriptors, ec);
     if (ec) {
         if (take_context(context->transfer_id) &&
             !disconnect_requested_.load(std::memory_order_acquire)) {
@@ -823,8 +823,7 @@ void Session::submit_control(std::uint64_t redir_id, const usb_redir_control_pac
         payload = std::span<const std::byte>(reinterpret_cast<const std::byte *>(data),
                                              static_cast<std::size_t>(data_len));
     }
-    MemoryTransferSource source(payload);
-    submit_transfer(context, request, source, found->first);
+    submit_transfer(context, request, payload, {}, found->first);
 }
 
 void Session::submit_bulk(std::uint64_t redir_id, const usb_redir_bulk_packet_header &header,
@@ -860,8 +859,7 @@ void Session::submit_bulk(std::uint64_t redir_id, const usb_redir_bulk_packet_he
         payload = std::span<const std::byte>(reinterpret_cast<const std::byte *>(data),
                                              static_cast<std::size_t>(data_len));
     }
-    MemoryTransferSource source(payload);
-    submit_transfer(context, request, source, found->first);
+    submit_transfer(context, request, payload, {}, found->first);
 }
 
 void Session::submit_iso(std::uint64_t redir_id, const usb_redir_iso_packet_header &header,
@@ -939,11 +937,10 @@ void Session::submit_iso(std::uint64_t redir_id, const usb_redir_iso_packet_head
     request.transfer_buffer_length = static_cast<std::uint32_t>(payload.size());
     request.number_of_packets = static_cast<std::uint32_t>(descriptors.size());
     request.interval = stream->interval;
-    MemoryTransferSource source(
-            std::span<const std::byte>(reinterpret_cast<const std::byte *>(payload.data()),
-                                       payload.size()),
-            std::span<const IsoPacketDescriptor>(descriptors));
-    submit_transfer(context, request, source, found->first);
+    const auto payload_bytes = std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(payload.data()), payload.size());
+    submit_transfer(context, request, payload_bytes,
+                    std::span<const IsoPacketDescriptor>(descriptors), found->first);
 
     // 跟 IN worker 相同的竞态窗口：流在登记/提交之间被停掉时补一次取消
     if (stream->stop.load(std::memory_order_acquire) &&
@@ -996,8 +993,7 @@ void Session::submit_interrupt(std::uint64_t redir_id,
         payload = std::span<const std::byte>(reinterpret_cast<const std::byte *>(data),
                                              static_cast<std::size_t>(data_len));
     }
-    MemoryTransferSource source(payload);
-    submit_transfer(context, request, source, found->first);
+    submit_transfer(context, request, payload, {}, found->first);
 }
 
 void Session::submit_synthesized(const std::shared_ptr<TransferContext> &context,
@@ -1013,8 +1009,7 @@ void Session::submit_synthesized(const std::shared_ptr<TransferContext> &context
     request.setup = setup;
 
     const UsbEndpoint &endpoint = (context->endpoint == 0x80) ? device_->ep0_in : device_->ep0_out;
-    MemoryTransferSource source;
-    submit_transfer(context, request, source, endpoint);
+    submit_transfer(context, request, {}, {}, endpoint);
 }
 
 void Session::submit(TransferCompletion &&completion) {
@@ -1343,8 +1338,7 @@ void Session::stream_worker(const std::shared_ptr<InterruptStream> &stream) {
         request.id = context->transfer_id;
         request.endpoint = endpoint.address;
         request.transfer_buffer_length = endpoint.max_packet_size;
-        MemoryTransferSource source;
-        if (!submit_transfer(context, request, source, endpoint)) {
+        if (!submit_transfer(context, request, {}, {}, endpoint)) {
             break;
         }
     }
@@ -1569,8 +1563,7 @@ void Session::iso_stream_worker(const std::shared_ptr<IsoStream> &stream) {
                 static_cast<std::uint32_t>(stream->max_packet_size) * stream->pkts_per_urb;
         request.number_of_packets = stream->pkts_per_urb;
         request.interval = stream->interval;
-        MemoryTransferSource source;
-        if (!submit_transfer(context, request, source, endpoint)) {
+        if (!submit_transfer(context, request, {}, {}, endpoint)) {
             break;
         }
         // 登记之后、提交之前 stop 可能已经发生：那时取消扫描看不到这笔

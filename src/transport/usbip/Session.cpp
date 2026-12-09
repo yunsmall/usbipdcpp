@@ -14,8 +14,6 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 
-#include "usbipdcpp/transport/usbip/SocketTransferSource.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
@@ -545,7 +543,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     while (!should_immediately_stop) {
         usbipdcpp::error_code ec;
 
-        auto command = UsbIpCommand::get_cmd_from_socket(socket, ec);
+        auto command = UsbIpCommand::get_cmd_from_socket(socket, current_handler.get(), ec);
         if (ec) [[unlikely]] {
             if (ec.value() == static_cast<int>(ErrorType::SOCKET_EOF)) {
                 SPDLOG_DEBUG("连接关闭");
@@ -577,13 +575,6 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         SPDLOG_TRACE("传输的真实端口为 {:02x}", real_ep);
                         [[maybe_unused]] auto current_seqnum = cmd2.header.seqnum;
 
-                        // 线上 payload 只在 OUT 方向存在；等时描述符紧随其后
-                        const int num_iso =
-                                (cmd2.number_of_packets != 0 && cmd2.number_of_packets != 0xFFFFFFFF)
-                                        ? static_cast<int>(cmd2.number_of_packets)
-                                        : 0;
-                        SocketTransferSource source(socket, out ? cmd2.transfer_buffer_length : 0, num_iso);
-
                         // 线格式 → 传输无关请求：devid/busid 只属于 USB/IP，
                         // 设备侧只关心 id/端点/标志/长度/setup
                         TransferRequest request;
@@ -599,20 +590,16 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         auto ep_find_ret = current_import_device->find_ep(real_ep);
                         if (ep_find_ret.has_value()) [[likely]] {
                             auto &ep = ep_find_ret->first;
-
                             SPDLOG_TRACE("->端口{0:02x}", ep.address);
                             SPDLOG_TRACE("->setup数据{}", get_every_byte(cmd2.setup.to_bytes()));
 
-
                             usbipdcpp::error_code ec_during_handling_urb;
-                            // start_processing_urb();
                             LATENCY_TRACK(latency_tracker, cmd2.header.seqnum, "准备传入设备receive_urb");
-                            current_handler->receive_urb(request, source, ep, ec_during_handling_urb);
-
+                            current_handler->receive_urb(request, std::move(cmd2.transfer), ep,
+                                                         ec_during_handling_urb);
                             if (ec_during_handling_urb) [[unlikely]] {
                                 SPDLOG_ERROR("Error during handling urb : {}", ec_during_handling_urb.message());
-                                // 发生错误代表已经不能继续通信了，连接即将关闭，
-                                // 不再把剩余 payload 读完
+                                // 发生错误代表已经不能继续通信了，连接即将关闭
                                 receiver_ec = ec_during_handling_urb;
                                 should_immediately_stop = true;
                                 return;
@@ -626,15 +613,6 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                             // 正常客户端只发设备配置描述符里真实存在的端点，
                             // 找不到说明是异常/非法输入的兜底，丢弃即可
                             SPDLOG_WARN("找不到端点{}，静默丢弃该 CMD_SUBMIT", real_ep);
-                        }
-
-                        // handler 没读完的 payload 必须丢弃，否则下一条命令的
-                        // 解析会从错误位置开始；端点不存在时同样要丢
-                        source.drain(ec);
-                        if (ec) [[unlikely]] {
-                            SPDLOG_ERROR("丢弃 CMD_SUBMIT 剩余数据失败：{}", ec.message());
-                            receiver_ec = ec;
-                            should_immediately_stop = true;
                         }
                     }
                     else if constexpr (std::is_same_v<UsbIpCommand::UsbIpCmdUnlink, T>) {

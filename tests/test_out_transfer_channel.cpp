@@ -315,18 +315,17 @@ TEST(TestOutTransferChannel, GetTransferDataAppends) {
     // 默认实现：不支持（supported=false，返回 0）
     class DefaultOp : public TransferOperator {
     public:
-        void *alloc_transfer_handle(const TransferRequest &) override {
+        void *alloc_transfer_handle(const TransferRequest &,
+                                    std::span<std::byte> = {}) override {
             return nullptr;
         }
         void free_transfer_handle(void *handle) override {}
         std::size_t get_actual_length(void *handle) override { return 0; }
         bool transfer_is_in(void *handle) override { return true; }
         IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override { return {}; }
-        void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override {}
-        void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                                 std::error_code &ec) override {}
-        void recv_transfer_data(void *handle, TransferSource &source,
-                                std::error_code &ec) override {}
+        bool set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override {
+            return true;
+        }
     };
     DefaultOp def_op;
     data_type buf;

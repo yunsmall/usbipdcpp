@@ -37,9 +37,10 @@ public:
     std::atomic<int> free_count{0};
     std::atomic<void*> last_freed_handle{nullptr};
 
-    void* alloc_transfer_handle(const TransferRequest& request) override {
+    void* alloc_transfer_handle(const TransferRequest& request,
+                                std::span<std::byte> storage = {}) override {
         alloc_count++;
-        return GenericTransferOperator::alloc_transfer_handle(request);
+        return GenericTransferOperator::alloc_transfer_handle(request, storage);
     }
 
     void free_transfer_handle(void* handle) override {
@@ -62,8 +63,8 @@ public:
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 
-    void receive_urb(const TransferRequest &request,
-                     TransferSource &source,
+    void receive_urb(const TransferRequest &,
+                     TransferHandle,
                      UsbEndpoint ep,
                      usbipdcpp::error_code &ec) override {}
 };

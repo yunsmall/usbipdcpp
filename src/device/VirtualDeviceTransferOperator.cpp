@@ -4,7 +4,6 @@
 
 #include <spdlog/spdlog.h>
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/core/transfer/TransferDataSink.h"
 using namespace usbipdcpp::device;
 
 using namespace usbipdcpp;
@@ -14,10 +13,11 @@ TransferOperator *VirtualDeviceTransferOperator::get_operator_for_ep(std::uint8_
     return (it != ep_operators_.end()) ? it->second : &generic_op_;
 }
 
-void *VirtualDeviceTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
+void *VirtualDeviceTransferOperator::alloc_transfer_handle(const TransferRequest &request,
+                                                           std::span<std::byte> storage) {
     // request.endpoint 已含方向位，与注册表键（UsbEndpoint::address）一致
     auto *leaf_op = get_operator_for_ep(request.endpoint);
-    return leaf_op->alloc_transfer_handle(request);
+    return leaf_op->alloc_transfer_handle(request, storage);
 }
 
 void VirtualDeviceTransferOperator::free_transfer_handle(void *handle) {
@@ -40,15 +40,6 @@ IsoPacketDescriptor VirtualDeviceTransferOperator::get_iso_descriptor(void *hand
     return generic_op_.get_iso_descriptor(handle, index);
 }
 
-void VirtualDeviceTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
-    generic_op_.set_iso_descriptor(handle, index, desc);
-}
-
-void VirtualDeviceTransferOperator::write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                                                        std::error_code &ec) {
-    generic_op_.write_transfer_data(handle, sink, length, ec);
-}
-
-void VirtualDeviceTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {
-    generic_op_.recv_transfer_data(handle, source, ec);
+bool VirtualDeviceTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
+    return generic_op_.set_iso_descriptor(handle, index, desc);
 }

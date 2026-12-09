@@ -1036,7 +1036,7 @@ void UacAudioStreamingSinkHandler::process_iso_out(TransferResponder &responder,
         iso.status = 0;
 
     // OUT 数据在缓冲中按各包 length 累加紧凑排列（描述符 offset 是客户端本地布局，
-    // 不可信，见 LibusbTransferOperator recv_transfer_data 注释），逐包读出交给
+    // 不可信，见 LibusbTransferOperator 的 ISO 描述符校验），逐包读出交给
     // sink 消费
     std::uint32_t total_received = 0;
     std::size_t data_pos = 0;

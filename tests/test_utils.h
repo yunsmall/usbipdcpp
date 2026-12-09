@@ -14,7 +14,6 @@
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/core/type.h"
@@ -287,47 +286,6 @@ inline std::uint16_t read_le16_at(const data_type &d, std::size_t offset) {
     return v;
 }
 
-// 内存版 TransferSource：测试里把命令的 payload 当字节源喂给 handler
-class MemoryTransferSource : public TransferSource {
-public:
-    MemoryTransferSource(data_type payload, std::vector<IsoPacketDescriptor> iso = {}) :
-        payload_(std::move(payload)), iso_(std::move(iso)) {
-    }
-
-    [[nodiscard]] std::size_t remaining() const noexcept override { return payload_.size() - pos_; }
-    [[nodiscard]] int iso_packets_remaining() const noexcept override {
-        return static_cast<int>(iso_.size()) - iso_pos_;
-    }
-
-    std::size_t read(std::span<std::byte> dst, std::error_code &ec) override {
-        (void) ec;
-        auto n = std::min(dst.size(), remaining());
-        std::memcpy(dst.data(), payload_.data() + pos_, n);
-        pos_ += n;
-        return n;
-    }
-
-    std::size_t read_some(std::span<std::byte> dst, std::error_code &ec) override { return read(dst, ec); }
-
-    void read_iso_descriptors(std::span<IsoPacketDescriptor> out, std::error_code &ec) override {
-        (void) ec;
-        auto n = std::min(out.size(), iso_.size() - iso_pos_);
-        std::copy_n(iso_.begin() + static_cast<std::ptrdiff_t>(iso_pos_), n, out.begin());
-        iso_pos_ += n;
-    }
-
-    void skip_remaining(std::error_code &ec) override {
-        (void) ec;
-        pos_ = payload_.size();
-    }
-
-private:
-    data_type payload_;
-    std::size_t pos_ = 0;
-    std::vector<IsoPacketDescriptor> iso_;
-    std::size_t iso_pos_ = 0;
-};
-
 // 构造 CMD_SUBMIT 的固定部分与 payload（客户端发送 / 直接喂 handler 用）。
 // OUT 方向把 out_data 放进 cmd.data；等时描述符由调用方填 cmd.iso_descriptors
 inline UsbIpCommand::UsbIpCmdSubmit make_cmd_submit(std::uint32_t seqnum, std::uint8_t ep_num,
@@ -418,8 +376,9 @@ void deliver_urb(HandlerPtr handler, UsbIpCommand::UsbIpCmdSubmit cmd, UsbEndpoi
                                           .actual_length = d.actual_length,
                                           .status = d.status});
     }
-    MemoryTransferSource source(cmd.data, std::move(iso));
-    handler->receive_urb(to_request(cmd), source, std::move(ep), ec);
+    const auto payload = std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(cmd.data.data()), cmd.data.size());
+    handler->submit_urb(to_request(cmd), std::move(ep), {}, payload, false, iso, ec);
 }
 
 }

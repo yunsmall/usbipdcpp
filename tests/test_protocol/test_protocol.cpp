@@ -21,8 +21,8 @@ public:
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 
-    void receive_urb(const TransferRequest &request,
-                     TransferSource &source,
+    void receive_urb(const TransferRequest &,
+                     TransferHandle,
                      UsbEndpoint ep,
                      usbipdcpp::error_code &ec) override {}
 };
@@ -182,7 +182,7 @@ void send_cmd_submit_with_packets(std::uint32_t number_of_packets,
         return;
     }
 
-    out = UsbIpCommand::get_cmd_from_socket(server_socket, out_ec);
+    out = UsbIpCommand::get_cmd_from_socket(server_socket, nullptr, out_ec);
     server_socket.close();
     sender.join();
 }

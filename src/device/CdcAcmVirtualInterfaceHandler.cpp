@@ -242,8 +242,21 @@ void CdcAcmDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, cons
         // 子类之后用 take_out() 取出数据并应答。false 时子类必须保证 data 未被
         // 移动（挂起的请求里数据仍在）
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        auto received_size = static_cast<std::uint32_t>(trx->data.size());
-        if (on_data_received(std::move(trx->data))) {
+        std::uint32_t received_size;
+        bool handled;
+        if (trx->has_external_payload()) {
+            // 传输层把数据直接放在端点缓冲（alloc_transfer_handle 的 storage）里，这里按值
+            // 取一份给回调；transfer 仍保持完整，未消费时可继续挂起
+            const auto view = trx->payload_span();
+            data_type received(view.begin(), view.end());
+            received_size = static_cast<std::uint32_t>(received.size());
+            handled = on_data_received(std::move(received));
+        }
+        else {
+            received_size = static_cast<std::uint32_t>(trx->data.size());
+            handled = on_data_received(std::move(trx->data));
+        }
+        if (handled) {
             responder->submit(TransferCompletion::ok(
                     seqnum, received_size));
         }

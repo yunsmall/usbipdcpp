@@ -29,7 +29,7 @@ class RemovableTestHandler final : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
 
-    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint, usbipdcpp::error_code &) override {
+    void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint, usbipdcpp::error_code &) override {
     }
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {

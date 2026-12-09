@@ -148,15 +148,20 @@ namespace UsbIpCommand {
         std::uint32_t interval;
         SetupPacket setup;
 
-        // 客户端发送用：payload（OUT 方向）与等时描述符。服务端解析时留空，
-        // payload 由 TransferSource 按需读取
+        // 客户端发送用：payload（OUT 方向）与等时描述符。服务端解析时
+        // get_cmd_from_socket 会把它们读进 transfer，data/iso_descriptors
+        // 不再使用
         data_type data;
         std::vector<UsbIpIsoPacketDescriptor> iso_descriptors;
 
+        /// 服务端解析出的传输：get_cmd_from_socket 用设备 operator 分配并
+        /// 把 OUT payload/等时描述符填好后放在这里，Session 直接分发
+        TransferHandle transfer;
+
         /// 发送完整命令：固定部分 + payload（OUT 方向）+ 等时描述符
         void to_socket(asio::ip::tcp::socket &sock, error_code &ec) const;
-        // 只读取固定部分（header + 参数 + setup），payload 与等时描述符由
-        // TransferSource 按需读取。一个对象只能调用一次。
+        // 只读取固定部分（header + 参数 + setup）；submit 的 payload 与
+        // 等时描述符由 get_cmd_from_socket 读进 transfer。一个对象只能调用一次。
         void from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
     };
 
@@ -194,11 +199,14 @@ namespace UsbIpCommand {
     /**
      * @brief 该函数只有ec有值则返回值为空，无ec则一定有值，无需二次判断
      * @param sock
+     * @param handler 当前导入设备的 handler；USB/IP 用它分配 transfer 并把
+     *                CMD_SUBMIT 的 payload/等时描述符填进去
      * @param ec
-     * @return 获取到的命令（只含固定头，payload 由 TransferSource 读取）
+     * @return 获取到的命令
      */
     USBIPDCPP_USBIP_API usbipdcpp::usbip::UsbIpCommand::CmdVariant
-    get_cmd_from_socket(asio::ip::tcp::socket &sock, usbipdcpp::error_code &ec);
+    get_cmd_from_socket(asio::ip::tcp::socket &sock, AbstDeviceHandler *handler,
+                        usbipdcpp::error_code &ec);
 } // namespace UsbIpCommand
 
 namespace UsbIpResponse {

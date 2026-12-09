@@ -7,10 +7,7 @@
 #include <spdlog/spdlog.h>
 
 #include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/core/transfer/TransferDataSink.h"
-#include "usbipdcpp/utils/SmallVector.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::libusb;
@@ -37,7 +34,9 @@ void LibusbTransferReset::reset(libusb_transfer &t) {
 
 } // namespace usbipdcpp::libusb::detail
 
-void *LibusbTransferOperator::alloc_transfer_handle(const TransferRequest &request) {
+void *LibusbTransferOperator::alloc_transfer_handle(const TransferRequest &request,
+                                                    std::span<std::byte> storage) {
+    (void) storage; // libusb_transfer 的缓冲由 libusb 管理，不接受外部存储
     const int num_iso_packets = request.iso_packet_count();
     libusb_transfer *trx;
     if (num_iso_packets == 0) {
@@ -55,7 +54,7 @@ void *LibusbTransferOperator::alloc_transfer_handle(const TransferRequest &reque
             return nullptr;
         }
         // libusb_alloc_transfer 不会设置公开的 num_iso_packets 字段（文档 io.c L443 明确说明），
-        // 必须用户自行赋值，否则 recv_transfer_data 中描述符读取循环读到垃圾值导致协议错位。
+        // 必须用户自行赋值，否则 set_iso_descriptor 的描述符循环读到垃圾值导致协议错位。
         trx->num_iso_packets = num_iso_packets;
     }
 
@@ -126,93 +125,42 @@ IsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle, int
     };
 }
 
-void LibusbTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
+bool LibusbTransferOperator::set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) {
     auto *trx = static_cast<libusb_transfer *>(handle);
+    if (index < 0 || index >= trx->num_iso_packets || desc.actual_length > desc.length) {
+        return false;
+    }
+    std::uint64_t total_length = desc.length;
+    for (int i = 0; i < trx->num_iso_packets; i++) {
+        if (i != index) {
+            total_length += static_cast<std::uint64_t>(trx->iso_packet_desc[i].length);
+        }
+    }
+    if (total_length > static_cast<std::uint64_t>(trx->length)) {
+        return false;
+    }
     auto &iso = trx->iso_packet_desc[index];
     iso.status = LibusbDeviceHandler::error2trxstat(static_cast<int>(desc.status));
     iso.actual_length = desc.actual_length;
     iso.length = desc.length;
+    return true;
 }
 
-void LibusbTransferOperator::write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                                                 std::error_code &ec) {
+std::span<std::byte> LibusbTransferOperator::transfer_buffer(void *handle) {
     auto *trx = static_cast<libusb_transfer *>(handle);
-    if (trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS && trx->num_iso_packets > 0) {
-        // offset: buffer 中的包槽位偏移（pkt.length 步长），同时用于数据读取和描述符 offset 字段。
-        //   槽位大小由客户端 CMD_SUBMIT 的描述符 length 决定，必须按 pkt.length 步进而非 actual_length，
-        //   否则 vhci 会把包 N 的数据错误地写入包 N-1 的槽位中。
-        // length 已由协议层按方向算好（transfer_is_in 查询，OUT 恒传 0），
-        // 这里只按 length > 0 决定是否发数据，不再自行判断方向
-        bool need_to_send_buffer = (length > 0);
-        std::uint32_t offset = 0;
-        for (int i = 0; i < trx->num_iso_packets; i++) {
-            auto &pkt = trx->iso_packet_desc[i];
-            if (need_to_send_buffer) {
-                sink.append({reinterpret_cast<const std::byte *>(trx->buffer + offset), pkt.actual_length}, ec);
-            }
-            sink.append_iso_descriptor(
-                    IsoPacketDescriptor{
-                            .offset = offset,
-                            .length = pkt.length,
-                            .actual_length = pkt.actual_length,
-                            .status = static_cast<std::uint32_t>(LibusbDeviceHandler::trxstat2error(pkt.status)),
-                    },
-                    ec);
-            offset += pkt.length;
-        }
+    if (!trx->buffer || trx->length <= 0) {
+        return {};
     }
-    else if (length > 0) {
-        auto *buf = trx->buffer + (trx->type == LIBUSB_TRANSFER_TYPE_CONTROL ? LIBUSB_CONTROL_SETUP_SIZE : 0);
-        sink.append({reinterpret_cast<const std::byte *>(buf), length}, ec);
-    }
-    sink.flush(ec);
+    return {reinterpret_cast<std::byte *>(trx->buffer), static_cast<std::size_t>(trx->length)};
 }
 
-void LibusbTransferOperator::recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) {
+std::size_t LibusbTransferOperator::payload_offset(void *handle, std::size_t length) const {
     auto *trx = static_cast<libusb_transfer *>(handle);
-    if (source.remaining() > 0) {
-        // 控制传输 buffer 前 8 字节留给 setup 包，由后续 receive_urb 填入；
-        // 此处从偏移 8 开始读取数据阶段内容。
-        // trx->type 此时尚未设置，不能用来判断传输类型；改用 buffer 长度判断：
-        // alloc 时控制传输多加了 LIBUSB_CONTROL_SETUP_SIZE，
-        // 因此 trx->length > payload 长度说明 buffer 包含 setup 前缀
-        bool is_control = (static_cast<std::size_t>(trx->length) > source.remaining());
-        auto *buf = trx->buffer + (is_control ? LIBUSB_CONTROL_SETUP_SIZE : 0);
-        source.read({reinterpret_cast<std::byte *>(buf), source.remaining()}, ec);
-        if (ec) {
-            return;
-        }
+    // 发送路径 endpoint 已由 handler 设置，可以直接按传输类型判断；OUT
+    // 填充时 type 还没设置，沿用旧的判断：alloc 时为控制传输多分配了
+    // LIBUSB_CONTROL_SETUP_SIZE，trx->length 大于本次 payload 长度
+    if ((trx->endpoint & 0x80) != 0) {
+        return trx->type == LIBUSB_TRANSFER_TYPE_CONTROL ? LIBUSB_CONTROL_SETUP_SIZE : 0;
     }
-
-    // 校验并读取 ISO 描述符：length/actual_length 是客户端可控字段，必须验证
-    // 才能写入 libusb transfer——libusb 按 length 从缓冲区读写数据，length
-    // 总和超过缓冲区大小（trx->length，ISO 传输不含 setup 前缀）会越界读写
-    // （堆溢出），actual_length 超过 length 则包数据溢出。不合法拒绝整个
-    // 命令（调用方 ec 非空时断开连接）
-    if (trx->num_iso_packets <= 0) {
-        return;
-    }
-    SmallVector<IsoPacketDescriptor, 16> descriptors;
-    descriptors.resize(static_cast<std::size_t>(trx->num_iso_packets));
-    source.read_iso_descriptors(std::span(descriptors), ec);
-    if (ec) {
-        return;
-    }
-    std::uint64_t total_length = 0;
-    for (int i = 0; i < trx->num_iso_packets; i++) {
-        const auto &iso_desc = descriptors[static_cast<std::size_t>(i)];
-        if (iso_desc.actual_length > iso_desc.length ||
-            total_length + iso_desc.length > static_cast<std::uint64_t>(trx->length)) [[unlikely]] {
-            SPDLOG_ERROR("ISO 描述符非法：包 {} length={} actual_length={}（剩余缓冲 {}）",
-                         i, iso_desc.length, iso_desc.actual_length,
-                         static_cast<std::uint64_t>(trx->length) - total_length);
-            ec = std::make_error_code(std::errc::invalid_argument);
-            return;
-        }
-        total_length += iso_desc.length;
-        // 客户端描述符里的 offset 被丢弃：libusb 的 iso_packet_desc 没有 offset
-        // 字段（buffer 布局隐式连续），发送端 offset 由 send_transfer_data 按
-        // pkt.length 累加自行计算，恶意 offset 无法影响服务器的数据定位
-        set_iso_descriptor(handle, i, iso_desc);
-    }
+    return static_cast<std::size_t>(trx->length) > length ? LIBUSB_CONTROL_SETUP_SIZE : 0;
 }

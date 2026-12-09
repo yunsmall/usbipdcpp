@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <unordered_map>
 
@@ -14,7 +15,7 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
+#include "usbipdcpp/core/transfer/TransferTypes.h"
 
 namespace usbipdcpp::usbredir::detail {
 
@@ -121,7 +122,9 @@ private:
     void submit_interrupt(std::uint64_t redir_id, const usb_redir_interrupt_packet_header &header,
                           const std::uint8_t *data, int data_len);
     bool submit_transfer(const std::shared_ptr<TransferContext> &context, TransferRequest &request,
-                         TransferSource &source, const UsbEndpoint &endpoint);
+                         std::span<const std::byte> payload,
+                         std::span<const IsoPacketDescriptor> iso_descriptors,
+                         const UsbEndpoint &endpoint);
     void submit_synthesized(const std::shared_ptr<TransferContext> &context, const SetupPacket &setup,
                             std::uint32_t length);
     void send_control_response(const TransferContext &context, std::uint8_t status,

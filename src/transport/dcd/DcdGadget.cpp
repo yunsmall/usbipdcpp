@@ -17,8 +17,8 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 #include "usbipdcpp/core/transfer/OutRequestSizing.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/FixedVector.h"
@@ -143,6 +143,8 @@ struct EndpointRuntime {
     std::uint32_t pending_id = 0;
     /// IN：待发送数据；OUT：接收缓冲
     std::vector<std::uint8_t> buffer;
+    /// IN 数据使用 transfer 自身缓冲发送时，handle 必须活到硬件完成
+    TransferHandle in_flight_transfer;
     /// 预算模式下该端点单笔缓冲上限（0 = 未启用，按需分配）
     std::size_t buffer_limit = 0;
     /// 设备模型对下一笔 OUT 的精确长度（0 = 由传输层决定）
@@ -532,11 +534,11 @@ void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stag
     const UsbEndpoint &endpoint = request.endpoint == 0x80 ? device_->ep0_in : device_->ep0_out;
     const std::vector<std::uint8_t> empty;
     const auto &data = out_data ? *out_data : empty;
-    MemoryTransferSource source(std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(data.data()), data.size()));
+    const auto payload = std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(data.data()), data.size());
 
     error_code ec;
-    device_->handler->receive_urb(request, source, endpoint, ec);
+    device_->handler->submit_urb(request, endpoint, {}, payload, false, {}, ec);
     if (ec) {
         control_pending_id_ = 0;
         control_phase_ = ControlPhase::Idle;
@@ -667,6 +669,8 @@ void DcdGadget::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t a
         return;
     }
     runtime->hw_in_flight = false;
+    // 硬件已经用完 IN 数据缓冲，可以归还 transfer
+    runtime->in_flight_transfer.reset();
 
     if (runtime->halted) {
         runtime->zlp_pending = false;
@@ -759,16 +763,15 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
 
     // 等时包描述符给了模型才知道这一帧的槽位大小；块传输没有描述符
     IsoPacketDescriptor iso_packet{};
-    MemoryTransferSource source;
+    std::span<const IsoPacketDescriptor> iso_descriptors;
     if (runtime.is_iso) {
         iso_packet.offset = 0;
         iso_packet.length = runtime.endpoint.max_packet_size;
-        source = MemoryTransferSource(std::span<const std::byte>{},
-                                      std::span<const IsoPacketDescriptor>(&iso_packet, 1));
+        iso_descriptors = std::span<const IsoPacketDescriptor>(&iso_packet, 1);
     }
 
     error_code ec;
-    device_->handler->receive_urb(request, source, runtime.endpoint, ec);
+    device_->handler->submit_urb(request, runtime.endpoint, {}, {}, false, iso_descriptors, ec);
     if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
@@ -800,7 +803,17 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
     request.endpoint = runtime.endpoint.address;
     request.transfer_buffer_length = actual_length;
 
+    // 主机数据已经在端点缓冲里：作为建议存储传给 operator，接受时由
+    // transfer_buffer 直接指向这块内存；ISO handler 直接操作 transfer
+    // 内部缓冲，不传存储（由 submit_urb 拷入）
+    std::span<std::byte> storage;
+    if (!runtime.is_iso && actual_length > 0) {
+        storage = std::span<std::byte>(
+                reinterpret_cast<std::byte *>(runtime.buffer.data()), actual_length);
+    }
+
     IsoPacketDescriptor iso_packet{};
+    std::span<const IsoPacketDescriptor> iso_descriptors;
     if (runtime.is_iso) {
         request.number_of_packets = 1;
         request.interval = runtime.endpoint.interval;
@@ -808,14 +821,13 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
         iso_packet.offset = 0;
         iso_packet.length = runtime.endpoint.max_packet_size;
         iso_packet.actual_length = actual_length;
+        iso_descriptors = std::span<const IsoPacketDescriptor>(&iso_packet, 1);
     }
 
-    MemoryTransferSource source(
-            std::span<const std::byte>(reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length),
-            runtime.is_iso ? std::span<const IsoPacketDescriptor>(&iso_packet, 1)
-                           : std::span<const IsoPacketDescriptor>{});
+    const auto payload = std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length);
     error_code ec;
-    device_->handler->receive_urb(request, source, runtime.endpoint, ec);
+    device_->handler->submit_urb(request, runtime.endpoint, storage, payload, true, iso_descriptors, ec);
     if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
@@ -896,7 +908,6 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
         return;
     }
 
-    error_code read_ec;
     if (runtime->buffer_limit != 0 && pending.completion.actual_length > runtime->buffer_limit) {
         // 设备侧应答超过端点预算属于配置错误，不能为它扩容
         SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 应答 {} 字节超过缓冲预算 {}",
@@ -904,14 +915,38 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
         stop_requested_.store(true, std::memory_order_release);
         return;
     }
-    runtime->buffer.clear();
-    read_completion_data(pending.completion, runtime->buffer, read_ec);
-    if (read_ec) {
-        SPDLOG_ERROR("dcd: 读取 IN 完成数据失败：{}", read_ec.message());
-        return;
+
+    // 优先直接用 transfer 的连续缓冲发送（模型写入的 IN 数据就在里面），
+    // handle 保活到硬件完成；operator 不暴露连续缓冲时回退到运行时缓冲
+    std::span<const std::byte> payload;
+    bool using_transfer_buffer = false;
+    if (pending.completion.transfer) {
+        auto *op = pending.completion.transfer.get_operator();
+        auto buffer = op ? op->transfer_buffer(pending.completion.transfer.get()) : std::span<std::byte>{};
+        if (!buffer.empty()) {
+            using_transfer_buffer = true;
+            const auto length = std::min<std::size_t>(
+                    std::min<std::size_t>(pending.completion.actual_length, buffer.size()), 0xFFFF);
+            if (length > 0) {
+                runtime->in_flight_transfer = std::move(pending.completion.transfer);
+                payload = std::span<const std::byte>(
+                        reinterpret_cast<const std::byte *>(buffer.data()), length);
+            }
+        }
     }
-    if (runtime->buffer.size() > 0xFFFF) {
-        runtime->buffer.resize(0xFFFF);
+    if (!using_transfer_buffer) {
+        error_code read_ec;
+        runtime->buffer.clear();
+        read_completion_data(pending.completion, runtime->buffer, read_ec);
+        if (read_ec) {
+            SPDLOG_ERROR("dcd: 读取 IN 完成数据失败：{}", read_ec.message());
+            return;
+        }
+        if (runtime->buffer.size() > 0xFFFF) {
+            runtime->buffer.resize(0xFFFF);
+        }
+        payload = std::span<const std::byte>(
+                reinterpret_cast<const std::byte *>(runtime->buffer.data()), runtime->buffer.size());
     }
 
     if (!runtime->is_iso) {
@@ -919,14 +954,16 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
         // 紧跟下一阶段数据，补零会污染主机下一笔 URB
         runtime->zlp_pending =
                 pending.completion.zero_packet &&
-                device_core::needs_zero_length_packet(runtime->buffer.size(), runtime->endpoint.max_packet_size);
+                device_core::needs_zero_length_packet(payload.size(), runtime->endpoint.max_packet_size);
     }
     // 等时的空包是合法的一帧，不能补 ZLP；ZLP 只属于块/中断传输
-    const auto kind = (runtime->buffer.empty() && !runtime->is_iso) ? XferKind::Zlp : XferKind::Data;
+    const auto kind = (payload.empty() && !runtime->is_iso) ? XferKind::Zlp : XferKind::Data;
+    // IN 方向后端只读；底层内存来自 runtime->buffer，本身不是 const 对象
     runtime->hw_in_flight = send_xfer(
             runtime->endpoint.address,
-            runtime->buffer.empty() ? nullptr : runtime->buffer.data(),
-            static_cast<std::uint16_t>(runtime->buffer.size()), kind);
+            payload.empty() ? nullptr : const_cast<std::uint8_t *>(
+                                                    reinterpret_cast<const std::uint8_t *>(payload.data())),
+            static_cast<std::uint16_t>(payload.size()), kind);
     if (!runtime->hw_in_flight) {
         SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 启动传输失败", runtime->endpoint.address);
         stop_requested_.store(true, std::memory_order_release);

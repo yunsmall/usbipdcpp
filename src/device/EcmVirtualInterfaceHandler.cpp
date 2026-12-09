@@ -257,14 +257,23 @@ void EcmDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const U
         // 不是 MPS 整数倍）或 ZLP 结束一帧；USB/IP 的 URB_ZERO_PACKET 表示
         // 这一笔主机 URB 用 ZLP 收尾，同样是帧尾。
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        const auto chunk_size = static_cast<std::uint32_t>(trx->data.size());
+        // 传输层直接放在端点缓冲（alloc_transfer_handle 的 storage）时按值取一份；自带缓冲
+        // 的实现保持原来的 move，避免 USB/IP 路径多一次拷贝
+        data_type chunk;
+        if (trx->has_external_payload()) {
+            const auto view = trx->payload_span();
+            chunk.assign(view.begin(), view.end());
+        }
+        else {
+            chunk = std::move(trx->data);
+        }
+        const auto chunk_size = static_cast<std::uint32_t>(chunk.size());
         const auto mps = ep.max_packet_size;
         const bool frame_end =
                 chunk_size == 0 ||
                 (mps != 0 && chunk_size % mps != 0) ||
                 (transfer_flags & static_cast<std::uint32_t>(TransferFlag::URB_ZERO_PACKET)) != 0;
 
-        data_type chunk = std::move(trx->data);
         data_type frame;
         {
             std::lock_guard lock(out_frame_mutex_);

@@ -124,26 +124,12 @@ SsEndpointCompanionDesc make_ss_endpoint_companion(const UsbEndpoint &endpoint, 
 
 } // namespace
 
-void VirtualDeviceHandler::receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
+void VirtualDeviceHandler::receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
                                        usbipdcpp::error_code &ec) {
     auto seqnum = request.id;
     auto transfer_flags = request.transfer_flags;
     auto transfer_buffer_length = request.transfer_buffer_length;
     const auto &setup_packet = request.setup;
-
-    // 按端点找接口级 operator，由它在自己的缓冲上读取 payload（虚拟设备默认
-    // 整块读入；自定义 operator 可以分块拉取）
-    auto *leaf_op = get_transfer_operator()->get_operator_for_ep(ep.address);
-    auto *raw_handle = leaf_op->alloc_transfer_handle(request);
-    if (!raw_handle) [[unlikely]] {
-        ec = std::make_error_code(std::errc::no_buffer_space);
-        return;
-    }
-    TransferHandle transfer(raw_handle, leaf_op);
-    leaf_op->recv_transfer_data(raw_handle, source, ec);
-    if (ec) {
-        return;
-    }
 
     dispatch_urb(request, seqnum, ep, transfer_flags, transfer_buffer_length, setup_packet,
                  std::move(transfer), ec);

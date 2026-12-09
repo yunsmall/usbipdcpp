@@ -24,7 +24,7 @@ class TransferOperator;
  * @code
  *   void* ptr = op->alloc_transfer_handle(request);
  *   TransferHandle handle(ptr, op);  // 接管所有权
- *   // 数据读写通过 op->write_transfer_data / op->recv_transfer_data
+ *   // 数据读写通过 op->transfer_buffer() / set_transfer_data / get_transfer_data
  *   // 函数结束时 handle 析构，自动调用 op->free_transfer_handle(ptr)
  * @endcode
  */

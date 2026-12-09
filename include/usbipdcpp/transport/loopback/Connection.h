@@ -10,9 +10,7 @@
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
 #include "usbipdcpp/core/type.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 namespace usbipdcpp::loopback {
 
@@ -85,8 +83,6 @@ public:
      * @param source 本次请求的字节源；本函数返回后 source 不再被引用
      * @return 设备处理返回的错误；端点不存在时会投递一条 ENOENT 完成并返回空
      */
-    usbipdcpp::error_code submit_urb(const TransferRequest &request, TransferSource &source);
-
     /**
      * @brief 提交一条 URB（payload 在内存里）
      * @param request 请求描述

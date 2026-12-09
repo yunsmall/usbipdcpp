@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/utils/ObjectPool.h"
 
@@ -24,7 +26,8 @@ namespace detail {
  */
 class USBIPDCPP_LIBUSB_API LibusbTransferOperator : public TransferOperator {
 public:
-    void *alloc_transfer_handle(const TransferRequest &request) override;
+    void *alloc_transfer_handle(const TransferRequest &request,
+                                std::span<std::byte> storage = {}) override;
     /**
      * @brief 归还 alloc_transfer_handle 分配的传输
      * @param handle alloc_transfer_handle 的返回值
@@ -36,11 +39,10 @@ public:
     bool transfer_is_in(void *handle) override;
 
     IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
-    void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
+    bool set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
-    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                             std::error_code &ec) override;
-    void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
+    [[nodiscard]] std::span<std::byte> transfer_buffer(void *handle) override;
+    [[nodiscard]] std::size_t payload_offset(void *handle, std::size_t length) const override;
 
 private:
     // 非同步传输对象池（num_iso_packets == 0），同步传输直接走 libusb_alloc_transfer。

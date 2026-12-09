@@ -25,10 +25,14 @@ void usbipdcpp::device::HidVirtualInterfaceHandler::handle_interrupt_transfer(st
         on_input_report_requested(transfer_buffer_length);
     }
     else {
-        // 中断 OUT：主机发送输出报告
+        // 中断 OUT：主机发送输出报告。数据可能由传输层直接放在端点缓冲里，
+        // 统一用 operator 视图读取
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        auto received_size = static_cast<std::uint32_t>(trx->data.size());
-        on_output_report_received(trx->data);
+        const auto view = trx->payload_span();
+        const auto report = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t *>(view.data()), view.size());
+        const auto received_size = static_cast<std::uint32_t>(report.size());
+        on_output_report_received(report);
 
         // transfer 析构时自动释放
         responder->submit(

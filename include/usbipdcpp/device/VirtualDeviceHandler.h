@@ -118,7 +118,7 @@ public:
         return interface_handlers[index].get();
     }
 
-    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint ep,
+    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
                      usbipdcpp::error_code &ec) override;
     /**
      * @brief 新的客户端连接时会调这个函数

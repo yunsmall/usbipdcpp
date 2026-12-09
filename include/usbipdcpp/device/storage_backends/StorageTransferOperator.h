@@ -11,14 +11,15 @@ class MscBulkOnlyHandler;
 /**
  * @brief MSC 零拷贝传输操作器
  *
- * IN：send_transfer_data 从 external_buf（mmap）直接发送
- * OUT：recv_transfer_data 直读入 CBW/staging 并解析
+ * IN：send_direct 从 external_buf（mmap）直接发送
+ * OUT：receive_direct 直读入 CBW/staging 并解析
  */
 class StorageTransferOperator : public TransferOperator {
 public:
     explicit StorageTransferOperator(MscBulkOnlyHandler *handler);
 
-    void *alloc_transfer_handle(const TransferRequest &request) override;
+    void *alloc_transfer_handle(const TransferRequest &request,
+                                std::span<std::byte> storage = {}) override;
     void free_transfer_handle(void *handle) override;
 
     std::size_t get_actual_length(void *handle) override;
@@ -26,11 +27,14 @@ public:
     bool transfer_is_in(void *handle) override;
 
     IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
-    void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
+    bool set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
-    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                             std::error_code &ec) override;
-    void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
+    [[nodiscard]] std::span<std::byte> transfer_buffer(void *handle) override;
+    bool receive_direct(void *handle, DirectTransferIo io, std::size_t length,
+                        std::error_code &ec) override;
+    bool send_direct(void *handle, DirectTransferIo io, std::size_t length,
+                     std::error_code &ec) override;
+    void payload_received(void *handle, std::size_t length) override;
 
 private:
     MscBulkOnlyHandler *handler_;

@@ -444,7 +444,7 @@ namespace {
 class ForeignDeviceHandler : public AbstDeviceHandler {
 public:
     using AbstDeviceHandler::AbstDeviceHandler;
-    void receive_urb(const TransferRequest &, TransferSource &, UsbEndpoint,
+    void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint,
                      usbipdcpp::error_code &) override {
     }
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }

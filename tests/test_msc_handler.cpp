@@ -94,8 +94,8 @@ std::array<std::uint8_t, 16> write10_cdb(std::uint32_t lba, std::uint16_t blocks
     return cdb;
 }
 
-// 模拟网络层收下 OUT 数据（对齐 StorageTransferOperator::recv_transfer_data 的
-// fallback 路径：alloc 时 prepare_out_buffer 设 external_buf，收完回调
+// 模拟网络层收下 OUT 数据（对齐 StorageTransferOperator 的 OUT 路径：alloc 时
+// prepare_out_buffer 设 external_buf，收完回调 payload_received /
 // on_out_data_received）。CBW（Idle）时 external_buf 为空走 fallback_data
 void deliver_out_data(MscBulkOnlyHandler &msc, std::uint32_t seqnum, const data_type &payload) {
     // 用基类指针调虚函数分配：避免对 StorageTransferOperator 做多态下行
@@ -180,21 +180,21 @@ void deliver_control_urb(MscFixture &fixture, std::uint32_t seqnum, UsbIpDirecti
                          const SetupPacket &setup, usbipdcpp::error_code &ec) {
     const bool in = direction == UsbIpDirection::In;
     auto cmd = make_cmd_submit(seqnum, 0x00, direction, setup.length, setup, {});
-    deliver_urb(fixture.device->handler, cmd, in ? fixture.device->ep0_in : fixture.device->ep0_out, ec);
+    deliver_urb(fixture.device->handler, std::move(cmd), in ? fixture.device->ep0_in : fixture.device->ep0_out, ec);
 }
 
 void deliver_bulk_out_urb(MscFixture &fixture, std::uint32_t seqnum, const data_type &payload,
                           usbipdcpp::error_code &ec) {
     auto cmd = make_cmd_submit(seqnum, static_cast<std::uint8_t>(fixture.ep_out.address & 0x7F),
                                UsbIpDirection::Out, payload.size(), {}, payload);
-    deliver_urb(fixture.device->handler, cmd, fixture.ep_out, ec);
+    deliver_urb(fixture.device->handler, std::move(cmd), fixture.ep_out, ec);
 }
 
 void deliver_bulk_in_urb(MscFixture &fixture, std::uint32_t seqnum, std::uint32_t length,
                          usbipdcpp::error_code &ec) {
     auto cmd = make_cmd_submit(seqnum, static_cast<std::uint8_t>(fixture.ep_in.address & 0x7F),
                                UsbIpDirection::In, length, {}, {});
-    deliver_urb(fixture.device->handler, cmd, fixture.ep_in, ec);
+    deliver_urb(fixture.device->handler, std::move(cmd), fixture.ep_in, ec);
 }
 
 data_type generic_completion_data(const TransferCompletion &completion) {

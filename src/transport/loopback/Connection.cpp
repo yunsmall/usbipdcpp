@@ -66,7 +66,9 @@ void Connection::stop() {
     }
 }
 
-usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request, TransferSource &source) {
+usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request,
+                                             std::span<const std::byte> payload,
+                                             std::span<const IsoPacketDescriptor> iso_descriptors) {
     if (!started_.load(std::memory_order_acquire) || !device_ || !device_->handler) {
         return make_error_code(ErrorType::INVALID_ARG);
     }
@@ -76,32 +78,12 @@ usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request, Tra
         // 端点不存在：投递一条 ENOENT 完成，保证每个请求都有应答
         on_completion(TransferCompletion::with_status(
                 request.id, static_cast<std::uint32_t>(UrbStatusType::StatusENOENT)));
-        std::error_code drain_ec;
-        source.drain(drain_ec);
-        if (drain_ec) {
-            return drain_ec;
-        }
         return {};
     }
 
     usbipdcpp::error_code ec;
-    device_->handler->receive_urb(request, source, found->first, ec);
-    if (ec) {
-        // 与 USB/IP 的收包线程一致：处理出错时不再读剩余 payload，连接即将结束
-        return ec;
-    }
-
-    // handler 没读完的 payload 必须丢弃，否则下一次提交的字节边界会错位
-    std::error_code drain_ec;
-    source.drain(drain_ec);
-    return drain_ec;
-}
-
-usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request,
-                                             std::span<const std::byte> payload,
-                                             std::span<const IsoPacketDescriptor> iso_descriptors) {
-    MemoryTransferSource source(payload, iso_descriptors);
-    return submit_urb(request, source);
+    device_->handler->submit_urb(request, found->first, {}, payload, false, iso_descriptors, ec);
+    return ec;
 }
 
 CancelResult Connection::cancel(std::uint32_t transfer_id, std::uint32_t cancel_token) {

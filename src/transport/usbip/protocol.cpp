@@ -8,8 +8,6 @@
 #include <variant>
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/transport/usbip/DeviceWire.h"
-#include "usbipdcpp/transport/usbip/SocketDataSink.h"
-#include "usbipdcpp/utils/SmallVector.h"
 
 
 using namespace usbipdcpp;
@@ -196,9 +194,63 @@ void UsbIpResponse::UsbIpRetSubmit::to_socket(asio::ip::tcp::socket &sock, error
         void *raw_handle = transfer.get();
 
         asio::write(sock, asio::buffer(data1), ec);
-        if (!ec) {
-            SocketDataSink sink(sock);
-            op->write_transfer_data(raw_handle, sink, op->transfer_is_in(raw_handle) ? actual_length : 0, ec);
+        if (ec) {
+            return;
+        }
+
+        const std::size_t payload_length =
+                op->transfer_is_in(raw_handle) ? static_cast<std::size_t>(actual_length) : 0;
+        bool payload_written = false;
+        if (payload_length > 0) {
+            // 传输层先问 operator 能不能在 socket 上直接发（sendfile 等），
+            // 否则从 transfer 的 payload 缓冲普通写出
+            DirectTransferIo io{.handle = static_cast<std::intptr_t>(sock.native_handle())};
+            payload_written = op->send_direct(raw_handle, io, payload_length, ec);
+            if (ec) {
+                return;
+            }
+            if (!payload_written) {
+                const auto buffer = op->transfer_buffer(raw_handle);
+                const auto offset = op->payload_offset(raw_handle, payload_length);
+                if (buffer.size() < offset + payload_length) [[unlikely]] {
+                    ec = std::make_error_code(std::errc::no_buffer_space);
+                    return;
+                }
+                if (number_of_packets == 0) {
+                    asio::write(sock, asio::buffer(buffer.data() + offset, payload_length), ec);
+                }
+                else {
+                    std::vector<asio::const_buffer> parts;
+                    parts.reserve(number_of_packets);
+                    for (std::uint32_t i = 0; i < number_of_packets; ++i) {
+                        const auto iso = op->get_iso_descriptor(raw_handle, static_cast<int>(i));
+                        if (iso.offset > buffer.size() - offset ||
+                            iso.actual_length > buffer.size() - offset - iso.offset) [[unlikely]] {
+                            ec = std::make_error_code(std::errc::invalid_argument);
+                            return;
+                        }
+                        parts.emplace_back(buffer.data() + offset + iso.offset, iso.actual_length);
+                    }
+                    asio::write(sock, parts, ec);
+                }
+            }
+        }
+        // 等时描述符跟在数据段后面（数据长度 0 时也要发，vhci 按包数读取）
+        if (!ec && number_of_packets > 0 && !payload_written) {
+            for (std::uint32_t i = 0; i < number_of_packets; ++i) {
+                const auto iso = op->get_iso_descriptor(raw_handle, static_cast<int>(i));
+                UsbIpIsoPacketDescriptor wire{
+                        .offset = iso.offset,
+                        .length = iso.length,
+                        .actual_length = iso.actual_length,
+                        .status = iso.status,
+                };
+                const auto bytes = wire.to_bytes();
+                asio::write(sock, asio::buffer(bytes), ec);
+                if (ec) {
+                    return;
+                }
+            }
         }
     }
     else {
@@ -224,7 +276,7 @@ void UsbIpResponse::UsbIpRetSubmit::from_socket(asio::ip::tcp::socket &sock, usb
     // 内核 stub 对 OUT 响应不回发数据（stub_tx.c 只在 usb_pipein 时发 buffer）。
     // 内核 vhci 用 seqnum 匹配自己发出的 CMD_SUBMIT，按 URB 方向决定是否读数据
     // （usbip_recv_xbuff 对 OUT 直接跳过）。需要数据阶段的调用方应基于自己的
-    // 传输方向，通过 transfer 的 recv_transfer_data 显式读取
+    // 传输方向，通过 operator 的 transfer_buffer 显式读取
 }
 
 
@@ -433,8 +485,8 @@ void UsbIpCommand::UsbIpCmdSubmit::from_socket(asio::ip::tcp::socket &sock, usbi
         ec = std::make_error_code(std::errc::no_buffer_space);
         return;
     }
-    // payload 与等时描述符不在这里读：只解析固定部分，由 TransferSource 按需
-    // 读取。调用方负责在 receive_urb 返回后把剩余字节收尾，保持流边界
+    // payload 与等时描述符不在这里读：只解析固定头。需要完整 URB 的调用方
+    // 走 get_cmd_from_socket，由传输层分配并填充 transfer
 }
 
 array_data_type<calculate_total_size_with_array<decltype(UsbIpHeaderBasic{}.to_bytes()),
@@ -503,8 +555,8 @@ usbipdcpp::usbip::UsbIpCommand::OpCmdVariant usbipdcpp::usbip::UsbIpCommand::get
     }
 }
 
-usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_cmd_from_socket(asio::ip::tcp::socket &sock,
-                                                                                 usbipdcpp::error_code &ec) {
+usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_cmd_from_socket(
+        asio::ip::tcp::socket &sock, AbstDeviceHandler *handler, usbipdcpp::error_code &ec) {
     auto command = read_u32(sock, ec);
     if (ec) {
         normalize_read_error(ec);
@@ -519,6 +571,82 @@ usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_c
             if (ec) {
                 normalize_read_error(ec);
                 return CmdVariant{};
+            }
+            if (!handler) [[unlikely]] {
+                // 只解析固定部分的调用方（协议兼容性测试等）：没有 handler
+                // 就无法分配 transfer，也不应消费 payload
+                return cmd;
+            }
+
+            const bool out = cmd.header.direction == UsbIpDirection::Out;
+            std::uint8_t real_ep = static_cast<std::uint8_t>(cmd.header.ep);
+            if (!out) {
+                real_ep |= 0x80;
+            }
+            const int num_iso = (cmd.number_of_packets != 0 && cmd.number_of_packets != 0xFFFFFFFF)
+                                        ? static_cast<int>(cmd.number_of_packets)
+                                        : 0;
+
+            TransferRequest request{};
+            request.id = cmd.header.seqnum;
+            request.endpoint = real_ep;
+            request.transfer_flags = cmd.transfer_flags;
+            request.transfer_buffer_length = cmd.transfer_buffer_length;
+            request.start_frame = cmd.start_frame;
+            request.number_of_packets = cmd.number_of_packets;
+            request.interval = cmd.interval;
+            request.setup = cmd.setup;
+
+            auto *leaf_op = handler->get_transfer_operator()->get_operator_for_ep(real_ep);
+            void *raw = leaf_op->alloc_transfer_handle(request);
+            if (!raw) [[unlikely]] {
+                ec = std::make_error_code(std::errc::no_buffer_space);
+                return CmdVariant{};
+            }
+            cmd.transfer = TransferHandle(raw, leaf_op);
+
+            // OUT payload：先问 operator 能否在 socket 上直通，否则读进它的
+            // payload 缓冲
+            if (out && cmd.transfer_buffer_length > 0) {
+                DirectTransferIo io{.handle = static_cast<std::intptr_t>(sock.native_handle())};
+                const bool handled = leaf_op->receive_direct(raw, io, cmd.transfer_buffer_length, ec);
+                if (!handled && !ec) {
+                    const auto buffer = leaf_op->transfer_buffer(raw);
+                    const auto offset = leaf_op->payload_offset(raw, cmd.transfer_buffer_length);
+                    if (buffer.size() < offset + cmd.transfer_buffer_length) [[unlikely]] {
+                        ec = std::make_error_code(std::errc::no_buffer_space);
+                        return CmdVariant{};
+                    }
+                    asio::read(sock, asio::buffer(buffer.data() + offset, cmd.transfer_buffer_length), ec);
+                    if (ec) {
+                        return CmdVariant{};
+                    }
+                    leaf_op->set_actual_length(raw, cmd.transfer_buffer_length);
+                    leaf_op->payload_received(raw, cmd.transfer_buffer_length);
+                }
+                if (ec) {
+                    return CmdVariant{};
+                }
+            }
+
+            // 等时描述符紧随 payload；operator 校验非法描述符
+            for (int i = 0; i < num_iso; ++i) {
+                UsbIpIsoPacketDescriptor wire{};
+                wire.from_socket(sock, ec);
+                if (ec) {
+                    normalize_read_error(ec);
+                    return CmdVariant{};
+                }
+                const IsoPacketDescriptor desc{
+                        .offset = wire.offset,
+                        .length = wire.length,
+                        .actual_length = wire.actual_length,
+                        .status = wire.status,
+                };
+                if (!leaf_op->set_iso_descriptor(raw, i, desc)) {
+                    ec = std::make_error_code(std::errc::invalid_argument);
+                    return CmdVariant{};
+                }
             }
             return cmd;
         }

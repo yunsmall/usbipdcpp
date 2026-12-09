@@ -45,7 +45,8 @@ public:
 
     // ========== TransferOperator 接口 ==========
 
-    void *alloc_transfer_handle(const TransferRequest &request) override;
+    void *alloc_transfer_handle(const TransferRequest &request,
+                                std::span<std::byte> storage = {}) override;
     void free_transfer_handle(void *handle) override;
 
     std::size_t get_actual_length(void *handle) override;
@@ -53,11 +54,7 @@ public:
     bool transfer_is_in(void *handle) override;
 
     IsoPacketDescriptor get_iso_descriptor(void *handle, int index) override;
-    void set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
-
-    void write_transfer_data(void *handle, TransferDataSink &sink, std::size_t length,
-                             std::error_code &ec) override;
-    void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
+    bool set_iso_descriptor(void *handle, int index, const IsoPacketDescriptor &desc) override;
 
 private:
     GenericTransferOperator generic_op_;

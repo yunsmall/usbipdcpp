@@ -12,11 +12,8 @@
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/core/transfer/TransferHandle.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/core/transfer/TransferSource.h"
-#include "usbipdcpp/core/transfer/TransferDataSink.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 
 // 工具
 #include "usbipdcpp/utils/StringPool.h"

@@ -55,7 +55,6 @@ if (TARGET usbipdcpp_heap_guard)
     target_link_libraries(test_zero_heap PRIVATE usbipdcpp_heap_guard)
 endif ()
 add_usbip_test_file(test_transfer_handle)
-add_usbip_test_file(test_transfer_source)
 add_test_file(test_transfer_operator_pool)
 if (TARGET usbipdcpp_loopback)
     add_test_file(test_loopback)
@@ -167,10 +166,6 @@ if (TARGET usbipdcpp_virtual_device)
     add_usbip_test_file(test_network_vdev)
     target_link_libraries(test_network_vdev PRIVATE usbipdcpp_virtual_device)
 
-    # 分块 bulk 传输：设备侧按块从 TransferSource 拉取，覆盖分块边界、内容
-    # 完整性与真实 socket 上的流对齐
-    add_usbip_test_file(test_bulk_chunking)
-    target_link_libraries(test_bulk_chunking PRIVATE usbipdcpp_virtual_device)
     # 设备被物理移除（is_device_removed()）后的释放语义专项：丢弃语义、
     # 断开/stop/多客户端争用等场景
     add_usbip_test_file(test_device_removal)

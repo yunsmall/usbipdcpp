@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstring>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
@@ -17,6 +20,10 @@ TransferRequest make_request(std::uint32_t length, bool in = true, std::uint32_t
     request.transfer_buffer_length = length;
     request.number_of_packets = iso_packets;
     return request;
+}
+
+std::span<std::byte> byte_span(std::vector<std::uint8_t> &storage) {
+    return {reinterpret_cast<std::byte *>(storage.data()), storage.size()};
 }
 
 } // namespace
@@ -150,4 +157,72 @@ TEST(TestGenericTransferOperatorPool, NoHeapFallbackRejectsWhenPoolExhausted) {
     }
     // 归还后重新可用
     EXPECT_NE(op.alloc_transfer_handle(make_request(64)), nullptr);
+}
+
+TEST(GenericTransferExternalStorage, SetDataWritesIntoStorage) {
+    GenericTransferOperator op;
+    std::vector<std::uint8_t> storage(64, 0);
+    auto request = make_request(storage.size());
+
+    void *handle = op.alloc_transfer_handle(request, byte_span(storage));
+    ASSERT_NE(handle, nullptr);
+    auto *trx = GenericTransfer::from_handle(handle);
+    // 绑定外部存储后内部 vector 不再分配/占用
+    EXPECT_TRUE(trx->data.empty());
+    EXPECT_EQ(trx->external_data, storage.data());
+
+    const std::vector<std::uint8_t> source = {1, 2, 3, 4};
+    EXPECT_EQ(op.set_transfer_data(handle, std::span<const std::uint8_t>(source), storage.size()),
+              source.size());
+    EXPECT_EQ(std::vector<std::uint8_t>(storage.begin(), storage.begin() + 4), source);
+    EXPECT_EQ(op.get_actual_length(handle), source.size());
+
+    const auto view = trx->payload_span();
+    EXPECT_EQ(view.data(), storage.data());
+    EXPECT_EQ(view.size(), source.size());
+
+    op.free_transfer_handle(handle);
+}
+
+
+TEST(GenericTransferExternalStorage, TooSmallStorageFallsBackToInternal) {
+    GenericTransferOperator op;
+    std::vector<std::uint8_t> storage(8, 0);
+    auto request = make_request(64);
+
+    void *handle = op.alloc_transfer_handle(request, byte_span(storage));
+    ASSERT_NE(handle, nullptr);
+    auto *trx = GenericTransfer::from_handle(handle);
+    EXPECT_EQ(trx->external_data, nullptr);
+    EXPECT_EQ(trx->data.size(), 64u);
+    op.free_transfer_handle(handle);
+}
+
+TEST(GenericTransferExternalStorage, EmptyStorageKeepsInternalBuffer) {
+    GenericTransferOperator op;
+    auto request = make_request(16);
+    void *handle = op.alloc_transfer_handle(request);
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(GenericTransfer::from_handle(handle)->external_data, nullptr);
+    EXPECT_EQ(GenericTransfer::from_handle(handle)->data.size(), 16u);
+    op.free_transfer_handle(handle);
+}
+
+TEST(GenericTransferExternalStorage, DirectInternalWriteStillVisibleInView) {
+    // 不走 set_transfer_data、直接改 trx->data 的旧 handler（控制面）仍然
+    // 能从视图看到数据，传输层据此回退到复制路径
+    GenericTransferOperator op;
+    std::vector<std::uint8_t> storage(8, 0);
+    auto request = make_request(8);
+    void *handle = op.alloc_transfer_handle(request, byte_span(storage));
+    ASSERT_NE(handle, nullptr);
+
+    auto *trx = GenericTransfer::from_handle(handle);
+    trx->external_data = nullptr; // 模拟实现忽略外部存储
+    trx->data.assign({9, 8, 7});
+    trx->actual_length = 3;
+    const auto view = trx->payload_span();
+    EXPECT_EQ(view.size(), 3u);
+    EXPECT_EQ(view[0], 9);
+    op.free_transfer_handle(handle);
 }

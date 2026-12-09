@@ -1,5 +1,5 @@
 // 回环传输的契约测试：不经过 socket/线格式，直接验证 URB 提交、完成回调、
-// 取消、端点不存在、停止后拒绝提交，以及内存 TransferSource 的边界。
+// 取消、端点不存在、停止后拒绝提交，以及 span 载荷的边界。
 
 #include <gtest/gtest.h>
 
@@ -14,7 +14,7 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/core/transfer/MemoryTransferSource.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/transport/loopback/Connection.h"
 
 using namespace usbipdcpp;
@@ -56,27 +56,24 @@ public:
         responder->stop_transfer();
     }
 
-    void receive_urb(const TransferRequest &request, TransferSource &source, UsbEndpoint, error_code &ec) override {
+    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint, error_code &ec) override {
         if (fail_receive) {
             ec = make_error_code(ErrorType::INTERNAL_ERROR);
             return;
         }
 
-        data_type payload(request.transfer_buffer_length);
-        auto read = source.read(
-                std::span<std::byte>(reinterpret_cast<std::byte *>(payload.data()), payload.size()), ec);
-        if (ec) {
-            return;
-        }
-        payload.resize(read);
+        auto *op = transfer.get_operator();
+        const auto actual = op->get_actual_length(transfer.get());
+        const auto buffer = op->transfer_buffer(transfer.get());
+        const auto offset = op->payload_offset(transfer.get(), actual);
+        const auto length = std::min<std::size_t>(actual, buffer.size() - offset);
+        data_type payload(reinterpret_cast<const std::uint8_t *>(buffer.data() + offset),
+                          reinterpret_cast<const std::uint8_t *>(buffer.data() + offset) + length);
         const auto payload_size = payload.size();
 
         std::vector<IsoPacketDescriptor> iso(static_cast<std::size_t>(request.iso_packet_count()));
-        if (!iso.empty()) {
-            source.read_iso_descriptors(std::span(iso), ec);
-            if (ec) {
-                return;
-            }
+        for (std::size_t i = 0; i < iso.size(); ++i) {
+            iso[i] = op->get_iso_descriptor(transfer.get(), static_cast<int>(i));
         }
 
         {
@@ -93,13 +90,11 @@ public:
         }
 
         if (request.is_in()) {
-            auto *op = get_transfer_operator();
-            void *raw = op->alloc_transfer_handle(request);
-            TransferHandle transfer(raw, op);
-            auto actual = op->set_transfer_data(raw, in_response, request.transfer_buffer_length);
+            const auto actual_in = op->set_transfer_data(
+                    transfer.get(), in_response, request.transfer_buffer_length);
             if (complete_iso) {
                 for (int i = 0; i < request.iso_packet_count(); ++i) {
-                    op->set_iso_descriptor(raw, i,
+                    op->set_iso_descriptor(transfer.get(), i,
                                            IsoPacketDescriptor{
                                                    .offset = static_cast<std::uint32_t>(i),
                                                    .length = 2,
@@ -108,12 +103,12 @@ public:
                                            });
                 }
                 responder->submit(TransferCompletion::with_transfer(
-                        request.id, 0, static_cast<std::uint32_t>(actual),
+                        request.id, 0, static_cast<std::uint32_t>(actual_in),
                         static_cast<std::uint32_t>(request.iso_packet_count()), std::move(transfer)));
             }
             else {
                 responder->submit(TransferCompletion::ok_with_transfer(
-                        request.id, static_cast<std::uint32_t>(actual), std::move(transfer)));
+                        request.id, static_cast<std::uint32_t>(actual_in), std::move(transfer)));
             }
         }
         else {
@@ -194,50 +189,6 @@ TransferRequest make_request(std::uint32_t id, std::uint8_t endpoint, std::uint3
 }
 
 } // namespace
-
-TEST(LoopbackMemorySource, ReadsPayloadThenIsoDescriptors) {
-    const data_type payload = {0x10, 0x20, 0x30};
-    const std::vector<IsoPacketDescriptor> iso = {
-            {.offset = 0, .length = 2, .actual_length = 2, .status = 0},
-            {.offset = 2, .length = 1, .actual_length = 1, .status = 0},
-    };
-    std::vector<std::byte> bytes(payload.size());
-    std::memcpy(bytes.data(), payload.data(), payload.size());
-
-    MemoryTransferSource source(std::span<const std::byte>(bytes), iso);
-    std::error_code ec;
-
-    std::array<std::byte, 1> first{};
-    EXPECT_EQ(source.read(std::span(first), ec), 1u);
-    EXPECT_FALSE(ec);
-    EXPECT_EQ(source.remaining(), 2u);
-    EXPECT_EQ(static_cast<std::uint8_t>(first[0]), 0x10);
-
-    std::array<std::byte, 8> rest{};
-    EXPECT_EQ(source.read(std::span(rest), ec), 2u);
-    EXPECT_EQ(source.remaining(), 0u);
-
-    std::array<IsoPacketDescriptor, 1> iso_out{};
-    source.read_iso_descriptors(std::span(iso_out), ec);
-    EXPECT_EQ(source.iso_packets_remaining(), 1);
-    EXPECT_EQ(iso_out[0], iso[0]);
-
-    std::array<IsoPacketDescriptor, 8> iso_rest{};
-    source.read_iso_descriptors(std::span(iso_rest), ec);
-    EXPECT_EQ(source.iso_packets_remaining(), 0);
-    EXPECT_EQ(iso_rest[0], iso[1]);
-}
-
-TEST(LoopbackMemorySource, EmptyPayloadAndSkip) {
-    MemoryTransferSource source;
-    std::error_code ec;
-    std::array<std::byte, 4> dst{};
-    EXPECT_EQ(source.remaining(), 0u);
-    EXPECT_EQ(source.read(std::span(dst), ec), 0u);
-    EXPECT_EQ(source.iso_packets_remaining(), 0);
-    source.drain(ec);
-    EXPECT_FALSE(ec);
-}
 
 TEST(LoopbackConnection, StartStopAndRestart) {
     auto device = make_test_device();
@@ -450,46 +401,6 @@ TEST(LoopbackConnection, CompletionFromBackgroundThread) {
     connection.stop();
 }
 
-TEST(LoopbackMemorySource, ClampsReadsAndHandlesPartialIso) {
-    const data_type payload = {1, 2, 3};
-    std::vector<std::byte> bytes(payload.size());
-    std::memcpy(bytes.data(), payload.data(), payload.size());
-    const std::vector<IsoPacketDescriptor> iso = {
-            {.offset = 0, .length = 1, .actual_length = 1, .status = 0},
-            {.offset = 1, .length = 2, .actual_length = 2, .status = 0},
-    };
-    MemoryTransferSource source(std::span<const std::byte>(bytes), iso);
-    std::error_code ec;
-
-    // 目标缓冲大于 remaining：只返回剩余字节，不越界
-    std::array<std::byte, 8> big{};
-    EXPECT_EQ(source.read(std::span(big), ec), 3u);
-    EXPECT_EQ(source.remaining(), 0u);
-
-    // read_some 可以短读
-    MemoryTransferSource short_source(std::span<const std::byte>(bytes), iso);
-    std::array<std::byte, 1> one{};
-    EXPECT_EQ(short_source.read_some(std::span(one), ec), 1u);
-    EXPECT_EQ(short_source.read_some(std::span(one), ec), 1u);
-
-    // 描述符分批读取
-    std::array<IsoPacketDescriptor, 1> iso_one{};
-    short_source.read_iso_descriptors(std::span(iso_one), ec);
-    EXPECT_EQ(short_source.iso_packets_remaining(), 1);
-    EXPECT_EQ(iso_one[0], iso[0]);
-
-    // skip_remaining 只丢 payload，不影响描述符；drain 再丢掉描述符
-    MemoryTransferSource skip_source(std::span<const std::byte>(bytes), iso);
-    skip_source.skip_remaining(ec);
-    EXPECT_EQ(skip_source.remaining(), 0u);
-    EXPECT_EQ(skip_source.iso_packets_remaining(), 2);
-    skip_source.drain(ec);
-    EXPECT_EQ(skip_source.iso_packets_remaining(), 0);
-
-    // 内存源不支持直接 I/O
-    EXPECT_LT(short_source.direct_io().handle, 0);
-}
-
 TEST(LoopbackConnection, RejectsMissingDeviceOrHandler) {
     Connection null_connection(nullptr);
     error_code ec;
@@ -545,7 +456,7 @@ TEST(LoopbackConnection, HandlerFatalErrorPropagatesWithoutCompletion) {
     connection.stop();
 }
 
-TEST(LoopbackConnection, UnknownEndpointDrainsSource) {
+TEST(LoopbackConnection, UnknownEndpointStillCompletes) {
     auto device = make_test_device();
     auto handler = std::make_shared<LoopbackTestHandler>(*device);
     device->handler = handler;
@@ -558,52 +469,10 @@ TEST(LoopbackConnection, UnknownEndpointDrainsSource) {
     ASSERT_FALSE(ec);
 
     const data_type payload = {1, 2, 3};
-    MemoryTransferSource source(std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(payload.data()), payload.size()));
     auto request = make_request(32, 0x83, payload.size());
-    EXPECT_FALSE(connection.submit_urb(request, source));
-    EXPECT_EQ(source.remaining(), 0u);
-    ASSERT_EQ(sink.completions.size(), 1u);
-    EXPECT_EQ(sink.completions[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusENOENT));
-    connection.stop();
-}
-
-TEST(LoopbackConnection, DrainFailurePropagates) {
-    class FailingDrainSource : public TransferSource {
-    public:
-        [[nodiscard]] std::size_t remaining() const noexcept override {
-            return 4;
-        }
-        [[nodiscard]] int iso_packets_remaining() const noexcept override {
-            return 0;
-        }
-        std::size_t read(std::span<std::byte>, std::error_code &) override {
-            return 0;
-        }
-        std::size_t read_some(std::span<std::byte>, std::error_code &) override {
-            return 0;
-        }
-        void read_iso_descriptors(std::span<IsoPacketDescriptor>, std::error_code &) override {
-        }
-        void skip_remaining(std::error_code &ec) override {
-            ec = make_error_code(ErrorType::INTERNAL_ERROR);
-        }
-    };
-
-    auto device = make_test_device();
-    auto handler = std::make_shared<LoopbackTestHandler>(*device);
-    device->handler = handler;
-    Connection connection(device);
-    CompletionSink sink;
-    use_sink(connection, sink);
-
-    error_code ec;
-    connection.start(ec);
-    ASSERT_FALSE(ec);
-
-    FailingDrainSource source;
-    auto request = make_request(33, 0x83, 4);
-    EXPECT_EQ(connection.submit_urb(request, source), make_error_code(ErrorType::INTERNAL_ERROR));
+    EXPECT_FALSE(connection.submit_urb(request, std::span<const std::byte>(
+                                                    reinterpret_cast<const std::byte *>(payload.data()),
+                                                    payload.size())));
     ASSERT_EQ(sink.completions.size(), 1u);
     EXPECT_EQ(sink.completions[0].status, static_cast<std::uint32_t>(UrbStatusType::StatusENOENT));
     connection.stop();

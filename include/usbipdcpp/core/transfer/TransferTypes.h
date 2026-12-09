@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "usbipdcpp/Export.h"
@@ -98,8 +99,8 @@ struct TransferRequest {
  * @brief 一次 URB 级完成（设备栈的输出）
  *
  * IN 方向的数据由 transfer 持有（TransferOperator 的私有缓冲），传输适配器
- * 通过 operator 的 write_transfer_data 把它写到自己的链路上；OUT 方向或无
- * 数据阶段的完成不需要 transfer。
+ * 通过 operator 的 transfer_buffer() 直接读取；OUT 方向或无数据阶段的完成
+ * 不需要 transfer。
  */
 struct USBIPDCPP_CORE_API TransferCompletion {
     /// 对应 TransferRequest::id

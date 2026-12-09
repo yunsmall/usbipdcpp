@@ -25,7 +25,7 @@ namespace usbipdcpp::device {
  *
  * === OUT 方向（host → 设备，CBW / WRITE / UNMAP） ===
  * alloc_transfer_handle 时 prepare_out_buffer 设置 external_buf，
- * recv_transfer_data 优先 splice 直写文件（direct_io），回退 asio::read 到 external_buf，
+ * receive_direct 优先 splice 直写文件（direct_io），回退 asio::read 到 external_buf，
  * 随后 on_out_data_received 解析 CBW 或累积写数据。
  * - CBW：external_buf 为 nullptr，走 fallback_data，direct_io = false
  * - WRITE mmap：external_buf 指向 mmap 文件内存，direct_io = true
@@ -54,6 +54,9 @@ struct StorageIoTransfer {
      */
     std::size_t actual_length = 0;
 
+    /// 本次请求的 payload 长度（alloc 时记录，OUT 读取使用）
+    std::size_t buffer_length = 0;
+
     /**
      * @brief 文件 I/O 的起始 LBA 编号
      *
@@ -80,8 +83,8 @@ struct StorageIoTransfer {
      * - IN(READ mmap)：handle_bulk_transfer DataIn 中设为 true；
      * - OUT(WRITE mmap)：prepare_out_buffer 中设为 true。
      *
-     * CSW / CBW / staging 回退路径均为 false，send_transfer_data / recv_transfer_data
-     * 据此跳过 send_direct / recv_direct，直接走 asio 读写。
+     * CSW / CBW / staging 回退路径均为 false，send_direct / receive_direct
+     * 据此跳过零拷贝，直接走 asio 读写。
      */
     bool direct_io = false;
 
@@ -110,6 +113,7 @@ struct StorageIoTransfer {
     void reset() {
         external_buf = nullptr;
         actual_length = 0;
+        buffer_length = 0;
         file_lba = 0;
         file_offset = 0;
         direct_io = false;

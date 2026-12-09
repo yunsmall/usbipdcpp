@@ -216,7 +216,7 @@ void *MscBulkOnlyHandler::prepare_out_buffer(std::size_t length, StorageIoTransf
 }
 
 /** BOT 协议状态机：CBW 解析 → DataIn/DataOut → CSW。
- *  OUT 数据经 prepare_out_buffer → recv_transfer_data → on_out_data_received 进入本函数。
+ *  OUT 数据经 prepare_out_buffer → receive_direct（或 payload_received）→ on_out_data_received 进入本函数。
  *  staging_data_ 清空延迟到下一个 CBW（Idle 分支），防止上一个 IN 传输的 sender 线程还在读 */
 void MscBulkOnlyHandler::on_out_data_received(StorageIoTransfer *trx, std::size_t length) {
     std::lock_guard lock(mutex_);

@@ -647,8 +647,11 @@ void RndisDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const
         // 不检查 OID_GEN_CURRENT_PACKET_FILTER（RNDIS 数据初始化）状态：内核
         // gadget 的 rndis_rm_hdr 同样不看 state，主机在 INIT 前发数据帧属异常
         // 行为，照常处理与参考实现一致
+        // 传输层可能把主机数据直接放进端点缓冲（alloc_transfer_handle 的 storage），统一
+        // 通过 operator 的视图读取，兼容零拷贝和自有缓冲两种实现
         auto *trx = GenericTransfer::from_handle(transfer.get());
-        const auto chunk_size = static_cast<std::uint32_t>(trx->data.size());
+        const auto chunk = trx->payload_span();
+        const auto chunk_size = static_cast<std::uint32_t>(chunk.size());
         SPDLOG_TRACE("[RNDIS] OUT raw={} bytes", chunk_size);
 
         data_type consumed_bytes;
@@ -660,7 +663,10 @@ void RndisDataInterfaceHandler::handle_bulk_transfer(std::uint32_t seqnum, const
         std::uint32_t next_hint = 0;
         {
             std::lock_guard lock(out_stream_mutex_);
-            out_stream_buffer_.insert(out_stream_buffer_.end(), trx->data.begin(), trx->data.end());
+            out_stream_buffer_.insert(
+                    out_stream_buffer_.end(),
+                    reinterpret_cast<const std::uint8_t *>(chunk.data()),
+                    reinterpret_cast<const std::uint8_t *>(chunk.data()) + chunk.size());
             if (out_stream_buffer_.size() > out_stream_max_bytes_) {
                 // 流已经错位或消费方长期不取：继续缓冲只会吃内存
                 SPDLOG_WARN("[RNDIS] 重组缓冲超过 {} 字节，丢弃当前缓冲", out_stream_max_bytes_);
