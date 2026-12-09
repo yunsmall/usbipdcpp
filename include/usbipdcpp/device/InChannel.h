@@ -8,126 +8,187 @@
 #include <mutex>
 #include <optional>
 #include <span>
-#include <unordered_map>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/FixedVector.h"
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
 namespace usbipdcpp::device {
 
+/// 挂起的 IN 请求
+struct EndpointRequest {
+    std::uint32_t seqnum;
+    std::uint32_t length;
+    TransferHandle transfer;
+};
+
+/// 队列元素：端点地址 + 请求
+struct EndpointRequestEntry {
+    std::uint8_t ep_address;
+    EndpointRequest request;
+};
+
 /**
- * @brief 端点请求队列，按端点地址管理传输请求（纯数据容器，不加锁）
+ * @brief 端点请求队列（纯数据容器，不加锁）
  *
- * 用于管理每个端点的待处理 IN 传输请求。
- * 注意：所有方法都不加锁，调用者需自行管理互斥锁。
+ * 全局 FIFO 保存挂起的 IN 请求，每端点的先入先出由全局顺序自然保证。
+ * 存储由 USBIPDCPP_IN_PENDING_REQUESTS 选择：
+ *  - 0：std::vector，按需增长（桌面/服务器默认）；
+ *  - >0：FixedVector 内嵌槽位（零堆配置）；满时由调用方按 NAK 语义挤掉
+ *    最旧一条并回空完成，保证每个主机 URB 都有应答。
+ * 所有方法都不加锁，调用者需自行管理互斥锁。
+ *
+ * @tparam Storage 元素存储（std::vector 或 FixedVector）
  */
-class EndpointRequestQueue {
+template<typename Storage>
+class EndpointRequestQueueBase {
 public:
-    struct Request {
-        std::uint32_t seqnum;
-        std::uint32_t length;
-        TransferHandle transfer;
-    };
+    using Request = EndpointRequest;
+
+    /// 存储是否提供固定容量（FixedVector 有 full()，std::vector 没有）
+    static constexpr bool fixed_capacity = requires(const Storage &storage) { storage.full(); };
 
     /**
-     * @brief 向指定端点入队请求
+     * @brief 向队列尾部入队请求
+     * @return 是否入队成功；固定容量满时返回 false（调用方应先出队最旧的）
      * @note 调用者需已持有互斥锁
      */
-    void enqueue(std::uint8_t ep_address, Request request) {
-        queues_[ep_address].push_back(std::move(request));
+    bool enqueue(std::uint8_t ep_address, Request request) {
+        EndpointRequestEntry entry{ep_address, std::move(request)};
+        if constexpr (fixed_capacity) {
+            return entries_.try_push_back(std::move(entry));
+        }
+        else {
+            entries_.push_back(std::move(entry));
+            return true;
+        }
+    }
+
+    /// 固定容量是否已满；动态存储恒为 false
+    [[nodiscard]] bool full() const {
+        if constexpr (fixed_capacity) {
+            return entries_.full();
+        }
+        else {
+            return false;
+        }
     }
 
     /**
-     * @brief 从指定端点出队请求
+     * @brief 出队指定端点最早的请求
      * @note 调用者需已持有互斥锁
      */
     std::optional<Request> dequeue(std::uint8_t ep_address) {
-        auto it = queues_.find(ep_address);
-        if (it == queues_.end() || it->second.empty()) {
+        auto *entry = find(ep_address);
+        if (!entry) {
             return std::nullopt;
         }
-        auto req = std::move(it->second.front());
-        it->second.pop_front();
-        return req;
+        auto request = std::move(entry->request);
+        // 用下标转换：std::vector 的迭代器类型不能从裸指针隐式构造
+        const auto index = static_cast<std::size_t>(entry - entries_.data());
+        entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(index));
+        return request;
     }
 
     /**
-     * @brief 从任何有请求的端点出队请求（返回端点地址和请求）
-     * @return pair<端点地址, 请求>，如果所有队列都为空返回 nullopt
+     * @brief 出队全局最早的请求（任意端点）
+     * @return pair<端点地址, 请求>；队列为空返回 nullopt
      * @note 调用者需已持有互斥锁
      */
     std::optional<std::pair<std::uint8_t, Request>> dequeue_any() {
-        for (auto &[ep, queue]: queues_) {
-            if (!queue.empty()) {
-                auto req = std::move(queue.front());
-                queue.pop_front();
-                return std::make_pair(ep, std::move(req));
-            }
+        if (entries_.empty()) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        auto result = std::make_pair(entries_.front().ep_address, std::move(entries_.front().request));
+        entries_.erase(entries_.begin());
+        return result;
     }
 
     /**
-     * @brief 获取指定端点队列的首个请求（不出队）
+     * @brief 获取指定端点最早的请求（不出队）
      * @note 调用者需已持有互斥锁
      */
     Request *peek(std::uint8_t ep_address) {
-        auto it = queues_.find(ep_address);
-        if (it == queues_.end() || it->second.empty()) {
-            return nullptr;
+        auto *entry = find(ep_address);
+        return entry ? &entry->request : nullptr;
+    }
+
+    /// 指定端点是否没有挂起请求
+    [[nodiscard]] bool empty(std::uint8_t ep_address) const {
+        return find(ep_address) == nullptr;
+    }
+
+    /// 指定端点的挂起请求数
+    [[nodiscard]] std::size_t size(std::uint8_t ep_address) const {
+        std::size_t count = 0;
+        for (const auto &entry: entries_) {
+            if (entry.ep_address == ep_address) {
+                ++count;
+            }
         }
-        return &it->second.front();
-    }
-
-    /**
-     * @brief 检查指定端点队列是否为空
-     * @note 调用者需已持有互斥锁
-     */
-    bool empty(std::uint8_t ep_address) const {
-        auto it = queues_.find(ep_address);
-        return it == queues_.end() || it->second.empty();
-    }
-
-    /**
-     * @brief 获取指定端点队列中的请求数
-     * @note 调用者需已持有互斥锁
-     */
-    std::size_t size(std::uint8_t ep_address) const {
-        auto it = queues_.find(ep_address);
-        return it == queues_.end() ? 0 : it->second.size();
+        return count;
     }
 
     /**
      * @brief 按 seqnum 取消请求（用于 UNLINK）
-     * @return 如果找到并移除了请求返回 true
+     * @return 找到并移除时返回 true
      * @note 调用者需已持有互斥锁
      */
     bool cancel_by_seqnum(std::uint32_t unlink_seqnum) {
-        for (auto &[ep, queue]: queues_) {
-            auto it = std::find_if(queue.begin(), queue.end(),
-                                   [unlink_seqnum](const Request &r) { return r.seqnum == unlink_seqnum; });
-            if (it != queue.end()) {
-                queue.erase(it);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->request.seqnum == unlink_seqnum) {
+                entries_.erase(it);
                 return true;
             }
         }
         return false;
     }
 
-    /**
-     * @brief 清空所有队列
-     * @note 调用者需已持有互斥锁
-     */
+    /// 清空所有挂起请求
     void clear() {
-        queues_.clear();
+        entries_.clear();
     }
 
 private:
-    std::unordered_map<std::uint8_t, std::deque<Request>> queues_;
+    EndpointRequestEntry *find(std::uint8_t ep_address) {
+        for (auto &entry: entries_) {
+            if (entry.ep_address == ep_address) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    const EndpointRequestEntry *find(std::uint8_t ep_address) const {
+        for (const auto &entry: entries_) {
+            if (entry.ep_address == ep_address) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    Storage entries_;
 };
+
+/// 固定存储的总槽位数：每端点深度 × 端点上限（每端点容量独立，不跨端点共享）
+inline constexpr std::size_t in_pending_capacity =
+        config::in_pending_requests == 0
+                ? 1
+                : config::in_pending_requests * config::max_endpoints;
+
+/// 端点请求队列：按构建配置选固定或动态存储
+using EndpointRequestQueue = EndpointRequestQueueBase<
+        std::conditional_t<(config::in_pending_requests > 0),
+                           FixedVector<EndpointRequestEntry, in_pending_capacity>,
+                           std::vector<EndpointRequestEntry>>>;
 
 /**
  * @brief IN 数据通道基类（CRTP 静态分发）：管理「主机的 IN 请求」与「设备要发的数据」配对应答
@@ -215,23 +276,42 @@ public:
             }
         }
         // 挂起请求；若同端点已有挂起且缓冲有数据，顺带推进队列（发前面的请求）。
-        // 先按上限挤掉最旧的：该端点挂起已达上限时，把最早的请求出队并应答空
-        // 完成（0 字节）——主机 URB 空完成后重新提交，等价 USB 总线的 NAK 背压，
-        // 挂起队列保持有界（设备来不及回复时不让主机请求无限堆积）
-        if (max_pending_requests_ != 0 && endpoint_requests.size(ep) >= max_pending_requests_) {
+        // 先按上限挤掉最旧的：该端点挂起已达上限时，把本端点最早的请求出队并
+        // 应答空完成（0 字节）——主机 URB 空完成后重新提交，等价 USB 总线的
+        // NAK 背压，挂起队列保持有界。上限取「固定配置的每端点深度」与
+        // set_max_pending_requests 的较小者
+        std::size_t per_endpoint_limit = config::in_pending_requests;
+        if (max_pending_requests_ != 0) {
+            per_endpoint_limit = per_endpoint_limit == 0
+                                         ? max_pending_requests_
+                                         : std::min(per_endpoint_limit, max_pending_requests_);
+        }
+        if (per_endpoint_limit != 0 && endpoint_requests.size(ep) >= per_endpoint_limit) {
             auto evicted = endpoint_requests.dequeue(ep);
             if (evicted.has_value()) {
                 self().reply_empty(evicted->seqnum, std::move(evicted->transfer));
             }
         }
-        endpoint_requests.enqueue(ep, {seqnum, length, std::move(transfer)});
+        else if (endpoint_requests.full()) {
+            // 固定存储满只可能是实际端点数超过 USBIPDCPP_MAX_ENDPOINTS：
+            // 属于配置错误。只应答这个新请求，绝不动其他端点已挂起的 URB
+            self().reply_empty(seqnum, std::move(transfer));
+            return;
+        }
+        if (!endpoint_requests.enqueue(ep, {seqnum, length, std::move(transfer)})) {
+            // 容量检查已保证有空位；走到这里说明容量证明有误，回空完成保证
+            // 主机 URB 不会永远挂着
+            self().reply_empty(seqnum, TransferHandle{});
+            return;
+        }
         try_send_pending_locked();
     }
 
     /**
-     * @brief 设置挂起请求上限（0 = 无限，默认）。达到上限时新请求挤掉该端点
-     * 最早的请求，并应答空完成（actual_length=0、status 正常）——主机 URB
-     * 空完成即重新提交，等价 USB 总线的 NAK 背压，挂起队列保持有界
+     * @brief 设置每端点挂起请求上限（0 = 无限，默认）。达到上限时新请求挤掉该
+     * 端点最早的请求，并应答空完成（actual_length=0、status 正常）——主机 URB
+     * 空完成即重新提交，等价 USB 总线的 NAK 背压，挂起队列保持有界。
+     * 固定容量构建（USBIPDCPP_IN_PENDING_REQUESTS > 0）下实际生效的是两者较小值
      * @note 这是「主机发来的请求」的上限，与数据缓冲上限
      * （InMessageChannel::set_max_pending_messages / InByteStreamChannel::set_capacity）
      * 方向相反：前者限请求堆积（设备没数据应答时），后者限数据堆积（主机不读时）
@@ -296,7 +376,8 @@ protected:
     // mutable：const 查询方法（size/available）也要锁
     mutable std::mutex channel_mutex;
     mutable std::mutex requests_mutex;
-    // 挂起的 IN 传输请求（按端点排队）
+    // 挂起的 IN 传输请求（按端点排队）。配置了 USBIPDCPP_IN_PENDING_REQUESTS
+    // 时用内嵌固定槽位，运行期不分配；默认按需增长
     EndpointRequestQueue endpoint_requests;
     // 挂起请求上限（0 = 无限）；on_in_request 按端点检查
     std::size_t max_pending_requests_ = 0;
@@ -305,6 +386,108 @@ protected:
     // 断连标记（初始为断连，on_new_connection 后可用）
     bool disconnected = true;
 };
+
+/// 固定消息槽的容量参数（Storage 类型选择需要编译期值）
+inline constexpr std::size_t in_message_slot_count =
+        config::in_message_slots == 0 ? 1 : config::in_message_slots;
+inline constexpr std::size_t in_message_slot_bytes =
+        config::in_message_bytes == 0 ? 1 : config::in_message_bytes;
+
+/**
+ * @brief 消息缓冲：默认是按需增长的 data_type 队列；配置了固定槽位时改为
+ *        内嵌数组（每槽 USBIPDCPP_IN_MESSAGE_BYTES 字节），运行期不分配
+ *
+ * 固定模式下超长消息装不进单槽，push 返回失败，由调用方决定丢弃；单槽容量
+ * 按设备实际的最大报告/通知长度配置。
+ *
+ * @tparam Storage 元素存储（std::deque<data_type> 或 FixedVector<FixedVector<uint8_t,N>,K>）
+ */
+template<typename Storage>
+class InMessageQueueBase {
+public:
+    /// 存储是否是固定槽位（FixedVector 有 full()，std::deque 没有）
+    static constexpr bool fixed_slots = requires(const Storage &storage) { storage.full(); };
+
+    [[nodiscard]] bool empty() const {
+        return slots_.empty();
+    }
+
+    [[nodiscard]] std::size_t size() const {
+        return slots_.size();
+    }
+
+    /// 固定模式下总槽位数；动态模式返回 0（无固定上限）
+    [[nodiscard]] static constexpr std::size_t capacity() {
+        return config::in_message_slots;
+    }
+
+    [[nodiscard]] bool full() const {
+        if constexpr (fixed_slots) {
+            return slots_.full();
+        }
+        else {
+            return false;
+        }
+    }
+
+    /// 单条消息是否装得下（动态模式恒为 true）
+    [[nodiscard]] static constexpr bool fits(std::size_t bytes) {
+        return config::in_message_slots == 0 || bytes <= in_message_slot_bytes;
+    }
+
+    [[nodiscard]] std::span<const std::uint8_t> front() const {
+        if constexpr (fixed_slots) {
+            return slots_.front().span();
+        }
+        else {
+            const auto &message = slots_.front();
+            return {message.data(), message.size()};
+        }
+    }
+
+    void pop_front() {
+        if constexpr (fixed_slots) {
+            slots_.erase(slots_.begin());
+        }
+        else {
+            slots_.pop_front();
+        }
+    }
+
+    void clear() {
+        slots_.clear();
+    }
+
+    /// 入队一条消息；固定模式下槽满或单条超长返回 false
+    bool push(std::span<const std::uint8_t> data) {
+        if constexpr (fixed_slots) {
+            if (slots_.full()) {
+                return false;
+            }
+            if (!slots_.try_emplace_back()) {
+                return false;
+            }
+            if (!slots_.back().try_assign(data.begin(), data.end())) {
+                slots_.pop_back();
+                return false;
+            }
+            return true;
+        }
+        else {
+            slots_.emplace_back(data.begin(), data.end());
+            return true;
+        }
+    }
+
+private:
+    Storage slots_;
+};
+
+/// 消息缓冲：按构建配置选固定槽位或动态队列
+using InMessageQueue = InMessageQueueBase<
+        std::conditional_t<(config::in_message_slots > 0),
+                           FixedVector<FixedVector<std::uint8_t, in_message_slot_bytes>, in_message_slot_count>,
+                           std::deque<data_type>>>;
 
 /**
  * @brief 消息模式 IN 通道：缓冲是消息队列，整条消费
@@ -337,11 +520,10 @@ public:
         if (this->disconnected) {
             return false;
         }
-        // 满且调用者不丢旧：不入队，告诉调用者满了
-        if (!drop_oldest && max_pending_ != 0 && pending.size() >= max_pending_) {
+        // 满且调用者不丢旧：不入队，告诉调用者满了；固定槽装不下的消息同样失败
+        if (!push_locked(data, drop_oldest)) {
             return false;
         }
-        push_locked(std::move(data));
         this->try_send_pending_locked();
         return true;
     }
@@ -360,9 +542,6 @@ public:
         if (this->disconnected) {
             return false;
         }
-        if (!drop_oldest && max_pending_ != 0 && pending.size() >= max_pending_) {
-            return false;
-        }
         // 有挂起请求且缓冲为空时直接应答，不打乱 FIFO；否则入缓冲等待
         if (pending.empty()) {
             if (auto request = this->endpoint_requests.dequeue_any()) {
@@ -371,10 +550,9 @@ public:
                 return true;
             }
         }
-        if (max_pending_ != 0 && pending.size() >= max_pending_) {
-            pending.pop_front();
+        if (!push_locked(data, drop_oldest)) {
+            return false;
         }
-        pending.emplace_back(data.begin(), data.end());
         return true;
     }
 
@@ -389,8 +567,16 @@ public:
      * @return true = 入队成功；false = 断连或等待超时（仍满）
      */
     bool push_blocking(data_type data, std::uint32_t timeout_ms = 0) {
+        // 固定槽位模式下，单条消息装不进一个槽就永远等不到空间
+        if (!InMessageQueue::fits(data.size())) {
+            return false;
+        }
         std::unique_lock lock(this->channel_mutex);
-        while (max_pending_ != 0 && pending.size() >= max_pending_) {
+        // 缓冲满 = 达到配置的消息上限，或固定槽位已用完
+        auto buffer_full = [this] {
+            return (max_pending_ != 0 && pending.size() >= max_pending_) || pending.full();
+        };
+        while (buffer_full()) {
             if (this->disconnected) {
                 return false;
             }
@@ -404,12 +590,12 @@ public:
         if (this->disconnected) {
             return false;
         }
-        if (max_pending_ != 0 && pending.size() >= max_pending_) {
+        if (buffer_full()) {
             return false; // 等待超时仍满
         }
         // 空位就绪：补 requests 锁入队并推进挂起请求（与 push 同锁序）
         std::lock_guard lock2(this->requests_mutex);
-        push_locked(std::move(data));
+        push_locked(data, true);
         this->try_send_pending_locked();
         return true;
     }
@@ -443,8 +629,7 @@ public:
     void try_send_one(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer) {
         // 调用者已持双锁且缓冲非空：取最旧一条消息，按请求长度截断应答。
         // 直接以 span 交给 op（不再构造临时 data_type）
-        auto &front = pending.front();
-        send_span_one(seqnum, length, std::move(transfer), std::span<const std::uint8_t>(front));
+        send_span_one(seqnum, length, std::move(transfer), pending.front());
         pending.pop_front();
         this->space_cv.notify_one(); // 消息取走腾出空位，唤醒阻塞的 push_blocking
     }
@@ -479,16 +664,23 @@ public:
                             data_type pulled) {
         // 消息模式不常用 pull；若派生类重写 try_pull_data 后走到这里，
         // 整条入缓冲后由本次请求消费（与 push 语义一致）
-        push_locked(std::move(pulled));
+        push_locked(pulled, true);
         try_send_one(ep, seqnum, length, std::move(transfer));
     }
 
-    void push_locked(data_type data) {
+    bool push_locked(std::span<const std::uint8_t> data, bool drop_oldest) {
+        // 固定槽装不下的消息无法入队（调用方据此返回失败/丢弃）
+        if (!InMessageQueue::fits(data.size())) {
+            return false;
+        }
         // 缓冲超限丢最旧（保持最新消息语义）
-        if (max_pending_ != 0 && pending.size() >= max_pending_) {
+        if ((max_pending_ != 0 && pending.size() >= max_pending_) || pending.full()) {
+            if (!drop_oldest) {
+                return false;
+            }
             pending.pop_front();
         }
-        pending.emplace_back(std::move(data));
+        return pending.push(data);
     }
 
     void buffer_clear() {
@@ -496,7 +688,7 @@ public:
     }
 
 private:
-    std::deque<data_type> pending;
+    InMessageQueue pending;
     std::size_t max_pending_ = 0;
 };
 
@@ -643,15 +835,20 @@ public:
     }
 
     void try_send_one(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer) {
-        // 调用者已持双锁且缓冲非空：按请求长度分片取出
+        // 调用者已持双锁且缓冲非空：按请求长度分片取出。
+        // 固定 scratch 配置下容量不够时返回短包（字节流允许短包），不分配
         std::size_t send_len = std::min(buffer.size(), static_cast<std::size_t>(length));
-        data_type data(send_len);
-        buffer.read(data.data(), send_len);
+        if constexpr (scratch_capacity > 0) {
+            send_len = std::min(send_len, scratch_capacity);
+        }
+        scratch_.resize(send_len);
+        buffer.read(scratch_.data(), send_len);
         // 数据填充由 op 完成（组件不假设 transfer 内部结构）。
         // 前置条件：能到达这里的 transfer 必然持有 op（CMD_SUBMIT 解析时由
         // alloc_transfer_handle 创建并封装进 TransferHandle，空句柄不会入队）
         assert(transfer.get_operator() != nullptr);
-        auto written = transfer.get_operator()->set_transfer_data(transfer.get(), data, length);
+        auto written = transfer.get_operator()->set_transfer_data(
+                transfer.get(), std::span<const std::uint8_t>(scratch_.data(), scratch_.size()), length);
         // 缓冲腾出空间，唤醒阻塞等待的写者
         this->space_cv.notify_one();
         auto completion = TransferCompletion::ok_with_transfer(
@@ -703,6 +900,12 @@ public:
     }
 
 private:
+    static constexpr std::size_t scratch_capacity = config::in_stream_scratch_bytes;
+    /// 应答分片的临时缓冲：配置了预算时内嵌（运行期不分配），否则复用堆缓冲
+    using Scratch = std::conditional_t<(scratch_capacity > 0),
+                                       FixedVector<std::uint8_t, scratch_capacity == 0 ? 1 : scratch_capacity>,
+                                       data_type>;
+    Scratch scratch_;
     RingBuffer buffer;
     std::function<data_type(std::uint32_t)> pull_callback;
 };

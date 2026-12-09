@@ -457,6 +457,9 @@ and avoid `std::thread` entirely.
 For a complete guide with both implementation approaches and full code examples, see
 [docs/custom-device.md](docs/custom-device.md).
 
+For zero heap allocation at runtime on MCU / DCD, including build options and how to
+verify with the heap guard, see [docs/zero-heap.en.md](docs/zero-heap.en.md).
+
 To implement custom USB devices:
 
 1. Define descriptors with `usbipdcpp::UsbDevice`

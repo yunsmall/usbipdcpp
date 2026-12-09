@@ -18,6 +18,7 @@
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/transport/dcd/DcdGadget.h"
+#include "usbipdcpp/utils/BuildConfig.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::dcd;
@@ -27,15 +28,15 @@ using namespace usbipdcpp::test;
 namespace {
 
 std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDeviceHandler **out_pipe = nullptr,
-                                            bool two_alts = false) {
+                                            bool two_alts = false, std::uint16_t mps = 64) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
-            UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
-            UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
+            UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = mps, .interval = 0},
+            UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = mps, .interval = 0},
     }};
     if (two_alts) {
         alt_settings.push_back({
-                UsbEndpoint{.address = 0x83, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
-                UsbEndpoint{.address = 0x04, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
+                UsbEndpoint{.address = 0x83, .attributes = 0x02, .max_packet_size = mps, .interval = 0},
+                UsbEndpoint{.address = 0x04, .attributes = 0x02, .max_packet_size = mps, .interval = 0},
         });
     }
     std::vector<UsbInterface> interfaces = {
@@ -66,7 +67,7 @@ std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDevice
     });
     if (with_handler) {
         auto pipe = device->with_handler<PipeDeviceHandler>();
-        pipe->setup_interface_handlers();
+        (void) pipe->setup_interface_handlers();
         if (out_pipe) {
             *out_pipe = pipe.get();
         }
@@ -175,6 +176,45 @@ std::shared_ptr<UsbDevice> make_iso_device(IsoTestHandler **out_handler) {
             .speed = static_cast<std::uint32_t>(UsbSpeed::Full),
             .vendor_id = 0x1234,
             .product_id = 0x5691,
+            .device_bcd = 0x0100,
+            .device_class = 0x00,
+            .device_subclass = 0x00,
+            .device_protocol = 0x00,
+            .configuration_value = 1,
+            .num_configurations = 1,
+            .interfaces = interfaces,
+            .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
+            .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
+    });
+    auto handler = device->with_handler<IsoTestHandler>();
+    *out_handler = handler.get();
+    return device;
+}
+
+/// 单端点 Bulk IN 设备：记录设备模型收到的请求（验证 DCD 合成的 IN 长度）
+std::shared_ptr<UsbDevice> make_bulk_in_device(IsoTestHandler **out_handler) {
+    std::vector<std::vector<UsbEndpoint>> alt_settings = {{
+            UsbEndpoint{.address = 0x81,
+                        .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+                        .max_packet_size = 64,
+                        .interval = 0},
+    }};
+    std::vector<UsbInterface> interfaces = {
+            UsbInterface{
+                    .interface_class = 0xFF,
+                    .interface_subclass = 0x00,
+                    .interface_protocol = 0x00,
+                    .endpoints = std::move(alt_settings),
+            },
+    };
+    auto device = std::make_shared<UsbDevice>(UsbDevice{
+            .path = "/test/dcd_bulk_in",
+            .busid = "1-3",
+            .bus_num = 1,
+            .dev_num = 3,
+            .speed = static_cast<std::uint32_t>(UsbSpeed::Full),
+            .vendor_id = 0x1234,
+            .product_id = 0x5692,
             .device_bcd = 0x0100,
             .device_class = 0x00,
             .device_subclass = 0x00,
@@ -409,7 +449,7 @@ std::shared_ptr<UsbDevice> make_iso_hint_device(std::uint32_t hint) {
     device->assign_interface_numbers();
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
     handler->bind_interface<HintIsoOutInterface>(0, hint);
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
     return device;
 }
 
@@ -433,7 +473,7 @@ std::shared_ptr<UsbDevice> make_hint_style_device(std::uint32_t hint) {
     device->assign_interface_numbers();
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
     handler->bind_interface<Handler>(0, hint);
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
     return device;
 }
 
@@ -541,6 +581,11 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
 }
 
 TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
+    // 预算模式会把提示夹到预算；本用例验证的是非预算下的对齐/回退规则，
+    // 夹紧语义由 DcdBufferBudgetClampsMaxOutLength 覆盖
+    if (config::dcd_buffer_bytes != 0) {
+        GTEST_SKIP() << "预算模式改写长度提示，本用例只验证非预算行为";
+    }
     // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
     // 非法/缺失回退到默认的一包
     auto run = [](std::uint32_t hint, std::uint16_t expected, DcdGadgetOptions options = {}) {
@@ -1260,4 +1305,166 @@ TEST(TestDcdGadget, IsoEndpointOpenFailureStopsSession) {
 
     EXPECT_TRUE(gadget.stop_requested());
     EXPECT_TRUE(contains(ops.opened, 0x81) || contains(ops.opened, 0x02));
+}
+
+// ==================== 预算模式（USBIPDCPP_DCD_BUFFER_BYTES） ====================
+
+namespace {
+
+/// SET_CONFIGURATION(1) 并 poll 一次
+void send_set_configuration(DcdGadget &gadget) {
+    SetupPacket setup{
+            .request_type = 0x00,
+            .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+            .value = 1,
+            .index = 0,
+            .length = 0,
+    };
+    const auto bytes = setup.to_bytes();
+    gadget.post_setup(bytes.data());
+    gadget.poll();
+}
+
+bool ep0_halted(const MockDcd &ops) {
+    return std::any_of(ops.halts.begin(), ops.halts.end(), [](const auto &entry) {
+        return entry.first == 0x00 && entry.second;
+    });
+}
+
+} // namespace
+
+TEST(TestDcdGadget, DcdBufferBudgetClampsInRequestLength) {
+    if (config::dcd_buffer_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    }
+    IsoTestHandler *handler = nullptr;
+    auto device = make_bulk_in_device(&handler);
+    MockDcd ops;
+    DcdGadgetOptions options{};
+    options.in_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64);
+    DcdGadget gadget(device, ops, options);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+
+    send_set_configuration(gadget);
+    // 预算是硬上限：IN 请求长度夹到预算，不是配置错误
+    EXPECT_FALSE(gadget.stop_requested());
+    const IsoTestHandler::Submission *submission = nullptr;
+    for (const auto &candidate: handler->submissions) {
+        if (candidate.request.endpoint == 0x81) {
+            submission = &candidate;
+            break;
+        }
+    }
+    ASSERT_NE(submission, nullptr);
+    EXPECT_EQ(submission->request.transfer_buffer_length, config::dcd_buffer_bytes);
+    gadget.stop();
+}
+
+TEST(TestDcdGadget, DcdBufferBudgetClampsMaxOutLength) {
+    if (config::dcd_buffer_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    }
+    // 设备模型给出超过预算的 OUT 提示：按预算夹紧（再按 MPS 对齐），不越界
+    auto device = make_hint_style_device<HintOutInterface>(
+            static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64));
+    MockDcd ops;
+    DcdGadgetOptions options{};
+    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes + 64);
+    DcdGadget gadget(device, ops, options);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+
+    SetupPacket configure{
+            .request_type = 0x00,
+            .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+            .value = 1,
+            .index = 0,
+            .length = 0,
+    };
+    const auto setup = configure.to_bytes();
+    gadget.post_setup(setup.data());
+    gadget.poll();
+    ASSERT_EQ(last_out_request_length(ops), 64u);
+
+    // 完成一笔 OUT，handler 带回超预算的 hint；DCD 夹到预算后挂下一笔
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x5A)));
+    gadget.poll();
+    EXPECT_FALSE(gadget.stop_requested());
+    EXPECT_EQ(last_out_request_length(ops), config::dcd_buffer_bytes);
+    gadget.stop();
+}
+
+TEST(TestDcdGadget, DcdBufferBudgetRejectsPacketLargerThanBudget) {
+    if (config::dcd_buffer_bytes == 0 || config::dcd_buffer_bytes >= 0xFFC0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0 且远小于 16 位）";
+    }
+    // 单包 MPS 本身就超过预算：连一包都装不下，属于配置错误
+    auto device = make_pipe_device(true, nullptr, false,
+                                   static_cast<std::uint16_t>(config::dcd_buffer_bytes + 64));
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+
+    send_set_configuration(gadget);
+    EXPECT_TRUE(gadget.stop_requested());
+}
+
+TEST(TestDcdGadget, DcdBufferBudgetAcceptsMatchingConfiguration) {
+    if (config::dcd_buffer_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    }
+    auto device = make_pipe_device();
+    MockDcd ops;
+    DcdGadgetOptions options{};
+    options.in_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes);
+    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_buffer_bytes);
+    DcdGadget gadget(device, ops, options);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+
+    send_set_configuration(gadget);
+    EXPECT_FALSE(gadget.stop_requested());
+    EXPECT_FALSE(ops.opened.empty());
+    gadget.stop();
+}
+
+TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
+    if (config::dcd_buffer_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_BUFFER_BYTES > 0）";
+    }
+    if (config::dcd_buffer_bytes >= 0xFFFF) {
+        GTEST_SKIP() << "预算已覆盖 16 位 wLength 上限，没有超限长度可取";
+    }
+    auto device = make_pipe_device();
+    MockDcd ops;
+    DcdGadget gadget(device, ops);
+    ops.gadget = &gadget;
+    usbipdcpp::error_code ec;
+    gadget.start(ec);
+    ASSERT_FALSE(ec);
+
+    // 主机请求的 OUT 数据长度超过预算：协议层拒绝（STALL），不分配超预算缓冲
+    SetupPacket setup{
+            .request_type = 0x00,
+            .request = 0x40,
+            .value = 0,
+            .index = 0,
+            .length = static_cast<std::uint16_t>(config::dcd_buffer_bytes + 1),
+    };
+    const auto bytes = setup.to_bytes();
+    gadget.post_setup(bytes.data());
+    gadget.poll();
+
+    EXPECT_TRUE(ep0_halted(ops));
+    gadget.stop();
 }

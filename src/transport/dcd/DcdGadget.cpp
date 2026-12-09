@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -19,7 +20,8 @@
 #include "usbipdcpp/core/transfer/MemoryTransferSource.h"
 #include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
-#include "usbipdcpp/utils/SmallVector.h"
+#include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/FixedVector.h"
 
 #include "../device_core/DeviceControl.h"
 
@@ -141,6 +143,8 @@ struct EndpointRuntime {
     std::uint32_t pending_id = 0;
     /// IN：待发送数据；OUT：接收缓冲
     std::vector<std::uint8_t> buffer;
+    /// 预算模式下该端点单笔缓冲上限（0 = 未启用，按需分配）
+    std::size_t buffer_limit = 0;
     /// 设备模型对下一笔 OUT 的精确长度（0 = 由传输层决定）
     std::uint32_t next_out_transfer_length = 0;
 };
@@ -254,11 +258,13 @@ private:
     /// EP0 控制传输的数据缓冲（OUT 数据阶段与 IN 应答共用）
     std::vector<std::uint8_t> control_buffer_;
 
-    /// 设备模型完成消息可能来自其它线程，必须加锁
+    /// 设备模型完成消息可能来自其它线程，必须加锁。
     std::mutex pending_mutex_;
-    SmallVector<PendingTransfer, 8> pending_;
+    /// DCD 每个端点同一时刻最多一笔模型传输，再加 EP0 控制，容量是结构性
+    /// 上界（max_endpoints + 1），不是主机队列深度，不会因主机行为溢出
+    FixedVector<PendingTransfer, config::max_endpoints + 1> pending_;
 
-    SmallVector<EndpointRuntime, 8> endpoints_;
+    FixedVector<EndpointRuntime, config::max_endpoints> endpoints_;
 };
 
 class DcdGadget::Impl::Responder final : public TransferResponder {
@@ -316,6 +322,11 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
     {
         std::lock_guard lock(pending_mutex_);
         pending_.clear();
+    }
+
+    if (config::dcd_buffer_bytes != 0) {
+        // 预算模式：EP0 控制缓冲一次性预留，运行期 append/resize 不再分配
+        control_buffer_.reserve(config::dcd_buffer_bytes);
     }
 
     if (!ops_.init(static_cast<UsbSpeed>(device_->speed))) {
@@ -421,6 +432,14 @@ void DcdGadget::Impl::handle_setup(const std::uint8_t *setup_bytes) {
     control_status_pending_ = false;
 
     if (stage == ControlStage::OutData) {
+        if (config::dcd_buffer_bytes != 0 && setup.length > config::dcd_buffer_bytes) {
+            // OUT 数据长度由主机决定；超过设备预算的请求属于无法支持的请求，
+            // 按 USB 规范回 STALL，不能分配超过预算的缓冲
+            SPDLOG_WARN("dcd: 控制 OUT 长度 {} 超过 DCD 缓冲预算 {}，返回 STALL",
+                        setup.length, config::dcd_buffer_bytes);
+            stall_ep0();
+            return;
+        }
         control_buffer_.clear();
         control_buffer_.resize(setup.length);
         control_phase_ = ControlPhase::OutData;
@@ -492,7 +511,13 @@ void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stag
     control_pending_id_ = id;
     {
         std::lock_guard lock(pending_mutex_);
-        pending_.push_back(std::move(pending));
+        if (!pending_.try_push_back(std::move(pending))) {
+            // 结构性上界（每端点一笔 + EP0）被突破：配置/状态机错误
+            control_pending_id_ = 0;
+            SPDLOG_ERROR("DCD 挂起表已满，无法提交 EP0 控制传输");
+            stop_requested_.store(true, std::memory_order_release);
+            return;
+        }
     }
 
     TransferRequest request{};
@@ -538,6 +563,15 @@ void DcdGadget::Impl::handle_control_completion(PendingTransfer &pending) {
     switch (pending.stage) {
         case ControlStage::InData: {
             error_code read_ec;
+            if (config::dcd_buffer_bytes != 0 &&
+                pending.completion.actual_length > config::dcd_buffer_bytes) {
+                // 设备侧应答超过预算属于配置错误，不能为它扩容
+                SPDLOG_ERROR("dcd: 控制 IN 应答 {} 字节超过 DCD 缓冲预算 {}",
+                             pending.completion.actual_length, config::dcd_buffer_bytes);
+                control_phase_ = ControlPhase::Idle;
+                stall_ep0();
+                return;
+            }
             control_buffer_.clear();
             read_completion_data(pending.completion, control_buffer_, read_ec);
             if (read_ec) {
@@ -691,7 +725,12 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
     const std::uint32_t id = pending.id;
     {
         std::lock_guard lock(pending_mutex_);
-        pending_.push_back(std::move(pending));
+        if (!pending_.try_push_back(std::move(pending))) {
+            SPDLOG_ERROR("DCD 挂起表已满，无法提交端点 0x{:02x} 的 IN 传输",
+                         runtime.endpoint.address);
+            stop_requested_.store(true, std::memory_order_release);
+            return;
+        }
     }
     runtime.pending_id = id;
     runtime.waiting_model = true;
@@ -710,6 +749,12 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
     else {
         request.transfer_buffer_length =
                 std::max<std::uint32_t>(runtime.endpoint.max_packet_size, options_.in_request_length);
+        if (runtime.buffer_limit != 0) {
+            // 预算模式下请求长度不能超过预留的端点缓冲
+            request.transfer_buffer_length =
+                    std::min<std::uint32_t>(request.transfer_buffer_length,
+                                            static_cast<std::uint32_t>(runtime.buffer_limit));
+        }
     }
 
     // 等时包描述符给了模型才知道这一帧的槽位大小；块传输没有描述符
@@ -740,7 +785,12 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
     const std::uint32_t id = pending.id;
     {
         std::lock_guard lock(pending_mutex_);
-        pending_.push_back(std::move(pending));
+        if (!pending_.try_push_back(std::move(pending))) {
+            SPDLOG_ERROR("DCD 挂起表已满，无法提交端点 0x{:02x} 的 OUT 传输",
+                         runtime.endpoint.address);
+            stop_requested_.store(true, std::memory_order_release);
+            return;
+        }
     }
     runtime.pending_id = id;
     runtime.waiting_model = true;
@@ -847,6 +897,13 @@ void DcdGadget::Impl::handle_in_completion(PendingTransfer &pending) {
     }
 
     error_code read_ec;
+    if (runtime->buffer_limit != 0 && pending.completion.actual_length > runtime->buffer_limit) {
+        // 设备侧应答超过端点预算属于配置错误，不能为它扩容
+        SPDLOG_ERROR("dcd: IN 端点 0x{:02x} 应答 {} 字节超过缓冲预算 {}",
+                     runtime->endpoint.address, pending.completion.actual_length, runtime->buffer_limit);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
     runtime->buffer.clear();
     read_completion_data(pending.completion, runtime->buffer, read_ec);
     if (read_ec) {
@@ -929,7 +986,11 @@ void DcdGadget::Impl::issue_out(EndpointRuntime &runtime) {
         // 省掉“每包一次完成/重挂”；提示不可用时退回一包
         const auto hint = runtime.next_out_transfer_length;
         runtime.next_out_transfer_length = 0;
-        const auto limit = std::min<std::uint32_t>(options_.max_out_request_length, 0xFFFF);
+        auto limit = std::min<std::uint32_t>(options_.max_out_request_length, 0xFFFF);
+        if (runtime.buffer_limit != 0) {
+            // 预算是硬上限：提示和 options 的上限都要夹到预留容量内
+            limit = std::min<std::uint32_t>(limit, static_cast<std::uint32_t>(runtime.buffer_limit));
+        }
         const auto hinted = align_out_request_length(hint, static_cast<std::uint32_t>(packet), limit);
         if (hinted != 0) {
             size = hinted;
@@ -959,6 +1020,38 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
         stop_requested_.store(true, std::memory_order_release);
         return;
     }
+    if (endpoints_.full()) {
+        // 设备端点总数超过 USBIPDCPP_MAX_ENDPOINTS：属于配置错误，
+        // 不能继续（否则 back()/路由表会越界）
+        SPDLOG_ERROR("DCD 端点表已满（上限 {}），无法启用端点 0x{:02x}",
+                     config::max_endpoints, binding.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+
+    // 预算模式下按端点方向和 options 算出单笔最大长度；预算是唯一硬上限，
+    // options 里的长度超过预算时按预算夹紧。只有单包 MPS 本身装不下才属于
+    // 配置错误（连一包都收/发不了）
+    const auto packet = static_cast<std::uint32_t>(binding.endpoint.max_packet_size);
+    const bool is_iso = (binding.endpoint.attributes & 0x03) ==
+                        static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
+    const auto budget = config::dcd_buffer_bytes == 0
+                                ? std::numeric_limits<std::uint32_t>::max()
+                                : static_cast<std::uint32_t>(config::dcd_buffer_bytes);
+    if (packet > budget) {
+        SPDLOG_ERROR("端点 0x{:02x} 的包长 {} 超过 DCD 缓冲预算 {}（USBIPDCPP_DCD_BUFFER_BYTES）",
+                     binding.endpoint.address, packet, config::dcd_buffer_bytes);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
+    std::uint32_t needed = packet;
+    if (!is_iso) {
+        needed = binding.endpoint.is_in()
+                         ? std::min(std::max(packet, options_.in_request_length), budget)
+                         : std::min(std::max(packet, std::min<std::uint32_t>(options_.max_out_request_length, 0xFFFF)),
+                                    budget);
+    }
+
     if (!ops_.ep_open(binding.endpoint)) {
         SPDLOG_ERROR("dcd: 启用端点 0x{:02x} 失败", binding.endpoint.address);
         stop_requested_.store(true, std::memory_order_release);
@@ -968,9 +1061,17 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     EndpointRuntime runtime;
     runtime.endpoint = binding.endpoint;
     runtime.interface_number = binding.interface_number;
-    runtime.is_iso = (binding.endpoint.attributes & 0x03) ==
-                     static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
-    endpoints_.push_back(std::move(runtime));
+    runtime.is_iso = is_iso;
+    if (config::dcd_buffer_bytes != 0) {
+        runtime.buffer_limit = needed;
+        runtime.buffer.reserve(needed);
+    }
+    if (!endpoints_.try_push_back(std::move(runtime))) {
+        SPDLOG_ERROR("DCD 端点表已满（上限 {}），无法启用端点 0x{:02x}",
+                     config::max_endpoints, binding.endpoint.address);
+        stop_requested_.store(true, std::memory_order_release);
+        return;
+    }
     EndpointRuntime &raw = endpoints_.back();
 
     if (raw.endpoint.is_in()) {
@@ -1099,7 +1200,7 @@ void DcdGadget::Impl::update_endpoint_halt(std::uint8_t address, bool halt) {
 }
 
 void DcdGadget::Impl::abort_all_pending() {
-    SmallVector<uint32_t, 8> ids;
+    FixedVector<std::uint32_t, config::max_endpoints + 1> ids;
     {
         std::lock_guard lock(pending_mutex_);
         for (const auto &pending: pending_) {

@@ -7,6 +7,7 @@
 
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
+#include "usbipdcpp/utils/BuildConfig.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -245,6 +246,9 @@ TEST(VirtualDeviceHandlers, HidSendInputReportDisconnectedRejected) {
 TEST(VirtualDeviceHandlers, HidInputReportQueueDropsOldestOverLimit) {
     // 报告缓冲超上限（1024）丢最旧：发 1025 个后第 1 个被丢，
     // 主机 IN 请求取到的是第 2 个报告
+    if (config::in_message_slots != 0 && config::in_message_slots < 1025) {
+        GTEST_SKIP() << "固定消息槽位数小于本用例的 1025，丢弃行为由槽位数决定";
+    }
     HidTestEnv env;
 
     for (int i = 0; i < 1025; i++) {

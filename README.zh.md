@@ -437,6 +437,8 @@ PC 上默认用内置的 `std::thread` 驱动；RTOS 应用可以调用
 
 实现自定义设备完整指南（含两种实现方法与完整代码示例）见 [docs/custom-device.md](docs/custom-device.md)。
 
+MCU / DCD 的运行期零堆分配配置与验收方法见 [docs/zero-heap.md](docs/zero-heap.md)。
+
 实现自定义 USB 设备：
 
 1. 使用 `usbipdcpp::UsbDevice` 定义设备描述符

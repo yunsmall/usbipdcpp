@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/core/transfer/CompletionData.h"
+#include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/RingBuffer.h"
 #include "usbipdcpp/device/InChannel.h"
 
@@ -17,11 +19,8 @@ using namespace usbipdcpp::device;
 
 namespace {
 
-// 测试通道：记录发出的应答，模拟消息模式缓冲（整条消费）。
-// push/push_blocking/push_locked 的实现与真实 InMessageChannel 逐行一致
-// （成员同名 pending/max_pending_，仅 try_send_one/reply_empty 里"用 session
-// 提交应答"改为记录到 sent）；debug_front 是测试专用观察窗口（真实无此 API）
-class RecordingChannel : public InChannelBase<RecordingChannel> {
+/// 记录应答：IN 数据通过真实的 TransferOperator 读出，与各传输适配器一致
+class CollectingResponder final : public TransferResponder {
 public:
     struct Sent {
         std::uint32_t seqnum;
@@ -30,189 +29,41 @@ public:
     };
 
     std::vector<Sent> sent;
-    std::function<data_type(std::uint32_t)> pull; // 可选 pull，模拟派生类 override
-    int pull_calls = 0;
 
-    // 与真实 InMessageChannel 同 API：set_max_pending_messages / size（测试只走公开接口）
-    void set_max_pending_messages(std::size_t max_pending) {
-        std::lock_guard lock(this->channel_mutex);
-        max_pending_ = max_pending;
-    }
-
-    std::size_t size() const {
-        std::lock_guard lock(this->channel_mutex);
-        return pending.size();
-    }
-
-    /// 测试专用：查看缓冲最旧一条的内容（真实通道无此 API）
-    data_type debug_front() const {
-        std::lock_guard lock(this->channel_mutex);
-        return pending.empty() ? data_type{} : pending.front();
-    }
-
-    // ===== 以下与真实 InMessageChannel 的实现逐行一致（仅成员名不需要改，
-    // 本来就是同名）=====
-
-    bool push(data_type data, bool drop_oldest = true) {
-        std::lock(this->channel_mutex, this->requests_mutex);
-        std::lock_guard lock1(this->channel_mutex, std::adopt_lock);
-        std::lock_guard lock2(this->requests_mutex, std::adopt_lock);
-        // 断连后不再接收：返回 false 告诉调用者本次未发送成功（数据会在下次
-        // 连接被清空，白攒；对齐 write_nb 断连返回 0 的语义）
-        if (this->disconnected) {
-            return false;
+    void submit(TransferCompletion &&completion) override {
+        data_type payload;
+        if (completion.transfer) {
+            std::error_code ec;
+            read_completion_data(completion, payload, ec);
         }
-        // 满且调用者不丢旧：不入队，告诉调用者满了
-        if (!drop_oldest && max_pending_ != 0 && pending.size() >= max_pending_) {
-            return false;
-        }
-        push_locked(std::move(data));
-        this->try_send_pending_locked();
-        return true;
+        sent.push_back({completion.id, static_cast<std::uint32_t>(payload.size()), std::move(payload)});
     }
 
-    bool push_blocking(data_type data, std::uint32_t timeout_ms = 0) {
-        std::unique_lock lock(this->channel_mutex);
-        while (max_pending_ != 0 && pending.size() >= max_pending_) {
-            if (this->disconnected) {
-                return false;
-            }
-            if (timeout_ms == 0) {
-                this->space_cv.wait(lock);
-            }
-            else if (this->space_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms)) == std::cv_status::timeout) {
-                break;
-            }
-        }
-        if (this->disconnected) {
-            return false;
-        }
-        if (max_pending_ != 0 && pending.size() >= max_pending_) {
-            return false; // 等待超时仍满
-        }
-        // 空位就绪：补 requests 锁入队并推进挂起请求（与 push 同锁序）
-        std::lock_guard lock2(this->requests_mutex);
-        push_locked(std::move(data));
-        this->try_send_pending_locked();
-        return true;
+    void stop_transfer() override {
     }
-
-    void push_locked(data_type data) {
-        // 缓冲超限丢最旧（保持最新消息语义）
-        if (max_pending_ != 0 && pending.size() >= max_pending_) {
-            pending.pop_front();
-        }
-        pending.emplace_back(std::move(data));
-    }
-
-    bool buffer_empty() const {
-        return pending.empty();
-    }
-
-    void buffer_clear() {
-        pending.clear();
-    }
-
-    void try_send_one(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer) {
-        // 取最旧一条按长度截断；与真实一致的部分（真实此处 set_transfer_data +
-        // session 提交应答，桩改为记录 sent）
-        auto &front = pending.front();
-        auto send_len = std::min(front.size(), static_cast<std::size_t>(length));
-        sent.push_back({seqnum, static_cast<std::uint32_t>(send_len),
-                        data_type(front.begin(), front.begin() + send_len)});
-        pending.pop_front();
-        this->space_cv.notify_one(); // 腾出空位，唤醒阻塞的 push_blocking
-    }
-
-    void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
-        // 挤出的挂起请求：真实此处 session 提交空应答（0 字节），桩改为记录
-        sent.push_back({seqnum, 0, {}});
-    }
-
-    data_type try_pull_data(std::uint32_t length) {
-        pull_calls++;
-        return pull ? pull(length) : data_type{};
-    }
-
-    void send_pulled_locked(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer,
-                            data_type pulled) {
-        // 与 InMessageChannel 一致：整条入缓冲后由本次请求消费
-        push_locked(std::move(pulled));
-        try_send_one(ep, seqnum, length, std::move(transfer));
-    }
-
-private:
-    std::deque<data_type> pending;
-    std::size_t max_pending_ = 0;
 };
 
-// 字节流分片变体通道：RingBuffer 缓冲，按请求长度分片消费（模拟 InByteStreamChannel）
-class ShardChannel : public InChannelBase<ShardChannel> {
+/// 真实 InMessageChannel + 应答观察：测试直接打真实实现，不再复制通道逻辑
+class MessageChannelUnderTest : public InMessageChannel {
 public:
-    struct Sent {
-        std::uint32_t seqnum;
-        std::uint32_t length;
-    };
-
-    std::vector<Sent> sent;
-    RingBuffer buffer{64 * 1024};
-    std::function<data_type(std::uint32_t)> pull; // 可选 pull，模拟 try_pull_data
-    int pull_calls = 0;
-
-    // 与真实 InByteStreamChannel 同 API：size（缓冲中待发字节数）
-    std::size_t size() const {
-        std::lock_guard lock(this->channel_mutex);
-        return buffer.size();
+    MessageChannelUnderTest() {
+        on_new_connection(&responder);
     }
 
-    void write(const std::uint8_t *data, std::size_t size) {
-        std::lock(channel_mutex, requests_mutex);
-        std::lock_guard lock1(channel_mutex, std::adopt_lock);
-        std::lock_guard lock2(requests_mutex, std::adopt_lock);
-        buffer.write(data, size);
-        try_send_pending_locked();
+    CollectingResponder responder;
+    /// 应答记录（引用 responder 的容器，测试直接读）
+    std::vector<CollectingResponder::Sent> &sent = responder.sent;
+};
+
+/// 真实 InByteStreamChannel + 应答观察
+class ByteStreamChannelUnderTest : public InByteStreamChannel {
+public:
+    ByteStreamChannelUnderTest() {
+        on_new_connection(&responder);
     }
 
-    bool buffer_empty() const {
-        return buffer.empty();
-    }
-
-    void try_send_one(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer) {
-        // 按请求长度分片取出，剩余留在缓冲
-        std::size_t send_len = std::min(buffer.size(), static_cast<std::size_t>(length));
-        data_type data(send_len);
-        buffer.read(data.data(), send_len);
-        sent.push_back({seqnum, static_cast<std::uint32_t>(send_len)});
-        space_cv.notify_one(); // 腾出空位，唤醒阻塞的写者
-    }
-
-    void reply_empty(std::uint32_t seqnum, TransferHandle /*transfer*/) {
-        // 挤出的挂起请求：记录空完成（0 字节），transfer 析构释放
-        sent.push_back({seqnum, 0});
-    }
-
-    data_type try_pull_data(std::uint32_t length) {
-        pull_calls++;
-        return pull ? pull(length) : data_type{};
-    }
-
-    void send_pulled_locked(std::uint8_t ep, std::uint32_t seqnum, std::uint32_t length, TransferHandle transfer,
-                            data_type pulled) {
-        // 与 InByteStreamChannel 一致：本次请求优先发 min 部分，剩余入缓冲
-        std::size_t send_len = std::min(pulled.size(), static_cast<std::size_t>(length));
-        sent.push_back({seqnum, static_cast<std::uint32_t>(send_len)});
-        if (pulled.size() > send_len) {
-            buffer.write(pulled.data() + send_len, pulled.size() - send_len);
-        }
-    }
-
-    void push_locked(data_type data) {
-        buffer.write(data.data(), data.size());
-    }
-
-    void buffer_clear() {
-        buffer.clear();
-    }
+    CollectingResponder responder;
+    std::vector<CollectingResponder::Sent> &sent = responder.sent;
 };
 
 // 构造一个传输句柄（op 为进程级单例：队列中残留请求的 handle 可能在测试结束、
@@ -227,8 +78,7 @@ struct TransferMaker {
 } // namespace
 
 TEST(TestInChannel, RequestPendsThenPushAnswers) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 无数据：请求挂起
@@ -236,7 +86,7 @@ TEST(TestInChannel, RequestPendsThenPushAnswers) {
     EXPECT_TRUE(channel.sent.empty());
 
     // 数据到达：匹配挂起请求并应答
-    channel.push({1, 2, 3, 4, 5});
+    channel.push(data_type{1, 2, 3, 4, 5});
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].seqnum, 10u);
     EXPECT_EQ(channel.sent[0].length, 5u);
@@ -244,11 +94,10 @@ TEST(TestInChannel, RequestPendsThenPushAnswers) {
 }
 
 TEST(TestInChannel, BufferedDataServedImmediately) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
-    channel.push({0xAA, 0xBB});
+    channel.push(data_type{0xAA, 0xBB});
     channel.on_in_request(0x81, 20, 8, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -257,11 +106,10 @@ TEST(TestInChannel, BufferedDataServedImmediately) {
 }
 
 TEST(TestInChannel, MessageTruncatedToRequestLength) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
-    channel.push({1, 2, 3, 4, 5});
+    channel.push(data_type{1, 2, 3, 4, 5});
     channel.on_in_request(0x81, 30, 3, maker.make()); // 请求只要 3 字节
 
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -271,15 +119,14 @@ TEST(TestInChannel, MessageTruncatedToRequestLength) {
 }
 
 TEST(TestInChannel, SameEndpointFifoOrder) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 同端点两个请求先后挂起，数据逐条到达：先到的请求先应答
     channel.on_in_request(0x81, 1, 8, maker.make());
     channel.on_in_request(0x81, 2, 8, maker.make());
-    channel.push({0x01});
-    channel.push({0x02});
+    channel.push(data_type{0x01});
+    channel.push(data_type{0x02});
 
     ASSERT_EQ(channel.sent.size(), 2u);
     EXPECT_EQ(channel.sent[0].seqnum, 1u);
@@ -287,14 +134,13 @@ TEST(TestInChannel, SameEndpointFifoOrder) {
 }
 
 TEST(TestInChannel, PendingRequestBlocksLaterBufferedRequest) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 同端点已有挂起请求时，即使缓冲有数据新请求也必须排队（FIFO）
     channel.on_in_request(0x81, 1, 8, maker.make());
-    channel.push({0x01});       // 应答请求 1
-    channel.push({0x02});       // 无挂起请求了，入缓冲
+    channel.push(data_type{0x01});       // 应答请求 1
+    channel.push(data_type{0x02});       // 无挂起请求了，入缓冲
     channel.on_in_request(0x81, 2, 8, maker.make()); // 缓冲有数据 → 立即应答
 
     ASSERT_EQ(channel.sent.size(), 2u);
@@ -304,15 +150,14 @@ TEST(TestInChannel, PendingRequestBlocksLaterBufferedRequest) {
 }
 
 TEST(TestInChannel, MaxPendingDropsOldest) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     channel.set_max_pending_messages(2);
     TransferMaker maker;
 
     // 无请求时推入 3 条：第 1 条被丢（保持最新消息语义）
-    channel.push({0x01});
-    channel.push({0x02});
-    channel.push({0x03});
+    channel.push(data_type{0x01});
+    channel.push(data_type{0x02});
+    channel.push(data_type{0x03});
 
     channel.on_in_request(0x81, 40, 8, maker.make());
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -320,64 +165,68 @@ TEST(TestInChannel, MaxPendingDropsOldest) {
 }
 
 TEST(TestInChannel, PullProducesDataOnRequest) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
+    int pull_calls = 0;
 
     // pull 模型：请求到达且无缓冲数据时，回调现场生成数据
-    channel.pull = [](std::uint32_t length) { return data_type{0x42}; };
+    channel.set_pull_callback([&pull_calls](std::uint32_t) {
+        ++pull_calls;
+        return data_type{0x42};
+    });
     channel.on_in_request(0x81, 50, 8, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].seqnum, 50u);
     EXPECT_EQ(channel.sent[0].data, (data_type{0x42}));
     EXPECT_EQ(channel.sent[0].length, 1u);
-    EXPECT_EQ(channel.pull_calls, 1);
+    EXPECT_EQ(pull_calls, 1);
 }
 
 TEST(TestInChannel, PullDataTruncatedToRequestLength) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
-    // pull 生成的整包数据经缓冲流转：请求只取前 4 字节，整条消费
-    channel.pull = [](std::uint32_t length) { return data_type{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; };
+    // pull 生成 10 字节，请求只要 4：本次发 4，剩余 6 留在字节流缓冲
+    channel.set_pull_callback([](std::uint32_t) { return data_type{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; });
     channel.on_in_request(0x81, 51, 4, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].length, 4u);
     EXPECT_EQ(channel.sent[0].data, (data_type{1, 2, 3, 4}));
-    EXPECT_EQ(channel.size(), 0u);
+    EXPECT_EQ(channel.size(), 6u);
 }
 
 TEST(TestInChannel, PullNotCalledWhenSameEndpointHasPending) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
+    int pull_calls = 0;
 
     // pull 返回空（无数据可现场生成）
-    channel.pull = [](std::uint32_t length) { return data_type{}; };
+    channel.set_pull_callback([&pull_calls](std::uint32_t) {
+        ++pull_calls;
+        return data_type{};
+    });
 
     // 请求 A：pull 被调但无数据 → 请求挂起
     channel.on_in_request(0x81, 1, 8, maker.make());
-    EXPECT_EQ(channel.pull_calls, 1);
+    EXPECT_EQ(pull_calls, 1);
     // 同端点请求 B 到达：同端点已有挂起，不应再调 pull
     channel.on_in_request(0x81, 2, 8, maker.make());
-    EXPECT_EQ(channel.pull_calls, 1);
+    EXPECT_EQ(pull_calls, 1);
     // 不同端点请求 C：可以调 pull
     channel.on_in_request(0x82, 3, 8, maker.make());
-    EXPECT_EQ(channel.pull_calls, 2);
+    EXPECT_EQ(pull_calls, 2);
     // A 仍是挂起状态（pull 空数据未消费请求）
     EXPECT_TRUE(channel.sent.empty());
 }
 
 TEST(TestInChannel, ByteStreamPullPrefersCurrentRequest) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
     // pull 生成 10 字节，请求只要 4：本次请求发满 4，剩余 6 留在缓冲
-    channel.pull = [](std::uint32_t length) { return data_type{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; };
+    channel.set_pull_callback([](std::uint32_t) { return data_type{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; });
     channel.on_in_request(0x81, 70, 4, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -393,12 +242,11 @@ TEST(TestInChannel, ByteStreamPullPrefersCurrentRequest) {
 }
 
 TEST(TestInChannel, ByteStreamPullAllSentWhenFits) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
     // pull 数据 ≤ 请求长度：全部发走，缓冲不残留
-    channel.pull = [](std::uint32_t length) { return data_type{1, 2, 3}; };
+    channel.set_pull_callback([](std::uint32_t) { return data_type{1, 2, 3}; });
     channel.on_in_request(0x81, 72, 8, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -431,12 +279,11 @@ TEST(TestInChannel, ByteStreamChannelLifecycle) {
 }
 
 TEST(TestInChannel, EmptyMessagePushed) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 空消息：应答 0 字节（与主机请求语义一致，请求被消费）
-    channel.push({});
+    channel.push(data_type{});
     channel.on_in_request(0x81, 60, 8, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
@@ -446,17 +293,16 @@ TEST(TestInChannel, EmptyMessagePushed) {
 }
 
 TEST(TestInChannel, MultipleEndpointsIndependentFifo) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 0x81 两个请求、0x82 一个请求：同端点各自 FIFO
     channel.on_in_request(0x81, 1, 8, maker.make());
     channel.on_in_request(0x82, 2, 8, maker.make());
     channel.on_in_request(0x81, 3, 8, maker.make());
-    channel.push({0x01});
-    channel.push({0x02});
-    channel.push({0x03});
+    channel.push(data_type{0x01});
+    channel.push(data_type{0x02});
+    channel.push(data_type{0x03});
 
     ASSERT_EQ(channel.sent.size(), 3u);
     // 0x81 的两个请求必须按 1 → 3 顺序（可能被 0x82 的请求穿插，但互相不乱序）
@@ -478,8 +324,10 @@ TEST(TestInChannel, MultipleEndpointsIndependentFifo) {
 }
 
 TEST(TestInChannel, ManyPendingRequestsServedInOrder) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    if (config::in_pending_requests != 0 && config::in_pending_requests < 10) {
+        GTEST_SKIP() << "固定请求槽位小于本用例的 10 个挂起请求";
+    }
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 10 个请求全部挂起，再逐条 push：必须按入队顺序全部应答
@@ -498,8 +346,7 @@ TEST(TestInChannel, ManyPendingRequestsServedInOrder) {
 }
 
 TEST(TestInChannel, ByteStreamShardingAcrossRequests) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
     // 写入 100 字节，请求 64 → 答 64 剩 36；再请求 → 答 36（分片语义）
@@ -516,8 +363,7 @@ TEST(TestInChannel, ByteStreamShardingAcrossRequests) {
 }
 
 TEST(TestInChannel, LengthZeroRequestDoesNotConsumeStreamData) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
     // 字节流模式：length=0 的请求应答 0 字节，缓冲数据保留给后续请求
@@ -535,62 +381,63 @@ TEST(TestInChannel, LengthZeroRequestDoesNotConsumeStreamData) {
 }
 
 TEST(TestInChannel, LengthZeroRequestConsumesOneMessage) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 消息模式：length=0 的请求应答 0 字节，但仍消费一条消息（消息语义）
-    channel.push({1, 2, 3, 4, 5});
+    channel.push(data_type{1, 2, 3, 4, 5});
     channel.on_in_request(0x81, 1, 0, maker.make());
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].length, 0u);
     EXPECT_EQ(channel.size(), 0u); // 消息被消费
 
-    channel.push({0x07});
+    channel.push(data_type{0x07});
     channel.on_in_request(0x81, 2, 8, maker.make());
     ASSERT_EQ(channel.sent.size(), 2u);
     EXPECT_EQ(channel.sent[1].data, (data_type{0x07}));
 }
 
 TEST(TestInChannel, RequestsOutnumberMessages) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     // 3 个请求挂起，只来 1 条消息：应答 1 个，其余继续挂起
     channel.on_in_request(0x81, 1, 8, maker.make());
     channel.on_in_request(0x81, 2, 8, maker.make());
     channel.on_in_request(0x81, 3, 8, maker.make());
-    channel.push({0x01});
+    channel.push(data_type{0x01});
 
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].seqnum, 1u);
     // 剩余请求可被后续数据应答
-    channel.push({0x02});
-    channel.push({0x03});
+    channel.push(data_type{0x02});
+    channel.push(data_type{0x03});
     ASSERT_EQ(channel.sent.size(), 3u);
     EXPECT_EQ(channel.sent[1].seqnum, 2u);
     EXPECT_EQ(channel.sent[2].seqnum, 3u);
 }
 
 TEST(TestInChannel, PullNotCalledWhenBufferHasData) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
+    int pull_calls = 0;
 
     // 缓冲有数据时请求直接应答，不调 pull（pull 只在缓冲空时兜底）
-    channel.pull = [](std::uint32_t length) { return data_type{0x42}; };
-    channel.push({0x01});
+    channel.set_pull_callback([&pull_calls](std::uint32_t) {
+        ++pull_calls;
+        return data_type{0x42};
+    });
+    const std::uint8_t byte = 0x01;
+    ASSERT_EQ(channel.write_nb(&byte, 1), 1u);
     channel.on_in_request(0x81, 1, 8, maker.make());
 
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].data, (data_type{0x01}));
-    EXPECT_EQ(channel.pull_calls, 0);
+    EXPECT_EQ(pull_calls, 0);
 }
 
 TEST(TestInChannel, DoubleDisconnectionIdempotent) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     channel.on_in_request(0x81, 1, 8, maker.make());
@@ -601,14 +448,13 @@ TEST(TestInChannel, DoubleDisconnectionIdempotent) {
     EXPECT_EQ(channel.size(), 0u);
     channel.on_new_connection();
     channel.on_in_request(0x81, 2, 8, maker.make());
-    channel.push({0x01});
+    channel.push(data_type{0x01});
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].seqnum, 2u);
 }
 
 TEST(TestInChannel, ByteStreamHangingRequestServedByWrite) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
 
     // 请求先挂起，数据后到：write 匹配挂起请求
@@ -622,8 +468,7 @@ TEST(TestInChannel, ByteStreamHangingRequestServedByWrite) {
 }
 
 TEST(TestInChannel, CancelPendingRequest) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     channel.on_in_request(0x81, 60, 8, maker.make());
@@ -634,18 +479,17 @@ TEST(TestInChannel, CancelPendingRequest) {
     EXPECT_FALSE(channel.cancel_pending(999));
 
     // 剩一个请求仍可被应答
-    channel.push({0x01});
+    channel.push(data_type{0x01});
     ASSERT_EQ(channel.sent.size(), 1u);
     EXPECT_EQ(channel.sent[0].seqnum, 61u);
 }
 
 TEST(TestInChannel, DisconnectionClearsEverything) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     channel.on_in_request(0x81, 70, 8, maker.make());
-    channel.push({0x01});
+    channel.push(data_type{0x01});
     ASSERT_EQ(channel.sent.size(), 1u);
 
     channel.on_disconnection();
@@ -653,14 +497,14 @@ TEST(TestInChannel, DisconnectionClearsEverything) {
     EXPECT_FALSE(channel.cancel_pending(70));
     EXPECT_EQ(channel.size(), 0u);
     // 断连后 push 不再匹配（无挂起请求，数据入缓冲但不发送）
-    channel.push({0x02});
+    channel.push(data_type{0x02});
     EXPECT_EQ(channel.sent.size(), 1u);
 
     // 重新连接：缓冲清空，恢复可用（请求挂起后可正常应答）
     channel.on_new_connection();
     EXPECT_EQ(channel.size(), 0u);
     channel.on_in_request(0x81, 71, 8, maker.make());
-    channel.push({0x03});
+    channel.push(data_type{0x03});
     ASSERT_EQ(channel.sent.size(), 2u);
     EXPECT_EQ(channel.sent[1].seqnum, 71u);
     EXPECT_EQ(channel.sent[1].data, (data_type{0x03}));
@@ -674,8 +518,7 @@ TEST(TestInChannel, ConcurrentPushAndRequestsNoLostRequests) {
     // maker 必须先于 channel 声明（后析构）：队列里可能残留挂起的 transfer，
     // channel 析构时还要用它释放；op 无状态且 delete 线程安全，可跨线程共享
     TransferMaker maker;
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
 
     // 请求线程：连续发 IN 请求（模拟 session receiver 线程）
     std::thread requester([&]() {
@@ -719,8 +562,7 @@ TEST(TestInChannel, ConcurrentByteStreamWriteAndRequests) {
 
     // maker 必须先于 channel 声明（后析构），理由同 ConcurrentPushAndRequestsNoLostRequests
     TransferMaker maker;
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
 
     std::thread requester([&]() {
         for (int i = 0; i < kRequests; i++) {
@@ -770,13 +612,12 @@ TEST(TestInChannel, ConcurrentByteStreamWriteAndRequests) {
 }
 
 TEST(TestInChannel, ConcurrentDisconnectAndPushNoCrash) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
 
     std::atomic<bool> running{true};
     std::thread pusher([&]() {
         while (running) {
-            channel.push({0x01});
+            channel.push(data_type{0x01});
         }
     });
     std::thread disconnecter([&]() {
@@ -795,8 +636,7 @@ TEST(TestInChannel, ConcurrentDisconnectAndPushNoCrash) {
 TEST(TestInChannel, ConcurrentRequestsAndDisconnect) {
     // maker 必须先于 channel 声明（后析构），理由同 ConcurrentPushAndRequestsNoLostRequests
     TransferMaker maker;
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
 
     std::atomic<bool> running{true};
     std::thread requester([&]() {
@@ -876,8 +716,7 @@ TEST(TestInChannel, RealByteStreamBlockingWriteTimesOut) {
 }
 
 TEST(TestInChannel, PendingLimitEvictsOldestWithEmptyReply) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
     channel.set_max_pending_requests(2);
 
@@ -891,8 +730,8 @@ TEST(TestInChannel, PendingLimitEvictsOldestWithEmptyReply) {
     EXPECT_EQ(channel.sent[0].length, 0u);
 
     // 数据到达：应答剩余的请求 2、3（FIFO 顺序）
-    channel.push({0xAA, 0xBB});
-    channel.push({0xCC, 0xDD});
+    channel.push(data_type{0xAA, 0xBB});
+    channel.push(data_type{0xCC, 0xDD});
     ASSERT_EQ(channel.sent.size(), 3u);
     EXPECT_EQ(channel.sent[1].seqnum, 2u);
     EXPECT_EQ(channel.sent[2].seqnum, 3u);
@@ -901,27 +740,34 @@ TEST(TestInChannel, PendingLimitEvictsOldestWithEmptyReply) {
 }
 
 TEST(TestInChannel, PushRejectsWhenFullIfNotDropping) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
+    TransferMaker maker;
     channel.set_max_pending_messages(1);
 
-    EXPECT_TRUE(channel.push({0x01}));          // 有空位，入队成功
+    EXPECT_TRUE(channel.push(data_type{0x01}));          // 有空位，入队成功
     // 满了且要求不丢旧：返回 false，缓冲不变
-    EXPECT_FALSE(channel.push({0x02}, false));
+    EXPECT_FALSE(channel.push(data_type{0x02}, false));
     ASSERT_EQ(channel.size(), 1u);
-    EXPECT_EQ(channel.debug_front(), (data_type{0x01}));
+
+    // 取走的内容仍是旧消息
+    channel.on_in_request(0x81, 1, 8, maker.make());
+    ASSERT_EQ(channel.sent.size(), 1u);
+    EXPECT_EQ(channel.sent[0].data, (data_type{0x01}));
+    EXPECT_EQ(channel.size(), 0u);
+
     // 丢最旧模式：入队成功，旧消息被挤出
-    EXPECT_TRUE(channel.push({0x03}));
+    EXPECT_TRUE(channel.push(data_type{0x03}));
     ASSERT_EQ(channel.size(), 1u);
-    EXPECT_EQ(channel.debug_front(), (data_type{0x03}));
+    channel.on_in_request(0x81, 2, 8, maker.make());
+    ASSERT_EQ(channel.sent.size(), 2u);
+    EXPECT_EQ(channel.sent[1].data, (data_type{0x03}));
 }
 
 TEST(TestInChannel, PushBlockingWaitsForSpace) {
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
     channel.set_max_pending_messages(1);
-    channel.push({0x01}); // 占满唯一空位
+    channel.push(data_type{0x01}); // 占满唯一空位
 
     bool pushed = false;
     std::thread writer([&]() { pushed = channel.push_blocking({0x02}); });
@@ -933,15 +779,17 @@ TEST(TestInChannel, PushBlockingWaitsForSpace) {
     writer.join();
     EXPECT_TRUE(pushed);
     ASSERT_EQ(channel.size(), 1u);
-    EXPECT_EQ(channel.debug_front(), (data_type{0x02}));
+    // 写入的第二条消息在缓冲里，取走校验
+    channel.on_in_request(0x81, 10, 8, maker.make());
+    ASSERT_EQ(channel.sent.size(), 2u);
+    EXPECT_EQ(channel.sent[1].data, (data_type{0x02}));
 }
 
 TEST(TestInChannel, PushBlockingInterruptedByDisconnection) {
     // 缓冲满时阻塞推入，断连必须打断等待并返回 false（space_cv 唤醒 + disconnected 检查）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     channel.set_max_pending_messages(1);
-    channel.push({0x01}); // 占满唯一空位
+    channel.push(data_type{0x01}); // 占满唯一空位
 
     bool pushed = true;
     std::thread writer([&]() { pushed = channel.push_blocking({0x02}); });
@@ -953,8 +801,7 @@ TEST(TestInChannel, PushBlockingInterruptedByDisconnection) {
 }
 
 TEST(TestInChannel, ShardPendingLimitEvictsOldestWithEmptyReply) {
-    ShardChannel channel;
-    channel.on_new_connection();
+    ByteStreamChannelUnderTest channel;
     TransferMaker maker;
     channel.set_max_pending_requests(2);
 
@@ -976,8 +823,10 @@ TEST(TestInChannel, ShardPendingLimitEvictsOldestWithEmptyReply) {
 TEST(TestInChannel, ConcurrentPushAndRequestsMatchAll) {
     // 多线程同时推数据 + 多线程同时发请求：每个请求最终都被应答，应答数据
     // 与对应 push 的消息一致（双锁保证无丢失无错配，TSan 下验证无竞态）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    if (config::in_pending_requests != 0 && config::in_pending_requests < 80) {
+        GTEST_SKIP() << "固定请求槽位小于本用例的 80 个并发请求";
+    }
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     constexpr int PUSHERS = 4;
@@ -1028,8 +877,7 @@ TEST(TestInChannel, ConcurrentPushAndRequestsMatchAll) {
 TEST(TestInChannel, ConcurrentPushBlockingWriters) {
     // 上限 1：4 个写者并发阻塞推入，宿主逐个取走腾空位；全部入队成功且顺序
     // 与应答顺序一致（TSan 下验证等待/唤醒无竞态）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
     channel.set_max_pending_messages(1);
 
@@ -1060,8 +908,7 @@ TEST(TestInChannel, ConcurrentPushBlockingWriters) {
 TEST(TestInChannel, ConcurrentPendingLimitKeepsQueueBounded) {
     // 上限 2：多线程并发发请求，队列始终 ≤2，被挤出的请求全部以空完成（0 字节）
     // 应答（TSan 下验证挤最旧与入队的并发安全）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
     channel.set_max_pending_requests(2);
 
@@ -1086,8 +933,8 @@ TEST(TestInChannel, ConcurrentPendingLimitKeepsQueueBounded) {
         EXPECT_EQ(s.length, 0u);
     }
     // 挂起队列恰为最后两个 seqnum
-    channel.push({0x01, 0x02});
-    channel.push({0x03, 0x04});
+    channel.push(data_type{0x01, 0x02});
+    channel.push(data_type{0x03, 0x04});
     ASSERT_EQ(channel.sent.size(), THREADS * PER_THREAD);
     EXPECT_EQ(channel.sent[THREADS * PER_THREAD - 2].length, 2u);
     EXPECT_EQ(channel.sent[THREADS * PER_THREAD - 1].length, 2u);
@@ -1096,8 +943,7 @@ TEST(TestInChannel, ConcurrentPendingLimitKeepsQueueBounded) {
 TEST(TestInChannel, ConcurrentPushAndDisconnection) {
     // push 与断连并发：push 要么在断连前入队成功（随后被断连清空），要么
     // 断连检查返回 false——不残留、不崩（TSan 验证）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
 
     std::atomic<bool> started{false};
     std::atomic<bool> stop{false};
@@ -1127,8 +973,7 @@ TEST(TestInChannel, ConcurrentPushAndDisconnection) {
 TEST(TestInChannel, ConcurrentUnlinkAndRequests) {
     // cancel_pending（主机 UNLINK）与 on_in_request 并发：被取消的请求从队列
     // 移除（不再应答），未被取消的继续挂起等数据——不重复应答、不崩（TSan 验证）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     std::atomic<int> next_seq{1};
@@ -1150,7 +995,7 @@ TEST(TestInChannel, ConcurrentUnlinkAndRequests) {
 
     // 取消的请求数不超过已发出的请求数；数据到达后剩余请求被应答
     EXPECT_LE(cancelled, next_seq.load() - 1);
-    channel.push({0x01});
+    channel.push(data_type{0x01});
     EXPECT_FALSE(channel.sent.empty());
     // 每个应答 seqnum 唯一（无重复应答）
     std::vector<int> seqs;
@@ -1164,8 +1009,7 @@ TEST(TestInChannel, ConcurrentUnlinkAndRequests) {
 TEST(TestInChannel, ConcurrentRequestAndDisconnection) {
     // 请求入队与断连并发：断连清队列时不丢/不崩，请求后到的不残留
     // （requests_mutex 保护，TSan 下验证无竞态）
-    RecordingChannel channel;
-    channel.on_new_connection();
+    MessageChannelUnderTest channel;
     TransferMaker maker;
 
     std::atomic<bool> stop{false};
@@ -1182,8 +1026,277 @@ TEST(TestInChannel, ConcurrentRequestAndDisconnection) {
     stop.store(true);
     requester.join();
 
-    // 断连后队列与缓冲都被清空；再 push 返回 false（断连后不接收），无残留
-    EXPECT_FALSE(channel.push({0x01}));
-    EXPECT_TRUE(channel.sent.empty());
+    // 断连后队列与缓冲都被清空；再 push 返回 false（断连后不接收），无残留。
+    // 固定槽位模式下队列满时会以空完成应答被挤出的请求，sent 可能非空
+    EXPECT_FALSE(channel.push(data_type{0x01}));
+    if (config::in_pending_requests == 0) {
+        EXPECT_TRUE(channel.sent.empty());
+    }
     EXPECT_EQ(channel.size(), 0u);
+}
+
+// ==================== 端点请求队列 ====================
+
+TEST(TestInChannel, RequestQueuePerEndpointFifo) {
+    EndpointRequestQueue queue;
+    ASSERT_TRUE(queue.enqueue(0x81, {1, 8, {}}));
+    ASSERT_TRUE(queue.enqueue(0x81, {2, 8, {}}));
+    ASSERT_TRUE(queue.enqueue(0x82, {3, 8, {}}));
+
+    EXPECT_EQ(queue.size(0x81), 2u);
+    EXPECT_EQ(queue.size(0x82), 1u);
+    EXPECT_EQ(queue.size(0x83), 0u);
+    EXPECT_FALSE(queue.empty(0x81));
+    EXPECT_TRUE(queue.empty(0x83));
+
+    auto first = queue.dequeue(0x81);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->seqnum, 1);
+    auto second = queue.dequeue(0x81);
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->seqnum, 2);
+    EXPECT_FALSE(queue.dequeue(0x81).has_value());
+}
+
+TEST(TestInChannel, RequestQueueDequeueAnyIsGlobalFifo) {
+    EndpointRequestQueue queue;
+    ASSERT_TRUE(queue.enqueue(0x81, {1, 8, {}}));
+    ASSERT_TRUE(queue.enqueue(0x82, {2, 8, {}}));
+
+    auto first = queue.dequeue_any();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->first, 0x81);
+    EXPECT_EQ(first->second.seqnum, 1);
+
+    auto second = queue.dequeue_any();
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->first, 0x82);
+    EXPECT_EQ(second->second.seqnum, 2);
+
+    EXPECT_FALSE(queue.dequeue_any().has_value());
+}
+
+TEST(TestInChannel, RequestQueuePeekDoesNotRemove) {
+    EndpointRequestQueue queue;
+    EXPECT_EQ(queue.peek(0x81), nullptr);
+
+    ASSERT_TRUE(queue.enqueue(0x81, {7, 16, {}}));
+    auto *request = queue.peek(0x81);
+    ASSERT_NE(request, nullptr);
+    EXPECT_EQ(request->seqnum, 7);
+    EXPECT_EQ(request->length, 16u);
+    EXPECT_EQ(queue.size(0x81), 1u);
+}
+
+TEST(TestInChannel, RequestQueueCancelBySeqnum) {
+    EndpointRequestQueue queue;
+    ASSERT_TRUE(queue.enqueue(0x81, {1, 8, {}}));
+    ASSERT_TRUE(queue.enqueue(0x82, {2, 8, {}}));
+
+    EXPECT_FALSE(queue.cancel_by_seqnum(99));
+    EXPECT_TRUE(queue.cancel_by_seqnum(1));
+    EXPECT_TRUE(queue.empty(0x81));
+    EXPECT_FALSE(queue.empty(0x82));
+    // 重复取消返回 false
+    EXPECT_FALSE(queue.cancel_by_seqnum(1));
+}
+
+TEST(TestInChannel, RequestQueueClear) {
+    EndpointRequestQueue queue;
+    ASSERT_TRUE(queue.enqueue(0x81, {1, 8, {}}));
+    ASSERT_TRUE(queue.enqueue(0x82, {2, 8, {}}));
+    queue.clear();
+    EXPECT_TRUE(queue.empty(0x81));
+    EXPECT_TRUE(queue.empty(0x82));
+    EXPECT_FALSE(queue.dequeue_any().has_value());
+}
+
+TEST(TestInChannel, RequestQueueCapacityFollowsBuildConfig) {
+    EndpointRequestQueue queue;
+    if (config::in_pending_requests == 0) {
+        // 动态存储：没有固定上限
+        EXPECT_FALSE(queue.full());
+        for (std::uint32_t i = 0; i < 100; ++i) {
+            EXPECT_TRUE(queue.enqueue(0x81, {i, 8, {}}));
+        }
+    }
+    else {
+        // 内嵌存储总量 = 每端点深度 × 端点上限
+        for (std::size_t i = 0; i < in_pending_capacity; ++i) {
+            EXPECT_TRUE(queue.enqueue(0x81, {static_cast<std::uint32_t>(i), 8, {}}));
+        }
+        EXPECT_TRUE(queue.full());
+        EXPECT_FALSE(queue.enqueue(0x81, {999, 8, {}}));
+        // 出队一个后恢复可入队
+        ASSERT_TRUE(queue.dequeue(0x81).has_value());
+        EXPECT_FALSE(queue.full());
+        EXPECT_TRUE(queue.enqueue(0x81, {999, 8, {}}));
+    }
+}
+
+// ==================== 真实 InMessageChannel / InByteStreamChannel ====================
+
+TEST(TestInChannel, FixedPendingSlotsArePerEndpoint) {
+    if (config::in_pending_requests == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_PENDING_REQUESTS > 0）";
+    }
+    MessageChannelUnderTest channel;
+    TransferMaker maker;
+    const std::size_t depth = config::in_pending_requests;
+
+    // 填满端点 A 的每端点深度
+    for (std::size_t i = 0; i < depth; ++i) {
+        channel.on_in_request(0x81, static_cast<std::uint32_t>(i + 1), 8, maker.make());
+    }
+    // 端点 B 的请求不受 A 的容量影响
+    channel.on_in_request(0x82, 1000, 8, maker.make());
+    EXPECT_TRUE(channel.sent.empty());
+
+    // A 超过自身深度：只挤 A 最旧的一条，B 的请求必须原样保留
+    channel.on_in_request(0x81, 9000, 8, maker.make());
+    ASSERT_EQ(channel.sent.size(), 1u);
+    EXPECT_EQ(channel.sent[0].seqnum, 1u);
+    EXPECT_EQ(channel.sent[0].length, 0u);
+
+    // 推够数据：A 剩下 depth 条 + B 一条全部被服务
+    for (std::size_t i = 0; i <= depth; ++i) {
+        channel.push(data_type{static_cast<std::uint8_t>(i)});
+    }
+    ASSERT_EQ(channel.sent.size(), depth + 2);
+    bool b_served_with_data = false;
+    for (const auto &response: channel.sent) {
+        if (response.seqnum == 1000) {
+            b_served_with_data = response.length > 0;
+        }
+    }
+    EXPECT_TRUE(b_served_with_data);
+}
+
+TEST(TestInChannel, RealMessageChannelDirectSendWhenRequestPending) {
+    InMessageChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+    TransferMaker maker;
+
+    channel.on_in_request(0x81, 11, 8, maker.make());
+    const std::uint8_t report[] = {1, 2, 3};
+    ASSERT_TRUE(channel.push(std::span<const std::uint8_t>(report)));
+
+    ASSERT_EQ(responder.sent.size(), 1u);
+    EXPECT_EQ(responder.sent[0].seqnum, 11u);
+    EXPECT_EQ(responder.sent[0].data, data_type({1, 2, 3}));
+    EXPECT_EQ(channel.size(), 0u);
+}
+
+TEST(TestInChannel, RealMessageChannelBuffersWithoutRequestThenServes) {
+    InMessageChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+    TransferMaker maker;
+
+    const std::uint8_t report[] = {4, 5};
+    ASSERT_TRUE(channel.push(std::span<const std::uint8_t>(report)));
+    ASSERT_EQ(channel.size(), 1u);
+
+    channel.on_in_request(0x81, 12, 8, maker.make());
+    ASSERT_EQ(responder.sent.size(), 1u);
+    EXPECT_EQ(responder.sent[0].data, data_type({4, 5}));
+    EXPECT_EQ(channel.size(), 0u);
+}
+
+TEST(TestInChannel, RealMessageChannelFixedSlotsLimit) {
+    if (config::in_message_slots == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_MESSAGE_SLOTS > 0）";
+    }
+    InMessageChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+
+    const data_type message(config::in_message_bytes, 0x11);
+    for (std::size_t i = 0; i < config::in_message_slots; ++i) {
+        EXPECT_TRUE(channel.push(message, false));
+    }
+    EXPECT_EQ(channel.size(), config::in_message_slots);
+    // 固定槽位已满且不丢旧：拒绝
+    EXPECT_FALSE(channel.push(message, false));
+    // 丢旧：仍可入队，总数保持槽位数
+    EXPECT_TRUE(channel.push(message, true));
+    EXPECT_EQ(channel.size(), config::in_message_slots);
+}
+
+TEST(TestInChannel, RealMessageChannelFixedSlotRejectsOversize) {
+    if (config::in_message_slots == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_MESSAGE_SLOTS > 0）";
+    }
+    InMessageChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+
+    const data_type oversize(config::in_message_bytes + 1, 0x22);
+    EXPECT_FALSE(channel.push(oversize, true));
+    EXPECT_EQ(channel.size(), 0u);
+
+    // 有挂起请求时走 span 直接应答路径，不受槽位字节数限制（按请求长度截断）
+    TransferMaker maker;
+    channel.on_in_request(0x81, 21, 8, maker.make());
+    EXPECT_TRUE(channel.push(std::span<const std::uint8_t>(oversize.data(), oversize.size())));
+    ASSERT_EQ(responder.sent.size(), 1u);
+    EXPECT_EQ(responder.sent[0].data.size(), 8u);
+}
+
+TEST(TestInChannel, RealMessageChannelPushBlockingTimesOutWhenFixedSlotsFull) {
+    if (config::in_message_slots == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_IN_MESSAGE_SLOTS > 0）";
+    }
+    InMessageChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+
+    const data_type message(config::in_message_bytes, 0x33);
+    for (std::size_t i = 0; i < config::in_message_slots; ++i) {
+        ASSERT_TRUE(channel.push(message, false));
+    }
+    EXPECT_FALSE(channel.push_blocking(message, 10));
+    EXPECT_EQ(channel.size(), config::in_message_slots);
+}
+
+TEST(TestInChannel, RealByteStreamChannelServesPendingRequest) {
+    InByteStreamChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+    TransferMaker maker;
+
+    channel.on_in_request(0x82, 31, 16, maker.make());
+    const std::uint8_t bytes[] = {9, 8, 7, 6, 5};
+    EXPECT_EQ(channel.write_nb(bytes, sizeof(bytes)), sizeof(bytes));
+
+    ASSERT_EQ(responder.sent.size(), 1u);
+    EXPECT_EQ(responder.sent[0].data, data_type({9, 8, 7, 6, 5}));
+    EXPECT_EQ(channel.size(), 0u);
+}
+
+TEST(TestInChannel, RealByteStreamScratchClampsShortRead) {
+    InByteStreamChannel channel;
+    CollectingResponder responder;
+    channel.on_new_connection(&responder);
+    TransferMaker maker;
+
+    const std::size_t written = 32;
+    std::vector<std::uint8_t> bytes(written, 0x44);
+    ASSERT_EQ(channel.write_nb(bytes.data(), bytes.size()), written);
+
+    channel.on_in_request(0x82, 32, static_cast<std::uint32_t>(written), maker.make());
+    ASSERT_EQ(responder.sent.size(), 1u);
+    const std::size_t expected = config::in_stream_scratch_bytes == 0
+                                         ? written
+                                         : std::min(written, config::in_stream_scratch_bytes);
+    EXPECT_EQ(responder.sent[0].data.size(), expected);
+    // 未发出的字节留在缓冲里，不丢数据
+    EXPECT_EQ(channel.size(), written - expected);
+}
+
+TEST(TestInChannel, RealByteStreamDisconnectedWriteReturnsZero) {
+    InByteStreamChannel channel;
+    const std::uint8_t bytes[] = {1, 2, 3};
+    EXPECT_EQ(channel.write_nb(bytes, sizeof(bytes)), 0u);
 }
