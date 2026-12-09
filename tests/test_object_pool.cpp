@@ -18,6 +18,39 @@ struct TestObject {
     }
 };
 
+/// 统计构造/析构次数，验证静态池的槽内对象生命周期
+struct ConstructedObject {
+    static inline int alive = 0;
+
+    int value = 0;
+
+    ConstructedObject() {
+        ++alive;
+    }
+    ConstructedObject(const ConstructedObject &) = delete;
+    ConstructedObject &operator=(const ConstructedObject &) = delete;
+    ~ConstructedObject() {
+        --alive;
+    }
+};
+
+TEST(ObjectPool, StaticPoolEmbedsObjects) {
+    ConstructedObject::alive = 0;
+    {
+        StaticObjectPool<ConstructedObject, 4> pool;
+        // 静态池在构造时就在池内就地构造全部对象（不经过 LifeManager/new）
+        EXPECT_EQ(ConstructedObject::alive, 4);
+        // 对象内嵌：池对象大小必须至少覆盖 4 个对象
+        EXPECT_GE(sizeof(pool), sizeof(ConstructedObject) * 4);
+
+        auto *object = pool.alloc();
+        ASSERT_NE(object, nullptr);
+        object->value = 5;
+        EXPECT_TRUE(pool.free(object));
+    }
+    EXPECT_EQ(ConstructedObject::alive, 0);
+}
+
 TEST(ObjectPool, BasicAllocFree) {
     StaticObjectPool<TestObject, 4> pool;
 
@@ -417,7 +450,7 @@ struct CountingLM {
 TEST(ObjectPool, CustomLifeManagerCreateDestroy) {
     CountingLM::reset_counts();
     {
-        StaticObjectPool<int, 4, false, CountingLM> pool;
+        ManagedObjectPool<int, 4, false, CountingLM> pool;
         EXPECT_EQ(CountingLM::create_count.load(), 4);
         EXPECT_EQ(CountingLM::destroy_count.load(), 0);
 
@@ -433,7 +466,7 @@ TEST(ObjectPool, CustomLifeManagerCreateDestroy) {
 TEST(ObjectPool, CustomLifeManagerClear) {
     CountingLM::reset_counts();
     {
-        StaticObjectPool<int, 4, false, CountingLM> pool;
+        ManagedObjectPool<int, 4, false, CountingLM> pool;
         CountingLM::reset_counts(); // 排除构造函数里的 create
         pool.clear();
         EXPECT_EQ(CountingLM::destroy_count.load(), 4);
@@ -449,7 +482,7 @@ struct SetValueReset {
 };
 
 TEST(ObjectPool, CustomResetForwardArgs) {
-    StaticObjectPool<int, 4, false, detail::DefaultLM<int>, SetValueReset> pool;
+    StaticObjectPool<int, 4, false, SetValueReset> pool;
 
     auto *p = pool.alloc(42);
     ASSERT_NE(p, nullptr);
@@ -498,7 +531,7 @@ struct MockTransferReset {
 TEST(ObjectPool, CustomLifeManagerAndReset) {
     MockTransferLM::reset_counts();
 
-    StaticObjectPool<MockTransfer, 4, false, MockTransferLM, MockTransferReset> pool;
+    ManagedObjectPool<MockTransfer, 4, false, MockTransferLM, MockTransferReset> pool;
     EXPECT_EQ(MockTransferLM::alloc_count.load(), 4);
 
     auto *t = pool.alloc();
@@ -523,7 +556,7 @@ TEST(ObjectPool, CustomLifeManagerAndReset) {
 TEST(ObjectPool, LifeManagerFallbackPattern) {
     CountingLM::reset_counts();
 
-    StaticObjectPool<int, 2, false, CountingLM> pool;
+    ManagedObjectPool<int, 2, false, CountingLM> pool;
     CountingLM::reset_counts(); // 排除构造
 
     auto *p1 = pool.alloc();

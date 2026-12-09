@@ -18,7 +18,9 @@ public:
     }
 
     void append(std::span<const std::byte> data, std::error_code &ec) override {
-        if (ec) {
+        // 空包（等时零长包）也会走到这里：不清空判断的话空 vector 的
+        // data() 是 nullptr，memcpy 的指针参数为 null 属于 UB
+        if (ec || data.empty()) {
             return;
         }
         auto old_size = payload_.size();

@@ -5,6 +5,7 @@
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/utils/BuildConfig.h"
 
 using namespace usbipdcpp;
 
@@ -41,6 +42,9 @@ TEST(TestGenericTransferOperatorPool, ReusesSameObjectAndResetsState) {
 }
 
 TEST(TestGenericTransferOperatorPool, ReusesPayloadCapacity) {
+    if (config::transfer_data_bytes != 0 && config::transfer_data_bytes < 4096) {
+        GTEST_SKIP() << "传输预算小于本用例的 4096 字节";
+    }
     GenericTransferOperator op;
     void *first = op.alloc_transfer_handle(make_request(4096));
     const auto capacity = GenericTransfer::from_handle(first)->data.capacity();
@@ -56,8 +60,11 @@ TEST(TestGenericTransferOperatorPool, ReusesPayloadCapacity) {
 }
 
 TEST(TestGenericTransferOperatorPool, ReleasesOversizedPayload) {
-    GenericTransferOperator op;
     constexpr std::uint32_t big_length = 128 * 1024;
+    if (config::transfer_data_bytes != 0) {
+        GTEST_SKIP() << "预算模式不允许超过预算上限的请求";
+    }
+    GenericTransferOperator op;
     void *big = op.alloc_transfer_handle(make_request(big_length));
     op.free_transfer_handle(big);
 
@@ -80,6 +87,9 @@ TEST(TestGenericTransferOperatorPool, ResetsIsoDescriptors) {
 }
 
 TEST(TestGenericTransferOperatorPool, PoolExhaustionFallsBackToHeap) {
+    if (!config::transfer_pool_heap_fallback) {
+        GTEST_SKIP() << "零堆配置关闭了池满回退";
+    }
     GenericTransferOperator op;
     std::vector<void *> handles;
     handles.reserve(20);
@@ -92,4 +102,52 @@ TEST(TestGenericTransferOperatorPool, PoolExhaustionFallsBackToHeap) {
     for (auto *handle: handles) {
         op.free_transfer_handle(handle);
     }
+}
+
+TEST(TestGenericTransferOperatorPool, BudgetRejectsOversizedTransfer) {
+    if (config::transfer_data_bytes == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_TRANSFER_DATA_BYTES > 0）";
+    }
+    GenericTransferOperator op;
+    EXPECT_EQ(op.alloc_transfer_handle(make_request(config::transfer_data_bytes + 1)), nullptr);
+    // 恰好等于预算允许
+    void *handle = op.alloc_transfer_handle(make_request(config::transfer_data_bytes));
+    ASSERT_NE(handle, nullptr);
+    op.free_transfer_handle(handle);
+}
+
+TEST(TestGenericTransferOperatorPool, BudgetRejectsTooManyIsoPackets) {
+    if (config::max_iso_packets == 0) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_MAX_ISO_PACKETS > 0）";
+    }
+    GenericTransferOperator op;
+    EXPECT_EQ(op.alloc_transfer_handle(make_request(64, true, config::max_iso_packets + 1)), nullptr);
+    void *handle = op.alloc_transfer_handle(make_request(64, true, config::max_iso_packets));
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(GenericTransfer::from_handle(handle)->iso_descriptors.size(), config::max_iso_packets);
+    op.free_transfer_handle(handle);
+}
+
+TEST(TestGenericTransferOperatorPool, NoHeapFallbackRejectsWhenPoolExhausted) {
+    if (config::transfer_pool_heap_fallback) {
+        GTEST_SKIP() << "本用例要求 USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK=0";
+    }
+    GenericTransferOperator op;
+    std::vector<void *> handles;
+    for (int i = 0; i < 256; ++i) {
+        void *handle = op.alloc_transfer_handle(make_request(64));
+        if (!handle) {
+            break;
+        }
+        handles.push_back(handle);
+    }
+    // 池大小由构建参数决定，至少有一个槽，且用完后必须拒绝而不是回退 new
+    ASSERT_FALSE(handles.empty());
+    EXPECT_LT(handles.size(), 256u);
+    EXPECT_EQ(op.alloc_transfer_handle(make_request(64)), nullptr);
+    for (auto *handle: handles) {
+        op.free_transfer_handle(handle);
+    }
+    // 归还后重新可用
+    EXPECT_NE(op.alloc_transfer_handle(make_request(64)), nullptr);
 }

@@ -43,8 +43,9 @@ public:
     void recv_transfer_data(void *handle, TransferSource &source, std::error_code &ec) override;
 
 private:
-    // 非同步传输对象池（num_iso_packets == 0），同步传输直接走 libusb_alloc_transfer
-    StaticObjectPool<libusb_transfer, 64, true, detail::LibusbTransferLM, detail::LibusbTransferReset> transfer_pool_;
+    // 非同步传输对象池（num_iso_packets == 0），同步传输直接走 libusb_alloc_transfer。
+    // libusb_transfer 必须由 libusb_alloc_transfer 分配，不能用内嵌静态池
+    ManagedObjectPool<libusb_transfer, 64, true, detail::LibusbTransferLM, detail::LibusbTransferReset> transfer_pool_;
 };
 
 } // namespace usbipdcpp::libusb

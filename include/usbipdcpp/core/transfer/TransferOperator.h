@@ -185,6 +185,14 @@ static_assert(FromHandleTransfer<GenericTransfer, GenericTransfer>);
  */
 class USBIPDCPP_CORE_API GenericTransferOperator : public TransferOperator {
 public:
+    /**
+     * @brief 构造操作器
+     *
+     * 配置了传输预算（USBIPDCPP_TRANSFER_DATA_BYTES / USBIPDCPP_MAX_ISO_PACKETS）
+     * 时在这里把每个池槽的缓冲一次性预留好，运行期 resize/assign 不再分配。
+     */
+    GenericTransferOperator();
+
     void *alloc_transfer_handle(const TransferRequest &request) override;
     void free_transfer_handle(void *handle) override;
 

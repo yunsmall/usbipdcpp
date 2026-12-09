@@ -34,7 +34,7 @@ public:
 
 private:
     MscBulkOnlyHandler *handler_;
-    /// BOT 最多 2-3 个传输在途，8 个槽足够
+    /// BOT 最多 2-3 个传输在途，8 个槽足够；槽内对象内嵌，池构造期也不分配
     StaticObjectPool<StorageIoTransfer, 8> pool_;
 };
 

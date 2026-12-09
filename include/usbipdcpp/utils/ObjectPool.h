@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -28,19 +30,23 @@ namespace detail {
     };
 
     /**
-     * @brief 对象池的静态存储策略
+     * @brief 静态容量 + LifeManager 管理的存储策略
      *
-     * 槽位数组内嵌在池对象里，容量编译期固定、无运行时分配，用于嵌入式路径。
+     * 槽位数组内嵌在池对象里，容量编译期固定；T 对象在池构造时由
+     * LifeManager::create() 创建（通常在堆上），alloc/free 本身不再分配。
+     * 用于必须走特定分配器的类型（如 libusb_transfer）。
      *
      * @tparam T 对象类型
      * @tparam N 槽位数量
      */
     template<typename T, std::size_t N>
-    class StaticPoolStorage {
-        static_assert(N > 0, "StaticPoolStorage size must be greater than 0");
+    class ManagedPoolStorage {
+        static_assert(N > 0, "ManagedPoolStorage size must be greater than 0");
 
     public:
         using Slot = std::pair<T *, bool>;
+        /// 对象由 LifeManager 创建（堆上），槽位只存指针
+        static constexpr bool embedded_objects = false;
 
         /// @return 槽位数量（编译期常量）
         static constexpr std::size_t size() {
@@ -69,6 +75,65 @@ namespace detail {
     };
 
     /**
+     * @brief 对象内嵌的静态存储策略
+     *
+     * 与 StaticPoolStorage 的区别：T 对象直接内嵌在池对象里（placement
+     * new），构造池时不调用 LifeManager::create，也就不产生任何堆分配。
+     * 适用于对象本身可以内嵌、且不需要自定义分配语义的类型（嵌入式路径）。
+     * libusb_transfer 这类必须由 libusb_alloc_transfer 分配的类型用
+     * ManagedObjectPool。
+     *
+     * @tparam T 对象类型
+     * @tparam N 槽位数量
+     */
+    template<typename T, std::size_t N>
+    class StaticPoolStorage {
+        static_assert(N > 0, "StaticPoolStorage size must be greater than 0");
+
+    public:
+        using Slot = std::pair<T *, bool>;
+        /// 对象在池内部就地构造
+        static constexpr bool embedded_objects = true;
+
+        static constexpr std::size_t size() {
+            return N;
+        }
+
+        Slot *begin() {
+            return slots_;
+        }
+
+        Slot *end() {
+            return slots_ + N;
+        }
+
+        Slot &slot(std::size_t i) {
+            return slots_[i];
+        }
+
+        std::size_t &free_index(std::size_t i) {
+            return free_[i];
+        }
+
+        T *construct(std::size_t i) {
+            return new (object_at(i)) T();
+        }
+
+        void destroy(std::size_t i) {
+            object_at(i)->~T();
+        }
+
+    private:
+        T *object_at(std::size_t i) {
+            return std::launder(reinterpret_cast<T *>(objects_ + i * sizeof(T)));
+        }
+
+        alignas(T) std::byte objects_[sizeof(T) * N];
+        Slot slots_[N] = {};
+        std::size_t free_[N] = {};
+    };
+
+    /**
      * @brief 对象池的动态存储策略
      *
      * 容量在构造时决定、槽位在堆上，用于容量需要按运行时配置（并发数等）
@@ -80,6 +145,8 @@ namespace detail {
     class DynamicPoolStorage {
     public:
         using Slot = std::pair<T *, bool>;
+        /// 对象由 LifeManager 创建（堆上），槽位只存指针
+        static constexpr bool embedded_objects = false;
 
         /**
          * @brief 构造动态存储
@@ -286,9 +353,14 @@ private:
 
     void initialize() {
         auto capacity = storage_.size();
-        // 创建对象
+        // 创建对象：内嵌存储就地构造（零堆分配），其它存储交给 LifeManager
         for (std::size_t i = 0; i < capacity; ++i) {
-            storage_.slot(i) = {LifeManager::create(), false};
+            if constexpr (Storage::embedded_objects) {
+                storage_.slot(i) = {storage_.construct(i), false};
+            }
+            else {
+                storage_.slot(i) = {LifeManager::create(), false};
+            }
         }
         // 按指针排序，用于二分查找
         std::sort(storage_.begin(), storage_.end(),
@@ -335,7 +407,12 @@ private:
         for (std::size_t i = 0; i < capacity; ++i) {
             auto &slot = storage_.slot(i);
             if (slot.first) {
-                LifeManager::destroy(slot.first);
+                if constexpr (Storage::embedded_objects) {
+                    storage_.destroy(i);
+                }
+                else {
+                    LifeManager::destroy(slot.first);
+                }
                 slot = {nullptr, false};
             }
         }
@@ -357,7 +434,28 @@ private:
 };
 
 /**
- * @brief 静态容量对象池：容量编译期固定，槽位无堆分配（嵌入式路径）
+ * @brief 静态容量对象池：对象内嵌在池里，构造和 alloc/free 都不分配堆内存
+ *
+ * 槽位数组和 T 对象都在池对象内部（placement new），容量编译期固定。
+ * 适用于嵌入式路径。T 必须可默认构造；需要自定义分配语义的类型
+ * （如 libusb_transfer 必须由 libusb_alloc_transfer 分配）用
+ * ManagedObjectPool。
+ *
+ * @tparam T 对象类型
+ * @tparam PoolSize 池大小
+ * @tparam ThreadSafe 是否线程安全
+ * @tparam Reset 重置策略
+ */
+template<typename T, std::size_t PoolSize, bool ThreadSafe = false,
+         typename Reset = detail::DefaultReset<T>>
+using StaticObjectPool =
+        ObjectPool<T, detail::StaticPoolStorage<T, PoolSize>, ThreadSafe, detail::DefaultLM<T>, Reset>;
+
+/**
+ * @brief 静态容量 + LifeManager 管理的对象池
+ *
+ * 容量编译期固定，但 T 对象由 LifeManager::create() 创建（通常在堆上），
+ * alloc/free 本身不再分配。用于必须走特定分配器的类型。
  *
  * @tparam T 对象类型
  * @tparam PoolSize 池大小
@@ -365,9 +463,10 @@ private:
  * @tparam LifeManager 生命周期管理器
  * @tparam Reset 重置策略
  */
-template<typename T, std::size_t PoolSize, bool ThreadSafe = false, typename LifeManager = detail::DefaultLM<T>,
-         typename Reset = detail::DefaultReset<T>>
-using StaticObjectPool = ObjectPool<T, detail::StaticPoolStorage<T, PoolSize>, ThreadSafe, LifeManager, Reset>;
+template<typename T, std::size_t PoolSize, bool ThreadSafe = false,
+         typename LifeManager = detail::DefaultLM<T>, typename Reset = detail::DefaultReset<T>>
+using ManagedObjectPool =
+        ObjectPool<T, detail::ManagedPoolStorage<T, PoolSize>, ThreadSafe, LifeManager, Reset>;
 
 /**
  * @brief 动态容量对象池：容量运行时指定（桌面/服务器路径）

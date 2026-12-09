@@ -166,9 +166,7 @@ private:
     bool track_transfer_or_reject(std::uint32_t seqnum, libusb_callback_args *callback_args);
 
     // 对象池：256个，alloc 时自动调用 reset() 清理脏数据
-    using CallbackArgsPool =
-            StaticObjectPool<libusb_callback_args, 256, true, usbipdcpp::detail::DefaultLM<libusb_callback_args>,
-                             CallbackArgsReset>;
+    using CallbackArgsPool = StaticObjectPool<libusb_callback_args, 256, true, CallbackArgsReset>;
     CallbackArgsPool callback_args_pool_;
 
     // 用于等待所有传输完成

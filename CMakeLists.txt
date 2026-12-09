@@ -139,6 +139,32 @@ option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_pack
 set(USBIPDCPP_TRANSFER_POOL_SIZE 8 CACHE STRING "GenericTransfer object pool slots")
 set(USBIPDCPP_MAX_CACHED_TRANSFER_BYTES 65536 CACHE STRING
         "Max payload bytes kept per transfer pool slot (larger buffers are freed)")
+# 固定容量容器的上限（FixedVector）。主机输入超过这些值时协议层必须拒绝或
+# 丢弃；资源受限平台按实际设备调小，避免内嵌数组占用过多 RAM
+set(USBIPDCPP_MAX_ENDPOINTS 32 CACHE STRING "Maximum endpoints tracked by fixed containers")
+set(USBIPDCPP_MAX_RNDIS_FRAMES 16 CACHE STRING "Maximum RNDIS frames aggregated per transfer")
+set(USBIPDCPP_MAX_IADS 8 CACHE STRING "Maximum interface association descriptors per device")
+# 运行期零堆分配预算（0 = 不启用，保持按需分配的默认行为）。启用后缓冲在
+# 初始化阶段一次性预留，运行期不再分配；超过预算的请求在边界处被拒绝
+set(USBIPDCPP_TRANSFER_DATA_BYTES 0 CACHE STRING
+        "Per-transfer payload budget reserved at init (0 = allocate on demand)")
+set(USBIPDCPP_TRANSFER_MAX_ISO_PACKETS 0 CACHE STRING
+        "ISO descriptor budget per transfer reserved at init (0 = allocate on demand)")
+set(USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK 1 CACHE STRING
+        "1 = allocate on pool exhaustion (default), 0 = reject the transfer")
+set(USBIPDCPP_DCD_BUFFER_BYTES 0 CACHE STRING
+        "Per-endpoint DCD buffer budget reserved at endpoint enable (0 = allocate on demand)")
+set(USBIPDCPP_IN_PENDING_REQUESTS 0 CACHE STRING
+        "Per-endpoint suspended IN request slots (0 = unbounded); fixed storage is slots x USBIPDCPP_MAX_ENDPOINTS")
+set(USBIPDCPP_IN_MESSAGE_SLOTS 0 CACHE STRING
+        "Fixed message slots for InMessageChannel (0 = unbounded deque)")
+set(USBIPDCPP_IN_MESSAGE_BYTES 0 CACHE STRING
+        "Inline bytes per message slot (required when USBIPDCPP_IN_MESSAGE_SLOTS > 0)")
+set(USBIPDCPP_IN_STREAM_SCRATCH_BYTES 0 CACHE STRING
+        "Inline scratch bytes for byte-stream IN responses (0 = reusable heap buffer)")
+# 全局堆守卫：编进一个可选的静态库，替换全局 new/delete，用来在测试/固件里
+# 证明初始化之后不再分配。默认关闭
+option(USBIPDCPP_BUILD_HEAP_GUARD "Build the optional global heap guard library" OFF)
 
 # asio 只被 USB/IP 和 usbredir 使用；core/loopback/raw-gadget/virtual_device
 # 不依赖它，全关掉时无需查找（虚拟设备的帧调度器由线程驱动，不含 asio）
@@ -291,7 +317,28 @@ endif ()
 # 传输池布局参数：PUBLIC 保证所有 include 该头的使用者看到同一组常量
 target_compile_definitions(${PROJECT_NAME}_core PUBLIC
         USBIPDCPP_TRANSFER_POOL_SIZE=${USBIPDCPP_TRANSFER_POOL_SIZE}
-        USBIPDCPP_MAX_CACHED_TRANSFER_BYTES=${USBIPDCPP_MAX_CACHED_TRANSFER_BYTES})
+        USBIPDCPP_MAX_CACHED_TRANSFER_BYTES=${USBIPDCPP_MAX_CACHED_TRANSFER_BYTES}
+        USBIPDCPP_MAX_ENDPOINTS=${USBIPDCPP_MAX_ENDPOINTS}
+        USBIPDCPP_MAX_RNDIS_FRAMES=${USBIPDCPP_MAX_RNDIS_FRAMES}
+        USBIPDCPP_MAX_IADS=${USBIPDCPP_MAX_IADS}
+        USBIPDCPP_TRANSFER_DATA_BYTES=${USBIPDCPP_TRANSFER_DATA_BYTES}
+        USBIPDCPP_TRANSFER_MAX_ISO_PACKETS=${USBIPDCPP_TRANSFER_MAX_ISO_PACKETS}
+        USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK=${USBIPDCPP_TRANSFER_POOL_HEAP_FALLBACK}
+        USBIPDCPP_DCD_BUFFER_BYTES=${USBIPDCPP_DCD_BUFFER_BYTES}
+        USBIPDCPP_IN_PENDING_REQUESTS=${USBIPDCPP_IN_PENDING_REQUESTS}
+        USBIPDCPP_IN_MESSAGE_SLOTS=${USBIPDCPP_IN_MESSAGE_SLOTS}
+        USBIPDCPP_IN_MESSAGE_BYTES=${USBIPDCPP_IN_MESSAGE_BYTES}
+        USBIPDCPP_IN_STREAM_SCRATCH_BYTES=${USBIPDCPP_IN_STREAM_SCRATCH_BYTES})
+
+# 可选的全局堆守卫：替换全局 new/delete，用于在测试/固件里证明初始化之后
+# 不再分配。不链进 core（替换全局分配器会污染整个进程），需要的目标显式链接
+if (USBIPDCPP_BUILD_HEAP_GUARD)
+    add_library(${PROJECT_NAME}_heap_guard STATIC src/debug/HeapGuard.cpp)
+    set_target_properties(${PROJECT_NAME}_heap_guard PROPERTIES EXPORT_NAME heap_guard)
+    target_include_directories(${PROJECT_NAME}_heap_guard PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endif ()
 
 # USB/IP 传输库：USB/IP 线协议、Server/Session 与 Socket 适配层
 if (USBIPDCPP_BUILD_USBIP)
@@ -417,6 +464,9 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_usbredir_libusb)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbredir_libusb)
     endif ()
+    if (TARGET ${PROJECT_NAME}_heap_guard)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_heap_guard)
+    endif ()
 
     export(TARGETS ${EXPORT_TARGETS}
             NAMESPACE ${PROJECT_NAME}::
@@ -488,6 +538,9 @@ if (IS_TOP_LEVEL)
     endif ()
     if (TARGET ${PROJECT_NAME}_usbredir_libusb)
         usbipdcpp_install_library(${PROJECT_NAME}_usbredir_libusb)
+    endif ()
+    if (TARGET ${PROJECT_NAME}_heap_guard)
+        usbipdcpp_install_library(${PROJECT_NAME}_heap_guard)
     endif ()
     #install(TARGETS mock_mouse empty_server libusb_server
     #        RUNTIME DESTINATION example
