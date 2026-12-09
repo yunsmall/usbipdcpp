@@ -6,7 +6,8 @@
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
-#include "usbipdcpp/utils/SmallVector.h"
+#include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/FixedVector.h"
 #include "usbipdcpp/device/CdcAcmConstants.h"
 #include "usbipdcpp/device/RndisConstants.h"
 
@@ -64,7 +65,9 @@ struct RndisFrame {
 };
 
 struct RndisParseResult {
-    SmallVector<RndisFrame, 4> frames;
+    /// 帧列表容量由 USBIPDCPP_MAX_RNDIS_FRAMES 限定；超出的聚合消息按
+    /// 异常输入处理（invalid），不分配、不越界
+    FixedVector<RndisFrame, config::max_rndis_frames> frames;
     /// 已解析完的完整消息字节数（缓冲前缀可以直接丢弃）
     std::size_t consumed = 0;
     /// 消息头非法（长度/类型/字段越界），流已经失步，调用方应清空缓冲
@@ -112,10 +115,14 @@ RndisParseResult unwrap_rndis_packets(const data_type &data) {
             break;
         }
         if (frame_len >= 14) { // 以太网头最小长度（对齐内核 u_ether 的 ETH_HLEN 校验）
-            result.frames.push_back(RndisFrame{
-                    data_type(data.begin() + static_cast<std::ptrdiff_t>(frame_off),
-                              data.begin() + static_cast<std::ptrdiff_t>(frame_off + frame_len)),
-                    pos});
+            if (!result.frames.try_emplace_back(
+                        data_type(data.begin() + static_cast<std::ptrdiff_t>(frame_off),
+                                  data.begin() + static_cast<std::ptrdiff_t>(frame_off + frame_len)),
+                        pos)) {
+                // 单笔传输聚合的帧数超过配置上限：视为异常主机，停止解析
+                result.invalid = true;
+                break;
+            }
         }
         pos += ph->message_length;
     }

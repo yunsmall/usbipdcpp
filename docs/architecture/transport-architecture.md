@@ -193,7 +193,7 @@ struct DirectTransferIo {
 | Session receiver | 解析命令、调用 `receive_urb`、处理取消 | 同一连接串行；设备侧状态由各 handler 自己的锁保护 |
 | Session sender | 从响应队列取 RET_SUBMIT/RET_UNLINK 写 socket | 队列加锁；写入失败打断 receiver |
 | 设备发送线程（HID/UAC 等） | 业务侧产生数据、塞入通道 | 通道内部加锁，可从任意线程提交 |
-| TransferScheduler | 模拟帧节奏，服务挂起的 URB | 自持 io_context + 锁；回调要求快速返回 |
+| TransferScheduler | 模拟帧节奏，服务挂起的 URB | 纯排队/到期判断（无 asio、无线程），由 `IsoSchedulerDriver` 到点调用 `poll()`；PC 默认线程驱动，RTOS 可注入定时器驱动；回调要求快速返回 |
 | libusb 事件线程 | libusb 完成回调 | 在途表用 `shared_mutex`；完成入队后唤醒 sender |
 
 `TransferResponder::submit` 是任意线程安全的（实现负责入队/唤醒）；设备侧在
@@ -232,8 +232,11 @@ raw-gadget 无法表达等时包描述符）。
 usbredir 组件只依赖系统的 `usbredirparser`（不需要 usbredirhost），找不到
 时默认不构建（`USBIPDCPP_BUILD_USBREDIR`）。当前实现是设备侧：握手后通告
 设备/接口/端点信息，处理控制/批量/中断请求、配置与 alt setting、中断 IN
-流；等时传输、bulk streams、buffered bulk receiving 和主机侧过滤暂不支持。
+流；等时传输按协议实现为 `start_iso_stream` / `stop_iso_stream` 流模型
+（IN 方向按 URB 持续推包并逐包上报状态，OUT 方向按 `pkts_per_urb` 攒 URB，
+写队列积压时丢弃过期的等时包）。bulk streams、buffered bulk receiving 和
+主机侧过滤暂不支持。
 
 它们与 USB/IP 是同一层的兄弟实现，设备栈无需感知。USB/IP 也可以通过
-`USBIPDCPP_BUILD_USBIP=OFF` 关闭；asio 只在 USB/IP、usbredir 或虚拟设备组件
-启用时才会被查找。
+`USBIPDCPP_BUILD_USBIP=OFF` 关闭；asio 只在 USB/IP 或 usbredir 启用时才会被
+查找（虚拟设备组件的帧调度器已不依赖 asio）。

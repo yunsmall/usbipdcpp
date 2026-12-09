@@ -254,7 +254,9 @@ private:
     };
     struct EndpointState {
         /// 栈上放 8 条常见队列深度（UAC 主机池通常 2~4 条），更深才上堆；
-        /// 用 SmallVector 代替 deque 是为了避免每个队列块的堆分配
+        /// 用 SmallVector 代替 deque 是为了避免每个队列块的堆分配。
+        /// 这里是共享调度器，PC 传输的 URB 深度由主机驱动决定、没有协议
+        /// 上限，不能改成固定队列；严格零堆只约束 DCD 的结构性容器
         SmallVector<PendingUrb, 8> queue;
         // 上次计划服务时刻（提交时定死的自持链基准）：服务间隔只由
         // data_duration（含收流闭环修正）决定——处理耗时、定时器触发延迟

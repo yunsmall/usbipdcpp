@@ -9,6 +9,7 @@
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/constant.h"
+#include "usbipdcpp/device/IsoSchedulerDriver.h"
 #include "usbipdcpp/device/TransferScheduler.h"
 
 using namespace usbipdcpp;
@@ -23,6 +24,14 @@ class StubResponder : public TransferResponder {
 public:
     void submit(TransferCompletion &&) override {}
     void stop_transfer() override {}
+};
+
+/// 被动驱动：不启线程，由测试手动调用 poll()，时间完全可控
+class NoopSchedulerDriver final : public IsoSchedulerDriver {
+public:
+    void start(TransferScheduler &) override {}
+    void stop() override {}
+    void wake() override {}
 };
 
 /// 收集完成响应的调度器测试子类：override on_urb_completed 拦截响应并记录
@@ -312,18 +321,32 @@ TEST(TransferSchedulerTest, PacingAcrossManyUrbs) {
 // ==================== 不同端点独立 ====================
 
 TEST(TransferSchedulerTest, DifferentEndpointsRunIndependently) {
-    // 端 A 每 40ms、端 B 每 80ms：各自节奏互不拖累
-    TestFixture fx;
-    fx.start();
-    submit_iso(fx.scheduler, fx.responder,0x81, 40ms, 1, 1);
-    submit_iso(fx.scheduler, fx.responder,0x82, 80ms, 1, 2);
-    ASSERT_TRUE(fx.scheduler.wait_for_response_count(2, 3s));
-    auto responses = fx.scheduler.take_responses();
-    ASSERT_EQ(responses.size(), 2);
-    // 先完成的应是更快的 A（seqnum 1）
-    EXPECT_EQ(responses[0].id, 1);
-    EXPECT_EQ(responses[1].id, 2);
-    fx.scheduler.stop();
+    // 用被动驱动手动拨表，不依赖线程调度：A(40ms)、B(80ms) 同时提交，
+    // 40ms 后只应有 A 到期，80ms 后才是 B。真实线程下机器卡顿超过 80ms
+    // 时两笔会落在同一轮 poll，按端点表顺序处理，顺序就不确定了
+    StubResponder responder;
+    NoopSchedulerDriver driver;
+    TestTransferScheduler scheduler{UsbSpeed::High};
+    scheduler.set_driver(&driver);
+    scheduler.start();
+
+    const auto before = std::chrono::steady_clock::now();
+    submit_iso(scheduler, responder, 0x81, 40ms, 1, 1);
+    submit_iso(scheduler, responder, 0x82, 80ms, 1, 2);
+    const auto after = std::chrono::steady_clock::now();
+    ASSERT_LT(after - before, 40ms) << "提交本身耗时过长，测试前提不成立";
+
+    scheduler.poll(after + 40ms);
+    auto first = scheduler.take_responses();
+    ASSERT_EQ(first.size(), 1u);
+    EXPECT_EQ(first[0].id, 1);
+
+    scheduler.poll(after + 80ms);
+    auto second = scheduler.take_responses();
+    ASSERT_EQ(second.size(), 1u);
+    EXPECT_EQ(second[0].id, 2);
+
+    scheduler.stop();
 }
 
 // ==================== 取消（UNLINK 语义） ====================

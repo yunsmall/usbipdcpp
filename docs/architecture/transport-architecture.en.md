@@ -200,7 +200,7 @@ zero-copy do not implement anything.
 | Session receiver | parse commands, call `receive_urb`, handle cancellation | serialized per connection; device state guarded by each handler's own locks |
 | Session sender | dequeue RET_SUBMIT/RET_UNLINK and write the socket | queue is locked; write failure interrupts the receiver |
 | Device send threads (HID/UAC) | produce data and push into channels | channels are internally locked; `submit` is callable from any thread |
-| TransferScheduler | emulate frame pacing for parked URBs | own io_context + mutex; callbacks must return quickly |
+| TransferScheduler | emulate frame pacing for parked URBs | passive queue/deadline logic (no asio, no thread); an `IsoSchedulerDriver` calls `poll()` when due — thread driver by default, RTOS timer driver can be injected; callbacks must return quickly |
 | libusb event thread | libusb completion callbacks | in-flight table uses `shared_mutex`; enqueue then wake the sender |
 
 `TransferResponder::submit` is safe from any thread (the implementation owns the
@@ -245,9 +245,13 @@ usbredirhost) and is skipped when it is not found (`USBIPDCPP_BUILD_USBREDIR`).
 The current implementation is the device side: after the handshake it announces
 the device/interface/endpoint information, handles control/bulk/interrupt
 requests, configuration and alt settings, and interrupt IN streams. Isochronous
-transfers, bulk streams, buffered bulk receiving and host-side filtering are
-not supported yet.
+transfers follow the protocol's `start_iso_stream` / `stop_iso_stream` stream
+model (IN keeps submitting URBs and reports each packet with its own status;
+OUT batches packets into `pkts_per_urb` URBs, dropping stale isochronous packets
+when the write queue backs up). Bulk streams, buffered bulk receiving and
+host-side filtering are not supported yet.
 
 They are siblings of USB/IP in the same layer; the device stack does not care.
 USB/IP itself can be disabled with `USBIPDCPP_BUILD_USBIP=OFF`; asio is only
-looked up when USB/IP, usbredir or the virtual-device component is enabled.
+looked up when USB/IP or usbredir is enabled (the virtual-device frame scheduler
+no longer depends on asio).
