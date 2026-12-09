@@ -1,6 +1,8 @@
 # 多平台 CMake 编译 + 测试
 # 触发：push/PR 到 main，也可手动 workflow_dispatch
-# 矩阵：Linux(gcc) 8 种 × macOS(clang) 8 种 × Windows(msvc) 4 种选项排列
+# 矩阵：Linux(gcc) 9 种 × macOS(clang) 8 种 × Windows(msvc) 5 种选项排列
+# （9/5 里各有一个是运行期零堆档案变体：编译期预算宏和固定容量容器走的是
+# 另一套代码路径，必须至少在一个 gcc 和一个 msvc 上验证能编过并跑通测试）
 
 name: CMake on multiple platforms
 
@@ -36,6 +38,9 @@ jobs:
           - { name: linux-gcc  vdev+libusb static,  os: ubuntu-24.04, cpp: g++,    vdev: ON,  libusb: ON,  shared: OFF }
           - { name: linux-gcc  vdev shared,         os: ubuntu-24.04, cpp: g++,    vdev: ON,  libusb: OFF, shared: ON }
           - { name: linux-gcc  vdev static,         os: ubuntu-24.04, cpp: g++,    vdev: ON,  libusb: OFF, shared: OFF }
+          # 运行期零堆档案（MCU/DCD 路径的预算上限与固定容量容器）：
+          # 与默认档案的配置维度正交，只选一组 static 组合验证
+          - { name: linux-gcc  vdev static noheap,  os: ubuntu-24.04, cpp: g++,    vdev: ON,  libusb: OFF, shared: OFF, noheap: ON }
           - { name: linux-gcc  libusb+shared,       os: ubuntu-24.04, cpp: g++,    vdev: OFF, libusb: ON,  shared: ON }
           - { name: linux-gcc  libusb static,       os: ubuntu-24.04, cpp: g++,    vdev: OFF, libusb: ON,  shared: OFF }
           - { name: linux-gcc  shared only,         os: ubuntu-24.04, cpp: g++,    vdev: OFF, libusb: OFF, shared: ON }
@@ -55,6 +60,7 @@ jobs:
           # ======== Windows (msvc) : VIRTUAL_DEVICE × SHARED (libusb 不开，runner 无 libusb) (4) ========
           - { name: win-msvc  vdev+shared,          os: windows-latest, cpp: cl,    vdev: ON,  libusb: OFF, shared: ON }
           - { name: win-msvc  vdev static,          os: windows-latest, cpp: cl,    vdev: ON,  libusb: OFF, shared: OFF }
+          - { name: win-msvc  vdev static noheap,   os: windows-latest, cpp: cl,    vdev: ON,  libusb: OFF, shared: OFF, noheap: ON }
           - { name: win-msvc  shared only,          os: windows-latest, cpp: cl,    vdev: OFF, libusb: OFF, shared: ON }
           - { name: win-msvc  static only,          os: windows-latest, cpp: cl,    vdev: OFF, libusb: OFF, shared: OFF }
 
@@ -100,6 +106,8 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
+            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} \
             -S ${{ github.workspace }}
 
       - name: Configure CMake (Windows)
@@ -117,6 +125,8 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} `
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} `
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} `
+            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} `
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} `
             -S ${{ github.workspace }}
 
       - name: Configure CMake (macOS)
@@ -134,6 +144,8 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
+            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} \
             -S ${{ github.workspace }}
 
       # ======== 编译 + 测试 ========

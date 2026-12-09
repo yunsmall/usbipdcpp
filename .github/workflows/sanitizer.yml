@@ -10,6 +10,10 @@
 # sanitizer 的运行时加载问题。TSan 在 6.8+ 内核（mmap_rnd_bits=32）上会
 # "unexpected memory mapping"（GCC libtsan 不支持），CI 用 clang 且用
 # setarch -R 禁用 ASLR 兜底（本地 WSL 实测通过）
+#
+# 运行期零堆档案（USBIPDCPP_RUNTIME_NO_HEAP=ON）走的是另一套固定容量
+# 容器和预算路径，因此在 ASan job 的矩阵里增加一档，连同堆守卫一起验证：
+# 默认档案的测试覆盖不到这些路径在越界/UB 下的行为
 
 name: Sanitizer (ASan + UBSan + TSan)
 
@@ -31,7 +35,17 @@ on:
 
 jobs:
   sanitizer:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ASan+UBSan, noheap: OFF }
+          # 运行期零堆档案：预算收敛到 MCU 默认值（固定容量容器/帧表/
+          # 端点缓冲上限），与默认档案代码路径不同；堆守卫把这条路径上
+          # 意外的堆分配直接变成测试失败
+          - { name: ASan+UBSan noheap, noheap: ON }
     steps:
       - uses: actions/checkout@v7
 
@@ -48,6 +62,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap }} \
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap }} \
             -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
@@ -87,7 +103,15 @@ jobs:
   # 管道设备、传输调度器都是并发重点。setarch -R 禁用 ASLR：内核 mmap
   # 随机化位数过高时 TSan 映射失败（见文件头注释）
   tsan:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: TSan, noheap: OFF }
+          # 零堆档案的固定容量容器/帧表同样有并发路径，TSan 下单独跑一档
+          - { name: TSan noheap, noheap: ON }
     steps:
       - uses: actions/checkout@v7
 
@@ -104,6 +128,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
+            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap }} \
+            -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap }} \
             -DUSBIPDCPP_USE_PKGCONF_ASIO=ON \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=OFF \
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=ON \
