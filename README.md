@@ -989,7 +989,7 @@ The libusb backend used to support bulk OUT chunking (both pipeline and bounded 
 3. **It does not reduce memory usage.** The pipeline's in-flight chunks grow with the URB and are no smaller than a whole URB. Only bounded mode limits total memory, but it makes the receiver wait for the whole OUT to finish, which deadlocks devices that require host processing of a later IN before the OUT can complete (e.g. J-Link).
 4. **Huge URBs are unrealistic anyway.** usbfs is subject to `usbfs_memory_mb` (16MB per user by default), and multi-megabyte bulk OUT URBs are rare in real drivers.
 
-Embedded backends that need small buffers should pull the `TransferSource` in chunks from their own `TransferOperator` (the virtual-device path already works this way) instead of splitting URBs in the USB/IP layer.
+Embedded backends that need small buffers should implement their own `TransferOperator` (allocating from their own storage, e.g. DCD endpoint buffers) instead of splitting URBs in the USB/IP layer.
 
 ### 🧱 Dependencies
 

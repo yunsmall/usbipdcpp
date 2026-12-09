@@ -13,8 +13,6 @@ flowchart TD
         Req["TransferRequest"]
         Comp["TransferCompletion"]
         TH["TransferHandle / TransferOperator"]
-        Src["TransferSource"]
-        Sink["TransferDataSink"]
         Resp["TransferResponder"]
     end
 
@@ -40,6 +38,10 @@ flowchart TD
     Redir --> Req
     Loop --> Req
     Raw --> Req
+    UsbIp -.-> TH
+    Redir -.-> TH
+    Loop -.-> TH
+    Raw -.-> TH
     Req --> VDH
     VDH --> VIH
     VIH --> Ch
@@ -54,8 +56,6 @@ flowchart TD
     Resp --> Loop
     Resp --> Raw
 
-    Src -.-> VDH
-    Sink -.-> Comp
     TH -.-> Comp
     Dev -.-> VDH
 ```
@@ -99,17 +99,18 @@ sequenceDiagram
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: parse fixed header, build TransferRequest
-    Session->>Session: build SocketTransferSource(payload + iso descriptors)
-    Session->>Handler: receive_urb(request, source, ep, interface)
-    Handler->>Op: alloc_transfer_handle(request)
-    Note right of Op: buffers owned by the executor<br/>Generic / libusb_transfer / mmap slot
-    Handler->>Op: recv_transfer_data(handle, source)
+    Session->>Handler: get_transfer_operator()
+    Handler-->>Session: TransferOperator for the endpoint
+    Session->>Op: alloc_transfer_handle(request, storage?)
+    Note right of Op: buffer layout chosen by the executor<br/>Generic / libusb_transfer / endpoint buffer
+    Session->>Op: OUT: read socket into transfer_buffer / receive_direct
+    Session->>Handler: receive_urb(request, std::move(transfer), ep, ec)
     alt data available immediately
         Handler->>Chan: dispatch to control/bulk/interrupt/iso
         Chan->>Resp: submit(TransferCompletion)
         Resp->>Resp: convert to RET_SUBMIT (or RET_UNLINK if cancelled)
         Resp->>Sock: enqueue, sender thread writes
-        Sock->>Op: write_transfer_data(handle, SocketDataSink)
+        Sock->>Op: send_direct or write payload from transfer_buffer
         Op->>Sock: writev(packet data + iso descriptors)
     else must wait
         Chan-->>Handler: parked, completed later by channel or scheduler
@@ -122,15 +123,19 @@ Key points:
 - **One request representation**: `TransferRequest` holds only id, endpoint,
   direction, flags, length, setup and iso packet count. USB/IP-only fields such
   as `devid`/`busid` stay in the adapter.
-- **Payload is read on demand**: the device side can read the `TransferSource`
-  in chunks (embedded backends) or in one go (default). Unread bytes are
-  drained by the adapter, keeping the next command aligned.
+- **The transport creates the URB**: the adapter first asks the device
+  handler's `TransferOperator` for a transfer, decides itself how payload is
+  placed into it (socket read, memcpy, DMA/endpoint buffer), then hands the
+  prepared `TransferHandle` to `receive_urb`. Device models no longer read back
+  from the transport.
 - **Buffer ownership stays in `TransferOperator`**: `TransferCompletion` only
-  carries a `TransferHandle`; the adapter calls `write_transfer_data` to let
-  the operator write its buffer to a `TransferDataSink`. No extra copy is
-  introduced.
-- **Same number of virtual calls as before**: one for `receive_urb`, one for
-  `submit`, one for `write_transfer_data`.
+  carries a `TransferHandle`; the adapter writes it to the wire from
+  `transfer_buffer`/`payload_offset` or through `send_direct`, with no extra
+  copy.
+- **Zero-copy is optional**: `alloc_transfer_handle` accepts an optional
+  `storage`; when the operator accepts it the transfer points at that memory.
+  Paths such as MSC that need file-to-socket streaming use the operator's
+  `receive_direct`/`send_direct`.
 
 ## 3. Cancellation (UNLINK)
 
@@ -171,15 +176,15 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A["storage backend sends/receives IN/OUT data"] --> B{"sink/source.direct_io().handle >= 0 ?"}
-    B -- no (memory source / usbredir / raw-gadget) --> C["plain append+flush / read"]
-    B -- yes (USB/IP socket) --> D["sendfile / TransmitFile / splice"]
+    A["storage backend sends/receives IN/OUT data"] --> B{"operator implements receive_direct/send_direct ?"}
+    B -- no (Generic / libusb / endpoint buffer) --> C["plain transfer_buffer read/write"]
+    B -- yes (USB/IP MSC backend) --> D["sendfile / TransmitFile / splice"]
     D -- success --> E["done, bypasses user-space buffer"]
-    D -- unsupported (ec empty) --> C
+    D -- unsupported (returns false) --> C
     D -- failed midway (ec set) --> F["report error, do not resend (avoid duplicate bytes)"]
 ```
 
-`direct_io()` is a single virtual call returning a POD:
+The direct-I/O entry point is a POD supplied by the transport to the operator:
 
 ```cpp
 struct DirectTransferIo {
@@ -189,9 +194,13 @@ struct DirectTransferIo {
 };
 ```
 
-Only `SocketTransferSource` / `SocketDataSink` override it. No RTTI is used and
-the byte-stream base classes carry no fd semantics; backends that cannot do
-zero-copy do not implement anything.
+`StorageTransferOperator` overrides `receive_direct`/`send_direct` to use it
+(splice/sendfile between a socket fd and a file). No RTTI is used and byte-stream
+base classes carry no fd semantics; backends that cannot do zero-copy do not
+implement these methods. The second zero-copy path is `alloc_transfer_handle`
+accepting caller `storage` (DCD endpoint buffers, raw-gadget ioctl buffers):
+when the operator accepts it, the transfer uses that memory directly and one
+copy is skipped.
 
 ## 5. Threading
 
@@ -211,14 +220,15 @@ returns.
 
 1. Implement `TransferResponder`: translate a `TransferCompletion` into your
    own wire response, and the completion's `cancel_token` into your own
-   cancellation response (RET_UNLINK for USB/IP);
-2. Implement `TransferSource` (payload + iso descriptors); override
-   `direct_io()` if the transport can do zero-copy.
-3. Call `handler->on_new_connection(responder, ec)` when a connection is
+   cancellation response (RET_UNLINK for USB/IP).
+2. Call `handler->on_new_connection(responder, ec)` when a connection is
    established and `on_disconnection` when it ends.
-4. On a request, build a `TransferRequest`, call `handler->receive_urb`, then
-   `source.drain(ec)`.
-5. On cancellation, call `handler->cancel_transfer(id, token)` and answer
+3. On a request, build a `TransferRequest`, find the endpoint operator with
+   `handler->get_transfer_operator()`, allocate with
+   `alloc_transfer_handle(request, storage?)`, fill the payload yourself
+   (socket read, memcpy, or binding an external buffer), then call
+   `handler->receive_urb(request, std::move(transfer), ep, ec)`.
+4. On cancellation, call `handler->cancel_transfer(id, token)` and answer
    according to the result/token.
 
 No device stack, class handler or USB/IP code needs to change. Host-side

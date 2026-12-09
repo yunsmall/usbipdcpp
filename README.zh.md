@@ -934,7 +934,7 @@ libusb 后端曾经实现过 bulk OUT 分块（pipeline 与 bounded 两种），
 3. **不降低内存占用**。流水线的在途块总量随 URB 增长，不比整笔少；用 bounded 限制在途块数才能限制总量，但 bounded 会让 receiver 等整笔 OUT 完成，设备要求先处理后续 IN 才让 OUT 完成时（如 J-Link）会死锁。
 4. **大 URB 场景本身不现实**。usbfs 受 `usbfs_memory_mb` 配额限制（默认 16MB，按用户累计），几 MB 的 bulk OUT URB 在真实驱动里也很少见。
 
-嵌入式后端如果需要小缓冲，应在自己的 `TransferOperator` 里按块拉取 `TransferSource`（虚拟设备路径已经这样工作），而不是在 USB/IP 层拆 URB。
+嵌入式后端如果需要小缓冲，应实现自己的 `TransferOperator`（从自己的存储分配，如 DCD 端点缓冲），而不是在 USB/IP 层拆 URB。
 
 ### 🧱 依赖项
 

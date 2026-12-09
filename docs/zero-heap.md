@@ -132,6 +132,31 @@ IAD 不再有固定上限：接口关联描述符只在设备装配阶段登记�
 - 字节流 scratch 不足：返回短包，剩余数据留在缓冲。
 - DCD 单包 MPS 超过端点预算：配置错误，停止设备。
 
+## 零拷贝路径
+
+传输层自己创建 URB：先用设备 handler 的 `TransferOperator::alloc_transfer_handle(request,
+storage)` 分配传输，再把数据放进这笔传输，最后 `receive_urb(request, std::move(transfer),
+ep, ec)` 交给设备模型。设备模型只通过 operator 访问数据，不再从 `TransferSource` 读：
+
+- **DCD**：OUT 方向把端点缓冲作为 `storage` 传入；operator 接受时 transfer 直接
+  指向端点缓冲，不再拷贝。IN 方向模型通过 `transfer_buffer` 写入的缓冲在完成时
+  直接提交给控制器；完成回调保留在途的 `TransferHandle`，避免控制器仍在使用时
+  缓冲被回收。
+- **raw-gadget**：IN 把 ioctl 数据区作为 `storage` 传入，完成时比较 `transfer_buffer`
+  是否仍指向该 ioctl 缓冲，是则直接 EP_WRITE；OUT 的 ioctl 数据区直接作为 transfer
+  存储。operator 不接受外部存储时回退为拷贝。
+- **USB/IP**：socket 直接读到 transfer 缓冲，RET_SUBMIT 从同一缓冲写回（本来就是
+  零拷贝）。MSC 的 OUT/IN 通过 operator 的 `receive_direct`/`send_direct` 用
+  splice/sendfile 在 socket 与文件之间搬运，不经过中间缓冲。
+- **usbredir**：usbredirparser 自己持有包缓冲，仍有一次拷贝。
+- **暂不覆盖**：ISO 端点和 EP0 控制传输仍走复制路径，因为对应 handler 直接操作
+  传输内部缓冲和等时描述符。
+
+自定义 `AbstDeviceHandler` 实现 `receive_urb(const TransferRequest &, TransferHandle,
+UsbEndpoint, error_code &)`，通过 `transfer_buffer`/`payload_offset`/
+`set_actual_length` 等接口访问数据；需要零拷贝时在 `alloc_transfer_handle` 的
+`storage` 参数上做绑定即可。
+
 ## 验收：堆守卫
 
 配置 `-DUSBIPDCPP_BUILD_HEAP_GUARD=ON` 并链接 `usbipdcpp_heap_guard`：

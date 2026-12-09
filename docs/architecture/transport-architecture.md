@@ -12,8 +12,6 @@ flowchart TD
         Req["TransferRequest"]
         Comp["TransferCompletion"]
         TH["TransferHandle / TransferOperator"]
-        Src["TransferSource"]
-        Sink["TransferDataSink"]
         Resp["TransferResponder"]
     end
 
@@ -39,6 +37,10 @@ flowchart TD
     Redir --> Req
     Loop --> Req
     Raw --> Req
+    UsbIp -.-> TH
+    Redir -.-> TH
+    Loop -.-> TH
+    Raw -.-> TH
     Req --> VDH
     VDH --> VIH
     VIH --> Ch
@@ -53,8 +55,6 @@ flowchart TD
     Resp --> Loop
     Resp --> Raw
 
-    Src -.-> VDH
-    Sink -.-> Comp
     TH -.-> Comp
     Dev -.-> VDH
 ```
@@ -96,17 +96,18 @@ sequenceDiagram
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: 解析固定头，构造 TransferRequest
-    Session->>Session: 构造 SocketTransferSource(payload + iso 描述符)
-    Session->>Handler: receive_urb(request, source, ep, interface)
-    Handler->>Op: alloc_transfer_handle(request)
-    Note right of Op: 缓冲区由具体执行器持有<br/>Generic / libusb_transfer / mmap 槽位
-    Handler->>Op: recv_transfer_data(handle, source)
+    Session->>Handler: get_transfer_operator()
+    Handler-->>Session: 所属端点的 TransferOperator
+    Session->>Op: alloc_transfer_handle(request, storage?)
+    Note right of Op: 缓冲区由执行器决定<br/>Generic / libusb_transfer / 端点缓冲
+    Session->>Op: OUT 读 socket 到 transfer_buffer / receive_direct
+    Session->>Handler: receive_urb(request, std::move(transfer), ep, ec)
     alt 数据可立即完成
         Handler->>Chan: 分发到控制/bulk/interrupt/iso 处理
         Chan->>Resp: submit(TransferCompletion)
         Resp->>Resp: 转成 RET_SUBMIT（被取消则 RET_UNLINK）
         Resp->>Sock: 入队，sender 线程写出
-        Sock->>Op: write_transfer_data(handle, SocketDataSink)
+        Sock->>Op: send_direct 或从 transfer_buffer 写包数据
         Op->>Sock: writev(包数据 + iso 描述符)
     else 需要等待
         Chan-->>Handler: 挂起，稍后由通道或调度线程完成
@@ -118,14 +119,15 @@ sequenceDiagram
 
 - **请求只有一份表示**：`TransferRequest` 只包含 id、端点、方向、标志、长度、
   setup 和等时包数；`devid`、`busid` 等只属于 USB/IP 的字段留在适配器里。
-- **payload 按需读**：设备侧可以在 `TransferSource` 上分块读（嵌入式后端），
-  也可以整块读（默认实现）；没读完的由适配器 `drain()` 丢弃，保证下一条命令
-  边界正确。
+- **传输层自己创建 URB**：适配器先向设备 handler 的 `TransferOperator` 申请一笔
+  传输，自己决定 payload 怎么进去（socket 直接读、memcpy、DMA/端点缓冲），准备
+  好后再把 `TransferHandle` 交给 `receive_urb`。设备模型不再反向读传输层。
 - **数据所有权在 `TransferOperator`**：`TransferCompletion` 只携带
-  `TransferHandle`，不复制数据；适配器通过 `write_transfer_data` 让 operator
-  把数据按自己的布局写到 `TransferDataSink`。
-- **虚调用次数与改造前相同**：`receive_urb`、`submit`、`write_transfer_data`
-  各一次，没有新增中间层。
+  `TransferHandle`；适配器通过 `transfer_buffer`/`payload_offset` 或
+  `send_direct` 把数据按自己的布局写到线上，不额外复制。
+- **零拷贝可选**：`alloc_transfer_handle` 接受可选的 `storage`，operator 接受时
+  传输句柄直接指向这块内存；MSC 这类需要文件直读直写的路径走 operator 的
+  `receive_direct`/`send_direct`。
 
 ## 3. 取消（UNLINK）
 
@@ -165,15 +167,15 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    A["存储后端要发送/接收 IN/OUT 数据"] --> B{"sink/source.direct_io().handle >= 0 ?"}
-    B -- 否（内存源 / usbredir / raw-gadget） --> C["普通 append+flush / read"]
-    B -- 是（USB/IP socket） --> D["sendfile / TransmitFile / splice"]
+    A["存储后端要发送/接收 IN/OUT 数据"] --> B{"operator 实现 receive_direct/send_direct ?"}
+    B -- 否（Generic / libusb / 端点缓冲） --> C["普通 transfer_buffer 读写"]
+    B -- 是（USB/IP 的 MSC 后端） --> D["sendfile / TransmitFile / splice"]
     D -- 成功 --> E["完成，不经过用户态缓冲"]
-    D -- 平台不支持（ec 为空） --> C
+    D -- 平台不支持（返回 false） --> C
     D -- 中途失败（ec 非空） --> F["保留错误，不再重发（避免重复字节）"]
 ```
 
-`direct_io()` 是一次虚函数返回 POD：
+直读直写的入口是传输层交给 operator 的 POD：
 
 ```cpp
 struct DirectTransferIo {
@@ -183,8 +185,11 @@ struct DirectTransferIo {
 };
 ```
 
-只有 `SocketTransferSource` / `SocketDataSink` 覆写它。不使用 RTTI，也不给
-字节流基类加 fd 语义；不支持的后端连这个方法都不用实现。
+`StorageTransferOperator` 覆写 `receive_direct`/`send_direct` 使用它（socket fd 与
+文件之间的 splice/sendfile）。不使用 RTTI，也不给字节流基类加 fd 语义；不支持
+的后端连这两个方法都不用实现。另一条零拷贝路径是 `alloc_transfer_handle` 接受
+调用方的 `storage`（DCD 端点缓冲、raw-gadget ioctl 缓冲），operator 接受时
+transfer 直接使用该内存，省掉一次拷贝。
 
 ## 5. 线程模型
 
@@ -203,13 +208,13 @@ struct DirectTransferIo {
 
 1. 实现 `TransferResponder`：把 `TransferCompletion` 翻译成自己的线上应答，
    把完成消息里的 `cancel_token` 翻译成自己的取消应答（USB/IP 是 RET_UNLINK）；
-2. 实现 `TransferSource`（payload + iso 描述符），需要零拷贝时覆写
-   `direct_io()`；
-3. 连接建立时调用 `handler->on_new_connection(responder, ec)`，断开时调用
+2. 连接建立时调用 `handler->on_new_connection(responder, ec)`，断开时调用
    `on_disconnection`；
-4. 收到请求时构造 `TransferRequest`，调用 `handler->receive_urb`，返回后
-   `source.drain(ec)`；
-5. 收到取消时调用 `handler->cancel_transfer(id, token)`，按返回值/令牌回
+3. 收到请求时构造 `TransferRequest`，用 `handler->get_transfer_operator()` 找到
+   端点对应的 operator，`alloc_transfer_handle(request, storage?)` 分配传输，
+   自己把 payload 填进去（socket 读、memcpy 或直接绑定外部缓冲），再调用
+   `handler->receive_urb(request, std::move(transfer), ep, ec)`；
+4. 收到取消时调用 `handler->cancel_transfer(id, token)`，按返回值/令牌回
    自己的取消应答。
 
 不需要改设备栈、类处理器或任何 USB/IP 代码。主机侧执行器（如 libusb）同理：

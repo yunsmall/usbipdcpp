@@ -143,6 +143,36 @@ that phase when needed.
 - Byte-stream scratch too small: short read, remaining data stays buffered.
 - DCD endpoint MPS above the endpoint budget: configuration error, stop the device.
 
+## Zero-copy paths
+
+Transports create the URB themselves: allocate a transfer with the device handler's
+`TransferOperator::alloc_transfer_handle(request, storage)`, fill it, then hand it
+to the device model via `receive_urb(request, std::move(transfer), ep, ec)`. Device
+models only touch the data through the operator — there is no `TransferSource`:
+
+- **DCD**: OUT passes the endpoint buffer as `storage`; when the operator accepts it,
+  the transfer points straight at the endpoint buffer with no copy. IN data written
+  by the model through `transfer_buffer` is submitted to the controller as-is; the
+  completion callback keeps the in-flight `TransferHandle` alive until the controller
+  is done with it.
+- **raw-gadget**: IN passes the ioctl data area as `storage` and, on completion,
+  compares whether `transfer_buffer` still points at that ioctl buffer — if so it is
+  written with EP_WRITE directly. OUT uses the ioctl data area as the transfer
+  storage. Operators that reject external storage fall back to a copy.
+- **USB/IP**: the socket reads straight into the transfer buffer and RET_SUBMIT
+  writes back from the same buffer (already zero-copy). MSC OUT/IN use the
+  operator's `receive_direct`/`send_direct` to move data between socket and file
+  with splice/sendfile, without an intermediate buffer.
+- **usbredir**: usbredirparser owns its packet buffers, so one copy remains.
+- **Not covered**: isochronous endpoints and EP0 control transfers still use the
+  copy path, since their handlers access the transfer's internal buffer and ISO
+  descriptors directly.
+
+A custom `AbstDeviceHandler` implements `receive_urb(const TransferRequest &,
+TransferHandle, UsbEndpoint, error_code &)` and accesses data through
+`transfer_buffer`/`payload_offset`/`set_actual_length`; bind the `storage` argument
+of `alloc_transfer_handle` to get zero-copy.
+
 ## Verification: heap guard
 
 Configure with `-DUSBIPDCPP_BUILD_HEAP_GUARD=ON` and link `usbipdcpp_heap_guard`:
