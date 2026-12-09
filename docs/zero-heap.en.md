@@ -103,26 +103,26 @@ verbatim.
 
 ## Budgets
 
-| Variable | Meaning of 0 | MCU default | On overflow |
-|---|---|---|---|
-| `USBIPDCPP_TRANSFER_PAYLOAD_BYTES` | allocate on demand | 4096 | transfer handle allocation fails → session `no_buffer_space` / DCD control STALL |
-| `USBIPDCPP_TRANSFER_ISO_PACKETS` | allocate on demand | 8 | same |
-| `USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP` | — (0/1 switch) | 0 | 1 = fall back to `new` when the pool is empty; 0 = reject the transfer |
-| `USBIPDCPP_DCD_ENDPOINT_BYTES` | allocate on demand | 4096 | hints are clamped to the budget; a packet MPS above it stops the device (configuration error) |
-| `USBIPDCPP_DCD_CONTROL_BYTES` | allocate on demand | 4096 | control OUT above budget → STALL; control IN response above budget → STALL |
-| `USBIPDCPP_IN_REQUESTS_PER_ENDPOINT` | unbounded | 8 | evict the oldest of that endpoint only, empty completion (NAK backpressure); capacity is per endpoint |
-| `USBIPDCPP_IN_MESSAGE_SLOTS` | unbounded | 8 | drop the oldest per `drop_oldest`, or return false |
-| `USBIPDCPP_IN_MESSAGE_BYTES` | — | 1024 | oversize messages cannot be queued; a pending request can still be served directly (truncated) |
-| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | reusable heap buffer | 256 | short read; remaining data stays buffered |
+| Variable | Scope and unit | Meaning of 0 | MCU default | On overflow |
+|---|---|---|---|---|
+| `USBIPDCPP_TRANSFER_PAYLOAD_BYTES` | Data buffer per transfer (bytes; the URB's `transfer_buffer_length`) | allocate on demand | 4096 | transfer handle allocation fails → session `no_buffer_space` / DCD control STALL |
+| `USBIPDCPP_TRANSFER_ISO_PACKETS` | ISO packet descriptors per ISO transfer (count) | allocate on demand | 8 | same |
+| `USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP` | Pool-exhaustion policy switch (0/1) | — (0/1 switch) | 0 | 1 = fall back to `new` when the pool is empty; 0 = reject the transfer |
+| `USBIPDCPP_DCD_ENDPOINT_BYTES` | Model-transfer buffer per enabled endpoint (bytes; EP0 uses the control budget) | allocate on demand | 4096 | hints are clamped to the budget; a packet MPS above it stops the device (configuration error) |
+| `USBIPDCPP_DCD_CONTROL_BYTES` | Setup/data buffer per EP0 control transfer (bytes) | allocate on demand | 4096 | control OUT above budget → STALL; control IN response above budget → STALL |
+| `USBIPDCPP_IN_REQUESTS_PER_ENDPOINT` | Suspended IN request queue depth per endpoint (count; endpoints are independent) | unbounded | 8 | evict the oldest of that endpoint only, empty completion (NAK backpressure); capacity is per endpoint |
+| `USBIPDCPP_IN_MESSAGE_SLOTS` | Queue slots per message-mode IN channel (count) | unbounded | 8 | drop the oldest per `drop_oldest`, or return false |
+| `USBIPDCPP_IN_MESSAGE_BYTES` | Maximum message size per slot (bytes) | — | 1024 | oversize messages cannot be queued; a pending request can still be served directly (truncated) |
+| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | Packet-assembly scratch buffer per byte-stream IN channel (bytes) | reusable heap buffer | 256 | short read; remaining data stays buffered |
 
 `IN_MESSAGE_BYTES` must be > 0 when `IN_MESSAGE_SLOTS > 0` (CMake errors out).
 
 ## Hard limits and derived values
 
-| Variable | Default | Notes |
-|---|---|---|
-| `USBIPDCPP_MAX_ENDPOINTS` | 32 | USB specification limit (1..32), not a zero-heap budget |
-| `USBIPDCPP_MAX_RNDIS_FRAMES` | 0 | 0 = dynamic; in the zero-heap profile the inline capacity is derived as `TRANSFER_PAYLOAD_BYTES / 44 + 1`; can be overridden |
+| Variable | Scope and unit | Default | Notes |
+|---|---|---|---|
+| `USBIPDCPP_MAX_ENDPOINTS` | Endpoint table entries per device (count, 1..32) | 32 | USB specification limit, not a zero-heap budget |
+| `USBIPDCPP_MAX_RNDIS_FRAMES` | Inline frame-table capacity per RNDIS interface (frames) | 0 | 0 = dynamic; in the zero-heap profile the inline capacity is derived as `TRANSFER_PAYLOAD_BYTES / 44 + 1`; can be overridden |
 
 IADs no longer have a fixed limit: they are registered during device assembly
 only and use `SmallVector<InterfaceAssociation, 4>`, spilling to the heap in

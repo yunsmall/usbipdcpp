@@ -94,27 +94,27 @@ add_compile_definitions(
 
 ## 预算项
 
-| 变量 | 0 的含义 | MCU 默认 | 超限行为 |
-|---|---|---|---|
-| `USBIPDCPP_TRANSFER_PAYLOAD_BYTES` | 按需分配 | 4096 | 传输句柄分配失败 → 会话 `no_buffer_space` / DCD 控制 STALL |
-| `USBIPDCPP_TRANSFER_ISO_PACKETS` | 按需分配 | 8 | 同上 |
-| `USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP` | —（0/1 开关） | 0 | 1 = 池满回退 `new`；0 = 拒绝本次传输 |
-| `USBIPDCPP_DCD_ENDPOINT_BYTES` | 按需分配 | 4096 | 长度提示按预算夹紧；单包 MPS 超预算 → 停设备（配置错误） |
-| `USBIPDCPP_DCD_CONTROL_BYTES` | 按需分配 | 4096 | 控制 OUT 超预算 → STALL；IN 应答超预算 → STALL |
-| `USBIPDCPP_IN_REQUESTS_PER_ENDPOINT` | 无上限 | 8 | 只挤本端点最旧一条，回空完成（NAK 背压）；端点间容量独立 |
-| `USBIPDCPP_IN_MESSAGE_SLOTS` | 无上限 | 8 | 按 `drop_oldest` 丢弃最旧或返回 false |
-| `USBIPDCPP_IN_MESSAGE_BYTES` | — | 1024 | 超长消息不入队；有挂起请求时仍可直接发送（按请求长度截断） |
-| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | 复用堆缓冲 | 256 | 返回短包，剩余数据留在缓冲 |
+| 变量 | 作用对象与单位 | 0 的含义 | MCU 默认 | 超限行为 |
+|---|---|---|---|---|
+| `USBIPDCPP_TRANSFER_PAYLOAD_BYTES` | 单笔传输的数据缓冲上限（字节；对应 URB 的 `transfer_buffer_length`） | 按需分配 | 4096 | 传输句柄分配失败 → 会话 `no_buffer_space` / DCD 控制 STALL |
+| `USBIPDCPP_TRANSFER_ISO_PACKETS` | 单笔 ISO 传输的包描述符数量（个） | 按需分配 | 8 | 同上 |
+| `USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP` | 传输对象池耗尽时的策略开关（0/1） | —（0/1 开关） | 0 | 1 = 池满回退 `new`；0 = 拒绝本次传输 |
+| `USBIPDCPP_DCD_ENDPOINT_BYTES` | 每个启用端点一次模型传输的缓冲上限（字节；EP0 用控制预算） | 按需分配 | 4096 | 长度提示按预算夹紧；单包 MPS 超预算 → 停设备（配置错误） |
+| `USBIPDCPP_DCD_CONTROL_BYTES` | EP0 控制传输的 setup/数据缓冲上限（字节） | 按需分配 | 4096 | 控制 OUT 超预算 → STALL；IN 应答超预算 → STALL |
+| `USBIPDCPP_IN_REQUESTS_PER_ENDPOINT` | 每个端点挂起 IN 请求的队列深度（条；各端点独立） | 无上限 | 8 | 只挤本端点最旧一条，回空完成（NAK 背压）；端点间容量独立 |
+| `USBIPDCPP_IN_MESSAGE_SLOTS` | 每个消息模式 IN 通道的队列槽数（条） | 无上限 | 8 | 按 `drop_oldest` 丢弃最旧或返回 false |
+| `USBIPDCPP_IN_MESSAGE_BYTES` | 每个消息槽容纳的单条消息长度上限（字节） | — | 1024 | 超长消息不入队；有挂起请求时仍可直接发送（按请求长度截断） |
+| `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | 每个字节流模式 IN 通道的拼包暂存缓冲（字节） | 复用堆缓冲 | 256 | 返回短包，剩余数据留在缓冲 |
 
 `TRANSFER_POOL_ALLOW_HEAP` 和 `IN_MESSAGE_BYTES` 的 0 含义见上表；
 `IN_MESSAGE_BYTES` 在 `IN_MESSAGE_SLOTS > 0` 时必须大于 0（CMake 会报错）。
 
 ## 硬上限与派生量
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `USBIPDCPP_MAX_ENDPOINTS` | 32 | USB 规范硬上限（1..32），不是零堆预算 |
-| `USBIPDCPP_MAX_RNDIS_FRAMES` | 0 | 0 = 动态；零堆配置档下按 `TRANSFER_PAYLOAD_BYTES / 44 + 1` 推导内联容量，也可显式覆盖 |
+| 变量 | 作用对象与单位 | 默认 | 说明 |
+|---|---|---|---|
+| `USBIPDCPP_MAX_ENDPOINTS` | 每个设备的端点表条目数（个，1..32） | 32 | USB 规范硬上限，不是零堆预算 |
+| `USBIPDCPP_MAX_RNDIS_FRAMES` | 每个 RNDIS 接口的帧表内联容量（帧） | 0 | 0 = 动态；零堆配置档下按 `TRANSFER_PAYLOAD_BYTES / 44 + 1` 推导内联容量，也可显式覆盖 |
 
 IAD 不再有固定上限：接口关联描述符只在设备装配阶段登记，使用
 `SmallVector<InterfaceAssociation, 4>`，超过内联容量时在该阶段堆增长。
