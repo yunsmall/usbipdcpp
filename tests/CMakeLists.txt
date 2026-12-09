@@ -282,8 +282,9 @@ if (TARGET usbipdcpp_libusb)
         if (cxxopts_FOUND)
             add_subdirectory(e2e/libusb)
         endif ()
-        # QEMU usb-redir 等时 e2e（虚拟 ISO 设备 + Alpine guest），手动运行
-        if (TARGET usbipdcpp_usbredir)
+        # QEMU usb-redir 等时 e2e（虚拟 ISO 设备 + Alpine guest），手动运行。
+        # 设备侧同时用到 usbredir 和虚拟设备，任一组件关闭时没有可链接的目标
+        if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device)
             add_subdirectory(e2e/usbredir)
         endif ()
     endif ()
