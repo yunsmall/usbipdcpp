@@ -106,6 +106,27 @@ WSL 默认用户非 root 时权限不足会报 `usbip: error: import device`（�
 的顶层 OPTIONS）。Linux 中导入 Windows 侧导出的设备（usbipd-win）写法与此
 完全相同：`usbip -t <端口> attach -r <Windows 主机 ip> -b <busid>`。
 
+## e2e 清单（先看仓库入口，禁止凭记忆报告覆盖）
+
+入口是 `tests/e2e/README.md`。每次要跑或报告 e2e 前，必须重新打开该文件并逐目录核对，
+不许用上下文记忆里的“之前跑过”代替清点。
+
+| 目录 | 入口 | 覆盖内容 | 是否默认必跑 |
+|---|---|---|---|
+| `tests/e2e/linux/` | `run_all.sh`（依次跑全部 `test_*.sh`） | USB/IP 下的 HID/鼠标/手柄、MSC（含 mount/SuperSpeed/中断端点）、CDC ACM/ECM/RNDIS、UVC、音频、pipe、多设备、重连、压力 | 是（WSL2 root，`BUILD_DIR=build_wsl2`） |
+| `tests/e2e/linux/`（raw-gadget 变体） | `E2E_TRANSPORT=raw-gadget test_keyboard.sh`、`test_pipe.sh` | dummy_hcd 直接枚举，不走网络/attach | 是（改动 raw-gadget/DCD 路径时） |
+| `tests/e2e/libusb/` | `run_all.sh`（control/bulk/interrupt/iso/raw） | libusb 后端 + FunctionFS/dummy_hcd + vhci 双跳 | 是（root，WSL2） |
+| `tests/e2e/usbredir/` | `run_qemu_iso.py` | usbredir 设备侧 ISO 流 + QEMU + Alpine guest | 是（改动 usbredir/虚拟 ISO 时） |
+| `tests/e2e/windows/` | `common.ps1` + 各脚本 | usbip-win2 在 Windows 实测导入 | **否**：按项目约定不在 Windows 实测导入（驱动易蓝屏），除非用户明确要求 |
+
+规则：
+
+- 报告“e2e 全跑”前必须对上表逐项给出 OK/FAILED/SKIP（含原因），禁止用一句
+  “全部通过”概括没有逐项核对的结果；只跑了两个设备就写“全跑完”属于谎报。
+- 这些脚本默认不注册进 ctest，`ctest` 通过不代表 e2e 跑过。
+- linux 套件日志在各用例工作目录 `/tmp/usbip_e2e/<测试名>/logs/`；
+  脚本失败不中断，最终 `FAILED:` 行列出失败项。
+
 ## mock 设备本地验证的坑
 
 在 WSL 里起 mock 服务器并 attach 验证时，注意：
