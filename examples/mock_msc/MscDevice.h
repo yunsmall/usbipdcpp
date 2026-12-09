@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream>
 #include <memory>
 #include <string>
 
@@ -29,7 +30,10 @@ inline std::shared_ptr<usbipdcpp::UsbDevice> make_device(const DeviceOptions &op
             1, 1, 0, "/usbipdcpp/mock_msc", options.speed);
     auto device_handler = device->with_handler<usbipdcpp::device::SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<usbipdcpp::device::MscBulkOnlyHandler>(0, std::move(backend));
-    device_handler->setup_interface_handlers();
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        std::cerr << "setup_interface_handlers failed: " << ec.message() << std::endl;
+        return nullptr;
+    }
     return device;
 }
 

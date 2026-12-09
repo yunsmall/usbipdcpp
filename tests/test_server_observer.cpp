@@ -228,12 +228,12 @@ std::shared_ptr<UsbDevice> make_keyboard(std::shared_ptr<std::atomic_bool> remov
         auto handler = mock_keyboard->with_handler<ToggleRemovedDeviceHandler>();
         handler->bind_interface<KeyboardHandler>(0);
         handler->removed_flag = removed_flag;
-        handler->setup_interface_handlers();
+        (void) handler->setup_interface_handlers();
     }
     else {
         auto handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
         handler->bind_interface<KeyboardHandler>(0);
-        handler->setup_interface_handlers();
+        (void) handler->setup_interface_handlers();
     }
     return mock_keyboard;
 }

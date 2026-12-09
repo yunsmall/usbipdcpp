@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5690, interfaces, 1, 1, 0,
                                   "/usbipdcpp/usbredir_pipe", UsbSpeed::Full);
     auto pipe = device->with_handler<device::PipeDeviceHandler>();
-    pipe->setup_interface_handlers();
+    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
 
     usbredir::Server server;
     server.set_device(device);

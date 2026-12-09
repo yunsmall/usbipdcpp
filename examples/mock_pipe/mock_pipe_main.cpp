@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
     };
     pipe->set_standard_request_handler(std::move(req_handler));
 
-    pipe->setup_interface_handlers();
+    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
 
     Server server;
     server.add_device(std::move(device));

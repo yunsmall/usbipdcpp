@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
                                         1, 1, 0, "/usbipdcpp/mock_gamepad");
     auto device_handler = mock_gamepad->with_handler<SimpleVirtualDeviceHandler>();
     auto gp_handler = device_handler->bind_interface<GamepadHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
 
     auto &gp = *gp_handler;
 

@@ -33,7 +33,10 @@ int main() {
                                     1, 1, 0, "/usbipdcpp/loopback_keyboard", UsbSpeed::Full, 0xABCD);
     auto device_handler = keyboard->with_handler<device::SimpleVirtualDeviceHandler>();
     auto kb_handler = device_handler->bind_interface<device::KeyboardHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        std::fprintf(stderr, "setup_interface_handlers failed: %s\n", ec.message().c_str());
+        return 1;
+    }
 
     loopback::Connection connection(keyboard);
 

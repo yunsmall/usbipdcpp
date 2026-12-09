@@ -102,7 +102,7 @@ SpeakerFixture make_speaker_device() {
     auto *dh = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
     EXPECT_NE(dh, nullptr);
     if (dh) {
-        dh->setup_interface_handlers();
+        (void) dh->setup_interface_handlers();
     }
     return {device, dh, sink_ptr, device->interfaces[1].endpoints[1][0]};
 }

@@ -105,7 +105,7 @@ std::shared_ptr<UsbDevice> make_keyboard() {
     });
     auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<KeyboardHandler>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
     return mock_keyboard;
 }
 

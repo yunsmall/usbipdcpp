@@ -154,7 +154,10 @@ if (auto ec = attach_function(*device, function, first_interface_number); ec) {
 }
 // attach_function 不调用 setup：所有功能都绑定完后统一调用一次
 auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
-handler->setup_interface_handlers();
+if (auto ec = handler->setup_interface_handlers(); ec) {
+    // 接口号重复等错误在这里返回（低级 API 需先 assign_interface_numbers）
+    return 1;
+}
 ```
 
 `attach_function` 会按 `first_interface_number` 定位功能接口、调用

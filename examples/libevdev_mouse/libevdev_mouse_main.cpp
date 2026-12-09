@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
                                           UsbSpeed::Low, 0xabcd);
         auto device_handler = libevdev_mouse->with_handler<SimpleVirtualDeviceHandler>();
         auto mouse_handler = device_handler->bind_interface<LibevdevMouseInterfaceHandler>(0);
-        device_handler->setup_interface_handlers();
+        if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
 
         LibevdevMouseInterfaceHandler &mouse_interface_handler = *mouse_handler;
 

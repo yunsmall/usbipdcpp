@@ -2,6 +2,7 @@
 #include "simple_device.h"
 
 #include <format>
+#include <iostream>
 #include <spdlog/spdlog.h>
 
 #include "usbipdcpp/device/devices/RelativeMouseHandler.h"
@@ -22,7 +23,10 @@ std::shared_ptr<usbipdcpp::UsbDevice> DeviceFactory::create_simple_device(int in
     // 为设备设置处理器，再把示例自己的接口处理器绑定上去（覆盖描述符模板语义）
     auto device_handler = device->with_handler<SimpleDeviceHandler>();
     device_handler->bind_interface<SimpleHidInterfaceHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        std::cerr << "setup_interface_handlers failed: " << ec.message() << std::endl;
+        return nullptr;
+    }
 
     SPDLOG_INFO("Created device {}: VID={:04x} PID={:04x} busid={}", index, generate_vendor_id(index),
                 generate_product_id(index), generate_busid(index));

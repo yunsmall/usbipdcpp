@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
                                          1, 1, 0, "/usbipdcpp/mock_keyboard", UsbSpeed::Full, 0xABCD);
     auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
     auto kb_handler = device_handler->bind_interface<KeyboardHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
 
     auto &kb = *kb_handler;
 

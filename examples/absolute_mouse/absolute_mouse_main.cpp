@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
                                         1, 1, 0, "/usbipdcpp/absolute_mouse");
     auto device_handler = mouse_device->with_handler<SimpleVirtualDeviceHandler>();
     auto mouse = device_handler->bind_interface<AbsoluteMouseHandler>(0);
-    device_handler->setup_interface_handlers();
+    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
 
     Server server;
     server.add_device(std::move(mouse_device));

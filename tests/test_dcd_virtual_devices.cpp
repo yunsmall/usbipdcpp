@@ -148,7 +148,7 @@ std::shared_ptr<UsbDevice> make_dcd_msc_device(MemoryBackend **out_backend) {
     *out_backend = backend.get();
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
     handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend));
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
     return device;
 }
 
@@ -191,7 +191,7 @@ TEST(TestDcdVirtualDevices, UacIsoInUsesHardwarePacingAndSwitchesPerSession) {
     ASSERT_FALSE(attach_function(*device, function, 0));
     auto *device_handler = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
     ASSERT_NE(device_handler, nullptr);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     MockDcd ops;
     DcdGadget gadget(device, ops);
@@ -269,7 +269,7 @@ TEST(TestDcdVirtualDevices, UacIsoOutUsesHardwarePacing) {
     ASSERT_FALSE(attach_function(*device, function, 0));
     auto *device_handler = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
     ASSERT_NE(device_handler, nullptr);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     MockDcd ops;
     DcdGadget gadget(device, ops);

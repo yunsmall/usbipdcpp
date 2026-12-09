@@ -54,7 +54,7 @@ MscFixture make_msc_device(std::unique_ptr<StorageBackend> backend,
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto msc = device_handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend),
                                                                   std::move(config), read_only);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
     auto &intf = device->interfaces[0];
     return {device, msc.get(), intf.endpoints[0][0], intf.endpoints[0][1]};
 }

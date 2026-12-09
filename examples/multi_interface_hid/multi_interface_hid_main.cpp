@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto mouse_handler = device_handler->bind_interface<RelativeMouseHandler>(0);
     auto keyboard_handler = device_handler->bind_interface<KeyboardHandler>(1);
-    device_handler->setup_interface_handlers();
+    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
 
     auto &mouse = *mouse_handler;
     auto &keyboard = *keyboard_handler;

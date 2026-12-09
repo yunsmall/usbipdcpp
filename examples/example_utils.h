@@ -6,6 +6,7 @@
 #include <iostream>
 #include <semaphore>
 #include <string>
+#include <system_error>
 
 #if defined(_WIN32)
 // 控制台事件处理需要 windows.h；WIN32_LEAN_AND_MEAN 排除 winsock.h（否则与
@@ -19,6 +20,16 @@
 #endif
 #include <windows.h>
 #endif
+
+/// setup_interface_handlers 的返回值必须检查：接口号重复等错误会让设备
+/// 带着残缺的配置描述符导出。示例里失败直接打印，由调用方决定退出
+inline bool check_setup_result(const std::error_code &ec) {
+    if (ec) {
+        std::cerr << "setup_interface_handlers failed: " << ec.message() << std::endl;
+        return false;
+    }
+    return true;
+}
 
 /// 创建带通用参数的 cxxopts::Options（--port, --busid, --help）。
 inline cxxopts::Options make_example_options(const std::string &name, const std::string &desc) {

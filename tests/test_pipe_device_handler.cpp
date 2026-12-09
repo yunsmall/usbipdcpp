@@ -69,7 +69,7 @@ PipeFixture make_pipe_device() {
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
     auto pipe = device->with_handler<PipeDeviceHandler>();
-    pipe->setup_interface_handlers();
+    (void) pipe->setup_interface_handlers();
     return {device, pipe.get()};
 }
 
@@ -122,7 +122,7 @@ PipeFixture make_pipe_device_two_out() {
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
     auto pipe = device->with_handler<PipeDeviceHandler>();
-    pipe->setup_interface_handlers();
+    (void) pipe->setup_interface_handlers();
     return {device, pipe.get()};
 }
 

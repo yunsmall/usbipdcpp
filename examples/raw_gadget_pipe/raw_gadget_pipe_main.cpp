@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5690, interfaces, 1, 1, 0,
                                   "/usbipdcpp/raw_gadget_pipe", UsbSpeed::High);
     auto pipe = device->with_handler<device::PipeDeviceHandler>();
-    pipe->setup_interface_handlers();
+    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
 
     raw_gadget::Gadget gadget(device, {.udc = udc});
     gadget.start(ec);

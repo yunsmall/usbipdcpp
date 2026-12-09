@@ -98,7 +98,7 @@ std::shared_ptr<UsbDevice> make_removable_keyboard(std::shared_ptr<std::atomic_b
     auto interface_handler = device_handler->bind_interface<RemovableKeyboardInterfaceHandler>(0);
     interface_handler->removed_flag = removed_flag;
     device_handler->removed_flag = removed_flag;
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
     return mock_keyboard;
 }
 

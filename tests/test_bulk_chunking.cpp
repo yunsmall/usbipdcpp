@@ -158,7 +158,7 @@ struct BulkChunkFixture {
         op = holder.get();
         device_handler = device->with_handler<SimpleVirtualDeviceHandler>().get();
         device_handler->bind_interface<ChunkedBulkInterface>(0, std::move(holder));
-        device_handler->setup_interface_handlers();
+        (void) device_handler->setup_interface_handlers();
         device_handler->on_new_connection(stub, ec);
     }
 
@@ -304,7 +304,7 @@ std::shared_ptr<UsbDevice> make_chunked_device(std::size_t chunk_bytes, ChunkedO
     }
     auto dh = device->with_handler<SimpleVirtualDeviceHandler>();
     dh->bind_interface<ChunkedBulkInterface>(0, std::move(holder));
-    dh->setup_interface_handlers();
+    (void) dh->setup_interface_handlers();
     return device;
 }
 
@@ -380,7 +380,7 @@ TEST(TestBulkChunking, ShortReadByDeviceIsDrainedBeforeNextCommand) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces));
     auto dh = device->with_handler<SimpleVirtualDeviceHandler>();
     dh->bind_interface<ChunkedBulkInterface>(0, std::make_unique<ChunkedOperator>(512, 100));
-    dh->setup_interface_handlers();
+    (void) dh->setup_interface_handlers();
     server.add_device(std::move(device));
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 

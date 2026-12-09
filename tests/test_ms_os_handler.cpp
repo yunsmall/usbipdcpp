@@ -50,7 +50,7 @@ struct MsOsFixture {
         device = UsbDevice::make("1-1", 0x1234, 0x56E2, std::move(interfaces), 1, 1,
                                  static_cast<std::uint8_t>(ClassCode::CDC));
         dev = device->with_handler<TestableMsOsHandler>().get();
-        dev->setup_interface_handlers();
+        (void) dev->setup_interface_handlers();
         // 绑定响应器：接口 handler 没挂不碍事（on_new_connection 跳过无
         // handler 的接口），失败场景不在本测试范围，错误留存在 ec 成员
         dev->on_new_connection(stub, ec);

@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
     });
     // GET_DESCRIPTOR(0x22) 返回报告描述符
     pipe->set_custom_descriptor(0x22, kKeyboardReportDescriptor);
-    pipe->setup_interface_handlers();
+    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
 
     Server server;
     server.add_device(std::move(device));
