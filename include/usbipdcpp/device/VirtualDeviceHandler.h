@@ -9,7 +9,8 @@
 #include <vector>
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
-#include "usbipdcpp/utils/SmallVector.h"
+#include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/FixedVector.h"
 #include "usbipdcpp/utils/StringPool.h"
 #include "usbipdcpp/device/IsoPacer.h"
 #include "usbipdcpp/device/TransferScheduler.h"
@@ -207,13 +208,15 @@ public:
      * 指针，导出后再调用就与会话线程的读取构成数据竞争。复合设备的辅助函数（UAC/UVC）
      * 会重复调用，字符串登记和端点注册都按幂等处理。
      * 顺序是硬约束：register_strings 必须在 on_setup_interface_handlers 之前。
-     * 字符串池满时 register_strings 会抛 std::system_error，设备构造失败。
+     * 任一接口的字符串登记、端点路由注册或 on_setup_interface_handlers 失败时
+     * 立即停止并原样返回该错误（不回滚已处理的接口，调用方据此中止设备导出）。
      * 接口号（bInterfaceNumber）必须唯一；重复时打 ERROR 并直接返回错误，
      * 不登记任何 handler（低层创建路径需先调用 assign_interface_numbers()）。
      * 设为 virtual：子类重写后能自定义初始化 interface_handlers 的流程
-     * @return 接口号重复时返回 INTERFACE_NUMBER_CONFLICT，成功返回空
+     * @return 成功返回空；失败返回 INTERFACE_NUMBER_CONFLICT /
+     *         STRING_POOL_FULL / ENDPOINT_CONFLICT 或 handler 自定义错误
      */
-    virtual std::error_code setup_interface_handlers();
+    [[nodiscard]] virtual std::error_code setup_interface_handlers();
 
     /**
      * @brief 一个接口关联描述符（IAD）覆盖的接口组
@@ -559,7 +562,7 @@ private:
     /// 接口号 → 处理器（标准请求按 wIndex 路由）
     std::array<VirtualInterfaceHandler *, 256> interface_number_handlers{};
 
-    /// 已登记的功能接口组（数量通常等于多功能功能个数，很小）
-    SmallVector<InterfaceAssociation, 4> interface_associations;
+    /// 已登记的功能接口组（数量由 USBIPDCPP_MAX_IADS 限定，嵌入式路径零分配）
+    FixedVector<InterfaceAssociation, config::max_iads> interface_associations;
 };
 } // namespace usbipdcpp::device

@@ -66,8 +66,8 @@ public:
     void handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
                                    std::uint32_t transfer_buffer_length, TransferHandle transfer,
                                    std::error_code &ec) override;
-    void on_setup_interface_handlers() override;
-    void register_strings(StringPool &pool) override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
+    [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
     void on_new_connection(TransferResponder &current_session, error_code &ec) override;
     void on_disconnection(error_code &ec) override;
     bool cancel_pending_urb(std::uint32_t unlink_seqnum) override;
@@ -115,8 +115,8 @@ public:
     void on_disconnection(error_code &ec) override;
     void request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) override;
     std::uint8_t request_get_interface(std::uint32_t *p_status) override;
-    void register_strings(StringPool &pool) override;
-    void on_setup_interface_handlers() override;
+    std::error_code register_strings(StringPool &pool) override;
+    std::error_code on_setup_interface_handlers() override;
 
     VideoSource *get_source() {
         return source_.get();

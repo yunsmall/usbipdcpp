@@ -11,7 +11,13 @@
 namespace usbipdcpp {
 class StringPool {
 public:
-    std::uint8_t new_string(const std::wstring &str) {
+    /**
+     * @brief 尝试分配一个字符串索引；池满返回 nullopt（不抛异常）
+     *
+     * 设备初始化路径（register_strings）用这个接口，把 STRING_POOL_FULL
+     * 通过 error_code 上报，避免在 MCU 等禁用异常的构建里抛异常。
+     */
+    [[nodiscard]] std::optional<std::uint8_t> try_new_string(const std::wstring &str) {
         std::lock_guard lock(string_pool_mutex);
         // 1..255 全部可分配（0 是保留的 Language ID 索引）；
         // 循环变量用 uint16_t：uint8_t 在 255 处自增会回绕成 0，条件将永不满足
@@ -21,8 +27,23 @@ public:
                 return static_cast<std::uint8_t>(index);
             }
         }
-        SPDLOG_CRITICAL("字符串池用完了");
-        throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
+        return std::nullopt;
+    }
+
+    /**
+     * @brief 分配一个字符串索引（池满抛异常）
+     * @param str 要登记的字符串
+     * @return 1..255 的字符串索引
+     * @throw std::system_error 池满（no_buffer_space）
+     * @note 设备初始化路径请用 try_new_string，把池满作为 error_code 上报
+     */
+    [[nodiscard]] std::uint8_t new_string(const std::wstring &str) {
+        auto index = try_new_string(str);
+        if (!index) {
+            SPDLOG_CRITICAL("字符串池用完了");
+            throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
+        }
+        return *index;
     }
 
     std::optional<std::wstring> get_string(std::uint8_t index) const {

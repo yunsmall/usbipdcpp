@@ -48,7 +48,7 @@ MscBulkOnlyHandler::MscBulkOnlyHandler(UsbInterface &handle_interface,
     backend_(std::move(backend)), read_only_(read_only), config_(std::move(config)) {
 }
 
-void MscBulkOnlyHandler::on_setup_interface_handlers() {
+std::error_code MscBulkOnlyHandler::on_setup_interface_handlers() {
     if (config_.vendor.empty())
         config_.vendor = wstr_to_ascii(device_handler->get_string_manufacturer(), "USBIPDC ");
     if (config_.product.empty())
@@ -69,6 +69,7 @@ void MscBulkOnlyHandler::on_setup_interface_handlers() {
         // 但所有读写都会回 CHECK CONDITION
         SPDLOG_ERROR("存储后端不可用（镜像文件打开或映射失败），MSC 设备无法读写数据");
     }
+    return {};
 }
 
 void MscBulkOnlyHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {

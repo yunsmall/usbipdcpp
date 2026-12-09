@@ -42,12 +42,17 @@ void VirtualInterfaceHandler::set_device_handler(VirtualDeviceHandler *handler) 
     device_handler = handler;
 }
 
-void VirtualInterfaceHandler::register_strings(StringPool &pool) {
+std::error_code VirtualInterfaceHandler::register_strings(StringPool &pool) {
     string_pool = &pool;
     // 索引 0 保留给 Language ID；0 也表示还没登记，重复 setup 不重复占索引
     if (string_interface == 0) {
-        string_interface = pool.new_string(interface_string_to_register());
+        auto index = pool.try_new_string(interface_string_to_register());
+        if (!index) {
+            return make_error_code(ErrorType::STRING_POOL_FULL);
+        }
+        string_interface = *index;
     }
+    return {};
 }
 
 StringPool &VirtualInterfaceHandler::get_string_pool() const {

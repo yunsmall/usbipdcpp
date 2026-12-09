@@ -60,7 +60,7 @@ public:
     void on_new_connection(TransferResponder &current_session, error_code &ec) override;
     void on_disconnection(error_code &ec) override;
     bool cancel_pending_urb(std::uint32_t unlink_seqnum) override;
-    void on_setup_interface_handlers() override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
 
     /// 当前静音状态（供 AS handler 查询）
     [[nodiscard]] bool is_muted() const {
@@ -139,7 +139,7 @@ public:
     void on_new_connection(TransferResponder &current_session, error_code &ec) override;
     void on_disconnection(error_code &ec) override;
     void request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) override;
-    void on_setup_interface_handlers() override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
 
     // AS 的类描述符（General + Format Type）必须出现在每个 alt，
     // 否则主机驱动在 alt 1 找不到格式描述符无法解析
@@ -236,7 +236,7 @@ public:
     void on_new_connection(TransferResponder &current_session, error_code &ec) override;
     void on_disconnection(error_code &ec) override;
     void request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) override;
-    void on_setup_interface_handlers() override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
 
     // AS 的类描述符（General + Format Type）必须出现在每个 alt，
     // 否则主机驱动在 alt 1 找不到格式描述符无法解析

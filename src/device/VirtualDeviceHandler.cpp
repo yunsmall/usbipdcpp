@@ -230,18 +230,26 @@ std::error_code VirtualDeviceHandler::setup_interface_handlers() {
             continue;
         }
         virtual_handler->set_device_handler(this);
-        // 接口所需的字符串（iInterface、MAC 等）在这里登记进设备字符串池
-        virtual_handler->register_strings(string_pool);
+        // 接口所需的字符串（iInterface、MAC 等）在这里登记进设备字符串池；
+        // 池满时返回 STRING_POOL_FULL（不再抛异常，MCU 构建可用 -fno-exceptions）
+        if (auto ec = virtual_handler->register_strings(string_pool)) {
+            return ec;
+        }
         // 把接口级 TransferOperator 注册到该接口所有 alt 的所有端点
         auto *if_op = virtual_handler->get_transfer_operator();
         for (auto &alt_eps: intf.endpoints) {
             for (auto &ep: alt_eps) {
-                device_op->register_endpoint_operator(ep.address, if_op);
+                if (auto ec = device_op->register_endpoint_operator(ep.address, if_op)) {
+                    SPDLOG_ERROR("端点{:02x}已被其他接口的 TransferOperator 占用", ep.address);
+                    return ec;
+                }
                 endpoint_handlers[ep.address] = virtual_handler;
             }
         }
         interface_number_handlers[intf.interface_number] = virtual_handler;
-        virtual_handler->on_setup_interface_handlers();
+        if (auto ec = virtual_handler->on_setup_interface_handlers()) {
+            return ec;
+        }
     }
     return {};
 }
@@ -272,7 +280,10 @@ std::error_code VirtualDeviceHandler::add_interface_association(std::uint8_t fir
             return make_error_code(ErrorType::INTERFACE_ASSOCIATION_CONFLICT);
         }
     }
-    interface_associations.push_back(InterfaceAssociation{first_interface_number, descriptor});
+    if (!interface_associations.try_emplace_back(InterfaceAssociation{first_interface_number, descriptor})) {
+        // 复合设备的 IAD 数量超过构建期上限：拒绝登记，避免越界
+        return make_error_code(ErrorType::CAPACITY_EXCEEDED);
+    }
     return {};
 }
 

@@ -87,14 +87,41 @@ class ExtraStringInterface : public VirtualInterfaceHandler {
 public:
     using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-    void register_strings(StringPool &pool) override {
-        VirtualInterfaceHandler::register_strings(pool);
-        if (extra_index == 0) {
-            extra_index = pool.new_string(L"Vendor Extra");
+    [[nodiscard]] std::error_code register_strings(StringPool &pool) override {
+        if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
+            return ec;
         }
+        if (extra_index == 0) {
+            auto index = pool.try_new_string(L"Vendor Extra");
+            if (!index) {
+                return make_error_code(ErrorType::STRING_POOL_FULL);
+            }
+            extra_index = *index;
+        }
+        return {};
     }
 
     std::uint8_t extra_index = 0;
+};
+
+/// register_strings 直接失败，验证 setup 会停止并原样传播错误
+class StringPoolFullInterface : public VirtualInterfaceHandler {
+public:
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
+
+    [[nodiscard]] std::error_code register_strings(StringPool &) override {
+        return make_error_code(ErrorType::STRING_POOL_FULL);
+    }
+};
+
+/// on_setup_interface_handlers 失败，验证 setup 会传播 handler 自定义错误
+class SetupFailInterface : public VirtualInterfaceHandler {
+public:
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
+
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override {
+        return make_error_code(ErrorType::TRANSFER_ERROR);
+    }
 };
 
 } // namespace
@@ -286,6 +313,68 @@ TEST(VirtualDeviceStandard, DuplicateInterfaceNumberRejectedAtSetup) {
     EXPECT_EQ(device_handler->handler_for_interface(1), second.get());
 }
 
+TEST(VirtualDeviceStandard, SetupPropagatesStringPoolFull) {
+    // register_strings 失败必须通过 error_code 上报（不再抛 system_error），
+    // 且失败的接口不能留下半登记状态
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {UsbInterface{}});
+    auto device_handler = device->with_handler<ProbeDevice>();
+    ASSERT_NE(device_handler->bind_interface<StringPoolFullInterface>(0), nullptr);
+
+    EXPECT_EQ(device_handler->setup_interface_handlers(), make_error_code(ErrorType::STRING_POOL_FULL));
+    EXPECT_EQ(device_handler->handler_for_interface(0), nullptr);
+}
+
+TEST(VirtualDeviceStandard, SetupPropagatesInterfaceHandlerError) {
+    // on_setup_interface_handlers 的失败原样返回，调用方据此中止设备导出
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {UsbInterface{}});
+    auto device_handler = device->with_handler<ProbeDevice>();
+    ASSERT_NE(device_handler->bind_interface<SetupFailInterface>(0), nullptr);
+
+    EXPECT_EQ(device_handler->setup_interface_handlers(), make_error_code(ErrorType::TRANSFER_ERROR));
+}
+
+TEST(VirtualDeviceStandard, SetupRejectsEndpointSharedByDifferentOperators) {
+    // 同一端点地址被两个接口的不同 TransferOperator 占用：URB 无法确定归属，
+    // 必须在 setup 阶段拒绝
+    UsbInterface first{};
+    first.endpoints = {{{.address = 0x81,
+                         .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+                         .max_packet_size = 64,
+                         .interval = 0}}};
+    UsbInterface second{};
+    second.endpoints = {{{.address = 0x81,
+                          .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+                          .max_packet_size = 64,
+                          .interval = 0}}};
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {first, second}, 1, 1, 0, {}, UsbSpeed::High);
+    // 两个接口默认编号都是 0，先分配编号，让冲突检查落在端点而不是接口号上
+    device->assign_interface_numbers();
+    auto device_handler = device->with_handler<ProbeDevice>();
+    ASSERT_NE(device_handler->bind_interface<ProbeInterface>(0), nullptr);
+    ASSERT_NE(device_handler->bind_interface<ProbeInterface>(1), nullptr);
+
+    EXPECT_EQ(device_handler->setup_interface_handlers(), make_error_code(ErrorType::ENDPOINT_CONFLICT));
+}
+
+TEST(VirtualDeviceStandard, SetupAllowsSameEndpointAcrossAltSettings) {
+    // 同一接口的不同 alternate setting 复用同一端点地址是合法的
+    // （UVC VS 的 alt 1..N 都使用同一个等时端点），不能报冲突
+    UsbInterface intf{};
+    intf.endpoints = {{{.address = 0x81,
+                        .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous),
+                        .max_packet_size = 1024,
+                        .interval = 1}},
+                      {{.address = 0x81,
+                        .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous),
+                        .max_packet_size = 1024,
+                        .interval = 1}}};
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
+    auto device_handler = device->with_handler<ProbeDevice>();
+    ASSERT_NE(device_handler->bind_interface<ProbeInterface>(0), nullptr);
+
+    EXPECT_FALSE(device_handler->setup_interface_handlers());
+}
+
 TEST(VirtualDeviceStandard, HaltedEndpointUrbCompletesWithEpipe) {
 
     UsbInterface intf{};
@@ -296,7 +385,7 @@ TEST(VirtualDeviceStandard, HaltedEndpointUrbCompletesWithEpipe) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto interface_handler = device_handler->bind_interface<ProbeInterface>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     CaptureResponder stub;
     error_code ec;
@@ -328,7 +417,7 @@ TEST(VirtualDeviceStandard, ClearHaltAllowsTransferAgain) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto interface_handler = device_handler->bind_interface<ProbeInterface>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     CaptureResponder stub;
     error_code ec;
@@ -474,7 +563,7 @@ TEST(VirtualDeviceStandard, SetConfigurationResetsEndpointHalt) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto interface_handler = device_handler->bind_interface<ProbeInterface>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -504,7 +593,7 @@ TEST(VirtualDeviceStandard, SetInterfaceResetsEndpointHalt) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto interface_handler = device_handler->bind_interface<ProbeInterface>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -645,7 +734,7 @@ struct UnlinkEnv {
         handler = std::make_unique<ProbeDevice>(*device);
         first = handler->bind_interface<UnlinkProbeHandler>(0).get();
         second = handler->bind_interface<UnlinkProbeHandler>(1).get();
-        handler->setup_interface_handlers();
+        (void) handler->setup_interface_handlers();
         handler->on_new_connection(stub, ec);
     }
 };
@@ -764,7 +853,7 @@ TEST(VirtualDeviceStandard, SetConfigurationResetsAlternateSettings) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto alt_handler = device_handler->bind_interface<AltProbeHandler>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -809,7 +898,7 @@ TEST(VirtualDeviceStandard, NewConnectionKeepsUsbDeviceState) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     auto alt_handler = device_handler->bind_interface<AltProbeHandler>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -945,7 +1034,7 @@ TEST(VirtualDeviceStandard, InterfaceRequestsRouteByInterfaceNumber) {
     five->interface_marker = 0xA5;
     auto *two = device_handler->bind_interface<RoutingProbeHandler>(1).get();
     two->interface_marker = 0x22;
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -1080,7 +1169,7 @@ TEST(VirtualDeviceStandard, SynchFrameReturnsFrameNumber) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::High);
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<SynchProbeHandler>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -1179,7 +1268,7 @@ TEST(VirtualDeviceStandard, InterfaceStringUsesDeviceStringPool) {
     auto interface_handler = device_handler->bind_interface<NamedInterface>(0, L"Named Interface");
     EXPECT_EQ(interface_handler->get_string_interface(), L"Named Interface");
 
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     auto index = interface_handler->get_string_interface_value();
     ASSERT_NE(index, 0);
@@ -1197,7 +1286,7 @@ TEST(VirtualDeviceStandard, InterfaceCanRegisterExtraStrings) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {UsbInterface{}});
     auto device_handler = device->with_handler<ProbeDevice>();
     auto interface_handler = device_handler->bind_interface<ExtraStringInterface>(0);
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
 
     ASSERT_NE(interface_handler->get_string_interface_value(), 0);
     ASSERT_NE(interface_handler->extra_index, 0);
@@ -1211,7 +1300,7 @@ TEST(VirtualDeviceStandard, InterfaceCanRegisterExtraStrings) {
     // 重复 setup 不能重复占索引
     auto interface_index = interface_handler->get_string_interface_value();
     auto extra_index = interface_handler->extra_index;
-    device_handler->setup_interface_handlers();
+    (void) device_handler->setup_interface_handlers();
     EXPECT_EQ(interface_handler->get_string_interface_value(), interface_index);
     EXPECT_EQ(interface_handler->extra_index, extra_index);
 }
@@ -1230,8 +1319,8 @@ TEST(VirtualDeviceStandard, EachDeviceOwnsItsStringPool) {
     handler_two->change_string_configuration(L"Config Two");
     handler_one->change_string_manufacturer(L"Device One");
     handler_two->change_string_manufacturer(L"Device Two");
-    handler_one->setup_interface_handlers();
-    handler_two->setup_interface_handlers();
+    (void) handler_one->setup_interface_handlers();
+    (void) handler_two->setup_interface_handlers();
 
     std::uint32_t status = 0;
     auto desc_one = handler_one->get_string_descriptor(0x0409, 1, 255, &status);
@@ -1660,7 +1749,7 @@ TEST(VirtualDeviceStandard, ReservedSetupFieldsFollowKernelBehavior) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
     auto handler = device->with_handler<ProbeDevice>();
     handler->bind_interface<ProbeInterface>(0);
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -1770,7 +1859,7 @@ TEST(VirtualDeviceStandard, InterfaceGetDescriptorErrorCarriesNoData) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
     handler->bind_interface<FailingDescriptorInterface>(0);
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;
@@ -1796,7 +1885,7 @@ TEST(VirtualDeviceStandard, GetInterfaceErrorCarriesNoData) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {intf}, 1, 1, 0, {}, UsbSpeed::Full);
     auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
     handler->bind_interface<FailingGetInterfaceHandler>(0);
-    handler->setup_interface_handlers();
+    (void) handler->setup_interface_handlers();
 
     GenericTransferOperator op;
     CaptureResponder stub;

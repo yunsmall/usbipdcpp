@@ -380,7 +380,7 @@ TEST(UvcDescriptors, H264FormatAndFrameDescriptorFollowPayloadSpec) {
                 .max_frame_interval = 666666,
                 .bits_per_pixel = 0};
     UvcVideoStreamingHandler handler(intf, std::move(src));
-    handler.on_setup_interface_handlers();
+    (void)handler.on_setup_interface_handlers();
     auto desc = handler.get_class_specific_descriptor();
 
     ASSERT_EQ(desc.size(), 14u + 52u + 52u);
@@ -489,7 +489,7 @@ TEST(TestUvcHandler, SharedInterfaceStringIndependentOfArrayOrder) {
     ASSERT_FALSE(err) << err.message();
     auto *dh = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
     ASSERT_NE(dh, nullptr);
-    dh->setup_interface_handlers();
+    (void) dh->setup_interface_handlers();
 
     auto vs_index = dh->interface_handler(0)->get_string_interface_value();
     auto vc_index = dh->interface_handler(1)->get_string_interface_value();

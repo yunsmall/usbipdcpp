@@ -51,7 +51,7 @@ TEST(UacAudioControlDesc, SpeakerTopology) {
     UsbInterface intf{.interface_class = CC_AUDIO, .interface_subclass = SC_AUDIOCONTROL, .interface_protocol = 0};
     UacAudioControlHandler handler(intf);
     handler.set_config(UacDeviceConfig{.input_terminal_type = TT_USB_STREAMING, .channels = 2});
-    handler.on_setup_interface_handlers();
+    (void)handler.on_setup_interface_handlers();
     auto desc = handler.get_class_specific_descriptor();
 
     ASSERT_EQ(desc.size(), 40u);
@@ -72,7 +72,7 @@ TEST(UacAudioControlDesc, MicrophoneTopology) {
     UsbInterface intf{.interface_class = CC_AUDIO, .interface_subclass = SC_AUDIOCONTROL, .interface_protocol = 0};
     UacAudioControlHandler handler(intf);
     handler.set_config(UacDeviceConfig{.channels = 1});
-    handler.on_setup_interface_handlers();
+    (void)handler.on_setup_interface_handlers();
     auto desc = handler.get_class_specific_descriptor();
 
     ASSERT_EQ(desc.size(), 39u);
@@ -91,7 +91,7 @@ TEST(UacAudioStreamingSinkDesc, TerminalLinkPointsToInputTerminal) {
     // 数据从 USB 流入），与麦克风（指向 Output Terminal 0x03）相反
     UsbInterface intf{.interface_class = CC_AUDIO, .interface_subclass = SC_AUDIOSTREAMING, .interface_protocol = 0};
     UacAudioStreamingSinkHandler handler(intf, std::make_unique<StubSink>());
-    handler.on_setup_interface_handlers();
+    (void)handler.on_setup_interface_handlers();
     auto desc = handler.get_class_specific_descriptor();
 
     // General(7) + FormatTypeI head(8) + 1 个采样率(3) = 18 字节
@@ -120,7 +120,7 @@ TEST(UacAudioStreamingSinkDesc, SampleRateSetFormatUpdatesSink) {
     auto sink = std::make_unique<StubSink>();
     auto *sink_ptr = sink.get();
     UacAudioStreamingSinkHandler handler(intf, std::move(sink));
-    handler.on_setup_interface_handlers();
+    (void)handler.on_setup_interface_handlers();
 
     // 描述符中的采样率来自汇的当前格式
     auto desc = handler.get_class_specific_descriptor();
@@ -278,7 +278,7 @@ TEST(UacAudioStreamingControl, DescriptorFallsBackToCurrentRateWhenListEmpty) {
 
     {
         UacAudioStreamingSinkHandler handler(intf, std::make_unique<EmptyFormatsSink>());
-        handler.on_setup_interface_handlers();
+        (void)handler.on_setup_interface_handlers();
         auto desc = handler.get_class_specific_descriptor();
         ASSERT_EQ(desc.size(), 18u); // General(7) + FormatHead(8) + 1 个采样率(3)
         EXPECT_EQ(desc[14], 1); // bSamFreqType = 1（离散）
@@ -288,7 +288,7 @@ TEST(UacAudioStreamingControl, DescriptorFallsBackToCurrentRateWhenListEmpty) {
     }
     {
         UacAudioStreamingSourceHandler handler(intf, std::make_unique<EmptyFormatsSource>());
-        handler.on_setup_interface_handlers();
+        (void)handler.on_setup_interface_handlers();
         auto desc = handler.get_class_specific_descriptor();
         ASSERT_EQ(desc.size(), 18u);
         EXPECT_EQ(desc[14], 1);

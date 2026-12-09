@@ -5,6 +5,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <system_error>
 #include <unordered_map>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
@@ -91,6 +92,7 @@ public:
     /**
      * @brief 把本接口需要的字符串登记到设备字符串池
      * @param pool 所属设备的字符串描述符池
+     * @return 成功返回空；字符串池满返回 STRING_POOL_FULL
      *
      * setup_interface_handlers 在 set_device_handler 之后、on_setup_interface_handlers
      * 之前调用。基类实现登记 iInterface；派生类重写时必须先调用父类实现，再登记
@@ -100,18 +102,31 @@ public:
      *
      * 登记额外字符串的写法：
      * @code
-     * void register_strings(StringPool &pool) override {
-     *     VirtualInterfaceHandler::register_strings(pool);
-     *     if (extra_string_index == 0) {
-     *         extra_string_index = pool.new_string(L"Vendor String");
+     * std::error_code register_strings(StringPool &pool) override {
+     *     if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
+     *         return ec;
      *     }
+     *     if (extra_string_index == 0) {
+     *         auto index = pool.try_new_string(L"Vendor String");
+     *         if (!index) {
+     *             return make_error_code(ErrorType::STRING_POOL_FULL);
+     *         }
+     *         extra_string_index = *index;
+     *     }
+     *     return {};
      * }
      * @endcode
      */
-    virtual void register_strings(StringPool &pool);
+    [[nodiscard]] virtual std::error_code register_strings(StringPool &pool);
 
-    /** setup_interface_handlers 末尾回调，此时 device_handler 已设置、字符串已登记，子类可在此做初始化 */
-    virtual void on_setup_interface_handlers() {
+    /**
+     * @brief setup_interface_handlers 末尾回调
+     * @return 成功返回空；初始化失败返回具体错误，setup 会停止并原样返回
+     * @note 此时 device_handler 已设置、字符串已登记，子类可在此做初始化。
+     *       派生类必须检查并向上传递父类的返回值。
+     */
+    [[nodiscard]] virtual std::error_code on_setup_interface_handlers() {
+        return {};
     }
 
     /**

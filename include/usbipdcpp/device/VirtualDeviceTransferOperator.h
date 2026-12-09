@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <system_error>
 #include <unordered_map>
 
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 
 namespace usbipdcpp::device {
@@ -21,9 +23,16 @@ public:
      * @brief 注册端点→操作器的映射
      * @param ep 端点地址（如 0x02 表示 OUT, 0x81 表示 IN）
      * @param op 接口级 TransferOperator（如 StorageTransferOperator）
+     * @return 成功返回空；端点已被另一个操作器占用时返回 ENDPOINT_CONFLICT
+     * @note 同一接口的不同 alternate setting 会以相同操作器重复注册同一端点，
+     *       这种重复是合法的；只有换成不同操作器才算冲突
      */
-    void register_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
-        ep_operators_[ep] = op;
+    [[nodiscard]] std::error_code register_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
+        auto [it, inserted] = ep_operators_.try_emplace(ep, op);
+        if (!inserted && it->second != op) {
+            return make_error_code(ErrorType::ENDPOINT_CONFLICT);
+        }
+        return {};
     }
 
     /**

@@ -64,16 +64,27 @@ class MyInterfaceHandler : public VirtualInterfaceHandler {
 public:
     using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-    void register_strings(StringPool &pool) override {
-        VirtualInterfaceHandler::register_strings(pool); // 先登记 iInterface
-        if (vendor_string_index == 0) {                  // 幂等：重复 setup 不重复占索引
-            vendor_string_index = pool.new_string(L"Vendor String");
+    std::error_code register_strings(StringPool &pool) override {
+        if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
+            return ec;                                   // 先登记 iInterface，池满向上传
         }
+        if (vendor_string_index == 0) {                  // 幂等：重复 setup 不重复占索引
+            auto index = pool.try_new_string(L"Vendor String");
+            if (!index) {
+                return make_error_code(ErrorType::STRING_POOL_FULL);
+            }
+            vendor_string_index = *index;
+        }
+        return {};
     }
 
     std::uint8_t vendor_string_index = 0; // 厂家控制请求里用它回 iInterface 之外的字符串
 };
 ```
+
+`register_strings` / `on_setup_interface_handlers` 都返回 `std::error_code`：
+返回非空时 `setup_interface_handlers()` 立即停止并原样返回该错误（不再抛
+`std::system_error`），调用方据此中止设备导出。
 
 字符串所在的 `StringPool` 由设备 handler 持有，主机按 `GET_DESCRIPTOR(STRING, index)`
 取回；索引 0 是 Language ID，1–255 可分配给任意自定义字符串。
@@ -575,6 +586,11 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
   默认参数按改动频率从高到低排列（`bus_num`/`dev_num`/`device_class`/`path`/`speed` 在前，
   后面是 `device_bcd`/`device_subclass`/`device_protocol`/`configuration_value`/
   `num_configurations`），EP0 按 speed 自动生成；返回后仍可改任意字段再绑定设备级 handler
+- **多接口手动装配必须调用 `device->assign_interface_numbers()`**：`UsbDevice::make` 不会
+  自动给 `interface_number` 赋值（默认全是 0），不调用时配置描述符会带重复的
+  `bInterfaceNumber`，主机只能寻址/claim 到其中一个接口。`setup_interface_handlers()`
+  检测到重复接口号会返回 `INTERFACE_NUMBER_CONFLICT`，**必须检查这个返回值**，不能
+  静默继续导出。走 `VirtualDeviceBuilder` 时编号由 builder 完成，不需要手动调用。
 
 把上面各段拼起来，一个完整的自定义设备文件长这样（接口定义用
 `EchoInterfaceHandler::make_interface`；数据面在接口 handler 内部，设备不需要业务线程）：
@@ -599,9 +615,16 @@ int main() {
     // （handler 持接口引用，接口入设备后地址才稳定）
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678,
                                   {EchoInterfaceHandler::make_interface(0x81, 0x02)});
+    // 手动装配路径：make 不填 interface_number（默认 0）。单接口看不出问题，
+    // 多接口不调用会生成重复 bInterfaceNumber，主机只能 claim 到接口 0
+    device->assign_interface_numbers();
     auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
     device_handler->bind_interface<EchoInterfaceHandler>(0);
-    device_handler->setup_interface_handlers();   // 必须：注册端点路由 + 接口 handler
+    // 必须：注册端点路由 + 接口 handler；重复接口号等错误会在这里返回
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+        SPDLOG_ERROR("setup failed: {}", ec.message());
+        return 1;
+    }
 
     Server server;
     server.add_device(std::move(device));

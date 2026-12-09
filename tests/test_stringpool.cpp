@@ -144,3 +144,32 @@ TEST(TestStringPool, ReuseAfterRemove) {
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result.value(), L"Second");
 }
+
+TEST(TestStringPool, TryNewStringReturnsNulloptWhenFull) {
+    StringPool pool;
+
+    // 索引 1..255 全部可用，填满后不再分配
+    for (std::uint16_t i = 1; i <= 255; ++i) {
+        ASSERT_TRUE(pool.try_new_string(L"x").has_value()) << "第 " << i << " 个索引应分配成功";
+    }
+    EXPECT_FALSE(pool.try_new_string(L"overflow").has_value());
+
+    // 已登记的字符串不受影响
+    ASSERT_TRUE(pool.get_string(255).has_value());
+    EXPECT_EQ(pool.get_string(255).value(), L"x");
+
+    // 释放一个索引后可以继续分配，并被复用
+    pool.remove_string(1);
+    auto reused = pool.try_new_string(L"reuse");
+    ASSERT_TRUE(reused.has_value());
+    EXPECT_EQ(*reused, 1);
+}
+
+TEST(TestStringPool, NewStringThrowsWhenFull) {
+    StringPool pool;
+
+    for (std::uint16_t i = 1; i <= 255; ++i) {
+        ASSERT_TRUE(pool.try_new_string(L"x").has_value());
+    }
+    EXPECT_THROW((void)pool.new_string(L"overflow"), std::system_error);
+}

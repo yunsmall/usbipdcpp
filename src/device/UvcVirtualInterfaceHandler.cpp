@@ -113,7 +113,7 @@ UvcVideoControlHandler::UvcVideoControlHandler(UsbInterface &handle_interface) :
     VirtualInterfaceHandler(handle_interface) {
 }
 
-void UvcVideoControlHandler::register_strings(StringPool &pool) {
+std::error_code UvcVideoControlHandler::register_strings(StringPool &pool) {
     // USBCCGP 会从子 PDO 配置描述符里移除 IAD，usbvideo.sys 靠相同的 iInterface
     // 把 VC/VS 识别为同一功能。两个接口在 device->interfaces 里的先后不定，所以
     // 两边都在登记前尝试复制对方的索引：先登记的一方分到索引，后登记的一方复制。
@@ -121,11 +121,12 @@ void UvcVideoControlHandler::register_strings(StringPool &pool) {
     if (vs_handler_) {
         sync_string_interface_from(*vs_handler_);
     }
-    VirtualInterfaceHandler::register_strings(pool);
+    return VirtualInterfaceHandler::register_strings(pool);
 }
 
-void UvcVideoControlHandler::on_setup_interface_handlers() {
+std::error_code UvcVideoControlHandler::on_setup_interface_handlers() {
     build_class_descriptor();
+    return {};
 }
 
 void UvcVideoControlHandler::build_class_descriptor() {
@@ -424,17 +425,18 @@ UvcVideoStreamingHandler::UvcVideoStreamingHandler(UsbInterface &handle_interfac
     frame_interval_ = std::chrono::microseconds(source_->frame_interval() / 10); // 100ns → µs
 }
 
-void UvcVideoStreamingHandler::register_strings(StringPool &pool) {
+std::error_code UvcVideoStreamingHandler::register_strings(StringPool &pool) {
     // 与 VC 共用 iInterface（同 UvcVideoControlHandler::register_strings 的双向复制；
     // 自定义接口名时两边必须返回相同的名字）
     if (vc_handler_) {
         sync_string_interface_from(*vc_handler_);
     }
-    VirtualInterfaceHandler::register_strings(pool);
+    return VirtualInterfaceHandler::register_strings(pool);
 }
 
-void UvcVideoStreamingHandler::on_setup_interface_handlers() {
+std::error_code UvcVideoStreamingHandler::on_setup_interface_handlers() {
     build_class_descriptor();
+    return {};
 }
 
 void UvcVideoStreamingHandler::build_class_descriptor() {

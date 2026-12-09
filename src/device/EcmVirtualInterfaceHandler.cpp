@@ -170,12 +170,19 @@ void EcmCommunicationInterfaceHandler::send_speed_change(std::uint32_t up_speed,
                                                     speed_data, sizeof(speed_data)));
 }
 
-void EcmCommunicationInterfaceHandler::register_strings(StringPool &pool) {
-    VirtualInterfaceHandler::register_strings(pool);
+std::error_code EcmCommunicationInterfaceHandler::register_strings(StringPool &pool) {
+    if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
+        return ec;
+    }
     // iMACAddress 是接口自己的额外字符串，和 iInterface 同一张池
     if (mac_string_index_ == 0) {
-        mac_string_index_ = pool.new_string(mac_string_value_);
+        auto index = pool.try_new_string(mac_string_value_);
+        if (!index) {
+            return make_error_code(ErrorType::STRING_POOL_FULL);
+        }
+        mac_string_index_ = *index;
     }
+    return {};
 }
 
 void EcmCommunicationInterfaceHandler::on_new_connection(TransferResponder &current_session, std::error_code &ec) {

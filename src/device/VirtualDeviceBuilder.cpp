@@ -194,15 +194,8 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
         first_interface_number += function->interface_count();
     }
 
-    try {
-        if (auto ec = handler->setup_interface_handlers()) {
-            return {nullptr, ec};
-        }
-    }
-    catch (const std::system_error &) {
-        // StringPool 满时 register_strings 抛 std::system_error（见
-        // VirtualDeviceHandler::setup_interface_handlers 注释）
-        return {nullptr, make_error_code(ErrorType::STRING_POOL_FULL)};
+    if (auto ec = handler->setup_interface_handlers()) {
+        return {nullptr, ec};
     }
     return {device, {}};
 }

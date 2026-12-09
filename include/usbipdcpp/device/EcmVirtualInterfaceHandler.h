@@ -107,7 +107,7 @@ public:
 
     void on_disconnection(std::error_code &ec) override;
 
-    void register_strings(StringPool &pool) override;
+    [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
 
     bool cancel_pending_urb(std::uint32_t unlink_seqnum) override;
 

@@ -43,8 +43,9 @@ void UacAudioControlHandler::set_config(const UacDeviceConfig &new_config) {
     }
 }
 
-void UacAudioControlHandler::on_setup_interface_handlers() {
+std::error_code UacAudioControlHandler::on_setup_interface_handlers() {
     build_class_descriptor();
+    return {};
 }
 
 void UacAudioControlHandler::set_as_handler(UacAudioStreamingSourceHandler *handler) {
@@ -361,11 +362,12 @@ std::wstring UacAudioStreamingSourceHandler::interface_string_to_register() cons
     return L"Usbipdcpp Microphone";
 }
 
-void UacAudioStreamingSourceHandler::on_setup_interface_handlers() {
+std::error_code UacAudioStreamingSourceHandler::on_setup_interface_handlers() {
     // device_handler 在基类 setup 阶段设置，此时才能拿到设备速度/端点定义；
     // 重新计算包调度参数（构造函数里只能按默认 1ms 估）
     update_packet_bytes();
     build_class_descriptor();
+    return {};
 }
 
 std::vector<std::uint32_t> UacAudioStreamingSourceHandler::supported_sample_rates(const AudioFormatInfo &fmt) const {
@@ -775,8 +777,9 @@ std::wstring UacAudioStreamingSinkHandler::interface_string_to_register() const 
     return L"Usbipdcpp Speaker";
 }
 
-void UacAudioStreamingSinkHandler::on_setup_interface_handlers() {
+std::error_code UacAudioStreamingSinkHandler::on_setup_interface_handlers() {
     build_class_descriptor();
+    return {};
 }
 
 void UacAudioStreamingSinkHandler::build_class_descriptor() {
