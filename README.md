@@ -460,6 +460,37 @@ scheduler driven by an `IsoSchedulerDriver`: PC builds use the built-in
 `VirtualDeviceHandler::set_iso_scheduler_driver` with its own timer/task driver
 and avoid `std::thread` entirely.
 
+#### DCD interrupt → USB task wakeup
+
+`dcd::DcdGadget` owns no thread: `start()`/`stop()`/`poll()` must be called from
+the same USB task, while the controller interrupt only calls `post_*`. Two
+optional hooks in `DcdGadgetOptions` wake that task:
+
+- `notify_from_isr(context)`: called by `post_*` after the event is queued
+  (including queue overflow), in interrupt context. It must be ISR-safe (no
+  blocking, no allocation). On FreeRTOS use `xSemaphoreGiveFromISR` /
+  `vTaskNotifyGiveFromISR`.
+- `notify_task(context)`: called when a device-model completion arrives. It may
+  run in the task/thread that submitted the completion, so use the normal
+  (non-ISR) `xSemaphoreGive` / `vTaskNotifyGive` there.
+
+`poll()` returns true if it processed at least one event or completion;
+`has_pending_work()` tells the task whether more work is queued. Both hooks
+share `notify_context`. Typical loop:
+
+```cpp
+while (!gadget.stop_requested()) {
+    if (!gadget.has_pending_work()) {
+        wait_for_notify();
+    }
+    while (gadget.poll()) {
+    }
+}
+```
+
+The wakeup is latched by a binary semaphore/task notification, so an event
+arriving between `has_pending_work()` and the actual sleep is not lost.
+
 ### 🧩 Extending Functionality
 
 For a complete guide with both implementation approaches and full code examples, see

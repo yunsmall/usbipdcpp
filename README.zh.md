@@ -440,6 +440,35 @@ PC 上默认用内置的 `std::thread` 驱动；RTOS 应用可以调用
 `VirtualDeviceHandler::set_iso_scheduler_driver` 传入自己的定时器/任务驱动，
 完全不用 `std::thread`。
 
+#### DCD 中断 → USB 任务唤醒
+
+`dcd::DcdGadget` 不含线程：`start()`/`stop()`/`poll()` 必须在同一个 USB 任务里
+串行调用，控制器中断只调用 `post_*`。`DcdGadgetOptions` 里的两个可选钩子负责
+把任务从睡眠中叫醒：
+
+- `notify_from_isr(context)`：`post_*` 把事件写进队列后调用（队列溢出也会调用），
+  运行在中断上下文，必须 ISR 安全（禁止阻塞、禁止分配）。FreeRTOS 下用
+  `xSemaphoreGiveFromISR` / `vTaskNotifyGiveFromISR`。
+- `notify_task(context)`：设备模型完成消息到达时调用。它可能在提交完成消息的
+  任务/线程里运行，所以这里用普通（非 ISR）的 `xSemaphoreGive` /
+  `vTaskNotifyGive`。
+
+`poll()` 返回本次是否至少处理了一条事件或完成消息；`has_pending_work()` 用来
+在睡眠前判断是否还有积压。两个钩子共用 `notify_context`。典型循环：
+
+```cpp
+while (!gadget.stop_requested()) {
+    if (!gadget.has_pending_work()) {
+        wait_for_notify();
+    }
+    while (gadget.poll()) {
+    }
+}
+```
+
+二值信号量/任务通知会锁存唤醒，因此 `has_pending_work()` 返回 false 之后、
+真正睡眠之前到达的事件不会丢。
+
 ### 🧩 扩展功能
 
 实现自定义设备完整指南（含两种实现方法与完整代码示例）见 [docs/custom-device.md](docs/custom-device.md)。
