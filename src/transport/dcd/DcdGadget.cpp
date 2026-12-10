@@ -145,6 +145,8 @@ struct EndpointRuntime {
     bool zlp_pending = false;
     /// 等待中的模型传输 id（端点关闭时用来取消）
     std::uint32_t pending_id = 0;
+    /// 等待中的模型传输；槽位由 USB 任务独占
+    PendingTransfer pending;
     /// IN：待发送数据；OUT：接收缓冲
     std::vector<std::uint8_t> buffer;
     /// IN 数据使用 transfer 自身缓冲发送时，handle 必须活到硬件完成
@@ -154,6 +156,20 @@ struct EndpointRuntime {
     /// 设备模型对下一笔 OUT 的精确长度（0 = 由传输层决定）
     std::uint32_t next_out_transfer_length = 0;
 };
+
+/**
+ * @brief 当前线程正在 submit_urb 的 pending 槽
+ *
+ * handler 在 submit_urb 内同步提交完成时，on_transfer_completed 在同一个线程
+ * 能看到这个上下文，直接把完成写回槽位并跳过完成队列和任务通知。异步完成
+ * （设备线程/定时器）走完成队列，语义不受影响。
+ */
+struct InlineSubmitContext {
+    const void *owner = nullptr;
+    PendingTransfer *slot = nullptr;
+};
+
+thread_local InlineSubmitContext inline_submit_context{};
 
 } // namespace
 
@@ -217,10 +233,16 @@ private:
     void submit_out(EndpointRuntime &runtime, std::uint16_t actual_length);
 
     void drain_completions(std::size_t budget);
-    bool take_completed(PendingTransfer &out);
     [[nodiscard]] bool has_ready_completion() const;
     void on_transfer_completed(TransferCompletion &&completion);
     void request_stop();
+
+    /// 找到 id 对应的 pending 槽（控制或数据端点）
+    PendingTransfer *find_pending(std::uint32_t id);
+    /// 同步完成的槽当场处理，处理前先清空槽以便重挂时复用
+    void finish_inline(PendingTransfer &slot);
+    /// 把异步完成按 id 路由到对应的 pending 槽
+    bool route_completion(TransferCompletion &&completion);
 
     void handle_in_completion(PendingTransfer &pending);
     void handle_out_completion(PendingTransfer &pending);
@@ -268,11 +290,14 @@ private:
     /// EP0 控制传输的数据缓冲（OUT 数据阶段与 IN 应答共用）
     std::vector<std::uint8_t> control_buffer_;
 
-    /// 设备模型完成消息可能来自其它线程，必须加锁。
+    /// 设备模型完成消息可能来自其它线程；只保护异步完成队列。
     mutable std::mutex pending_mutex_;
-    /// DCD 每个端点同一时刻最多一笔模型传输，再加 EP0 控制，容量是结构性
-    /// 上界（max_endpoints + 1），不是主机队列深度，不会因主机行为溢出
-    FixedVector<PendingTransfer, config::max_endpoints + 1> pending_;
+    /// 异步完成队列：设备线程/定时器提交的完成先入队，USB 任务按 id 路由。
+    /// 容量是结构性上界（每端点一笔 + EP0），不是主机队列深度。
+    FixedVector<TransferCompletion, config::max_endpoints + 1> async_completions_;
+
+    /// EP0 当前等待完成的模型传输；由 USB 任务独占
+    PendingTransfer control_pending_;
 
     FixedVector<EndpointRuntime, config::max_endpoints> endpoints_;
 };
@@ -329,9 +354,14 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
     pending_set_address_ = false;
     stop_requested_.store(false, std::memory_order_release);
     capabilities_ = ops_.capabilities();
+    control_pending_ = PendingTransfer{};
+    for (auto &runtime: endpoints_) {
+        runtime.pending = PendingTransfer{};
+        runtime.pending_id = 0;
+    }
     {
         std::lock_guard lock(pending_mutex_);
-        pending_.clear();
+        async_completions_.clear();
     }
 
     if (config::dcd_control_bytes != 0) {
@@ -415,8 +445,7 @@ bool DcdGadget::Impl::has_pending_work() const {
 
 bool DcdGadget::Impl::has_ready_completion() const {
     std::lock_guard lock(pending_mutex_);
-    return std::any_of(pending_.begin(), pending_.end(),
-                       [](const PendingTransfer &pending) { return pending.completion_ready; });
+    return !async_completions_.empty();
 }
 
 void DcdGadget::Impl::handle_event(const HardwareEvent &event) {
@@ -529,24 +558,14 @@ void DcdGadget::Impl::handle_ep0_xfer_complete(std::uint8_t address, std::uint16
 
 void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stage,
                                      const std::vector<std::uint8_t> *out_data) {
-    PendingTransfer pending;
-    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
-    pending.endpoint_address = setup.calc_ep0_address();
-    pending.kind = PendingTransfer::Kind::Control;
-    pending.setup = setup;
-    pending.stage = stage;
-    const std::uint32_t id = pending.id;
+    control_pending_ = PendingTransfer{};
+    control_pending_.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    control_pending_.endpoint_address = setup.calc_ep0_address();
+    control_pending_.kind = PendingTransfer::Kind::Control;
+    control_pending_.setup = setup;
+    control_pending_.stage = stage;
+    const std::uint32_t id = control_pending_.id;
     control_pending_id_ = id;
-    {
-        std::lock_guard lock(pending_mutex_);
-        if (!pending_.try_push_back(std::move(pending))) {
-            // 结构性上界（每端点一笔 + EP0）被突破：配置/状态机错误
-            control_pending_id_ = 0;
-            SPDLOG_ERROR("DCD 挂起表已满，无法提交 EP0 控制传输");
-            stop_requested_.store(true, std::memory_order_release);
-            return;
-        }
-    }
 
     TransferRequest request{};
     request.id = id;
@@ -564,8 +583,14 @@ void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stag
             reinterpret_cast<const std::byte *>(data.data()), data.size());
 
     error_code ec;
+    inline_submit_context = {this, &control_pending_};
     device_->handler->submit_urb(request, endpoint, {}, payload, false, {}, ec);
-    if (ec) {
+    inline_submit_context = {};
+    if (!ec) {
+        // 同步完成的控制请求当场推进，不等完成队列
+        finish_inline(control_pending_);
+    }
+    else {
         control_pending_id_ = 0;
         control_phase_ = ControlPhase::Idle;
         remove_pending(id);
@@ -748,20 +773,11 @@ void DcdGadget::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t a
 }
 
 void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
-    PendingTransfer pending;
-    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
-    pending.endpoint_address = runtime.endpoint.address;
-    pending.kind = PendingTransfer::Kind::In;
-    const std::uint32_t id = pending.id;
-    {
-        std::lock_guard lock(pending_mutex_);
-        if (!pending_.try_push_back(std::move(pending))) {
-            SPDLOG_ERROR("DCD 挂起表已满，无法提交端点 0x{:02x} 的 IN 传输",
-                         runtime.endpoint.address);
-            stop_requested_.store(true, std::memory_order_release);
-            return;
-        }
-    }
+    runtime.pending = PendingTransfer{};
+    runtime.pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    runtime.pending.endpoint_address = runtime.endpoint.address;
+    runtime.pending.kind = PendingTransfer::Kind::In;
+    const std::uint32_t id = runtime.pending.id;
     runtime.pending_id = id;
     runtime.waiting_model = true;
 
@@ -797,8 +813,14 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
     }
 
     error_code ec;
+    inline_submit_context = {this, &runtime.pending};
     device_->handler->submit_urb(request, runtime.endpoint, {}, {}, false, iso_descriptors, ec);
-    if (ec) {
+    inline_submit_context = {};
+    if (!ec) {
+        // 同步完成的 IN 当场发出，异步完成留在槽里等完成队列
+        finish_inline(runtime.pending);
+    }
+    else {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
         remove_pending(id);
@@ -807,20 +829,11 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
 }
 
 void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_length) {
-    PendingTransfer pending;
-    pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
-    pending.endpoint_address = runtime.endpoint.address;
-    pending.kind = PendingTransfer::Kind::Out;
-    const std::uint32_t id = pending.id;
-    {
-        std::lock_guard lock(pending_mutex_);
-        if (!pending_.try_push_back(std::move(pending))) {
-            SPDLOG_ERROR("DCD 挂起表已满，无法提交端点 0x{:02x} 的 OUT 传输",
-                         runtime.endpoint.address);
-            stop_requested_.store(true, std::memory_order_release);
-            return;
-        }
-    }
+    runtime.pending = PendingTransfer{};
+    runtime.pending.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+    runtime.pending.endpoint_address = runtime.endpoint.address;
+    runtime.pending.kind = PendingTransfer::Kind::Out;
+    const std::uint32_t id = runtime.pending.id;
     runtime.pending_id = id;
     runtime.waiting_model = true;
 
@@ -853,8 +866,14 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
     const auto payload = std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length);
     error_code ec;
+    inline_submit_context = {this, &runtime.pending};
     device_->handler->submit_urb(request, runtime.endpoint, storage, payload, true, iso_descriptors, ec);
-    if (ec) {
+    inline_submit_context = {};
+    if (!ec) {
+        // 同步完成的 OUT 当场重挂，异步完成留在槽里等完成队列
+        finish_inline(runtime.pending);
+    }
+    else {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
         remove_pending(id);
@@ -864,53 +883,100 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
 }
 
 void DcdGadget::Impl::drain_completions(std::size_t budget) {
-    PendingTransfer completed;
-    while (budget-- > 0 && take_completed(completed)) {
-        switch (completed.kind) {
-            case PendingTransfer::Kind::Control:
-                handle_control_completion(completed);
+    while (budget-- > 0) {
+        TransferCompletion completion;
+        {
+            std::lock_guard lock(pending_mutex_);
+            if (async_completions_.empty()) {
                 break;
-            case PendingTransfer::Kind::In:
-                handle_in_completion(completed);
-                break;
-            case PendingTransfer::Kind::Out:
-                handle_out_completion(completed);
-                break;
+            }
+            completion = std::move(async_completions_.front());
+            async_completions_.erase(async_completions_.begin());
         }
+        route_completion(std::move(completion));
     }
 }
 
-bool DcdGadget::Impl::take_completed(PendingTransfer &out) {
-    std::lock_guard lock(pending_mutex_);
-    const auto it = std::find_if(pending_.begin(), pending_.end(),
-                                 [](const PendingTransfer &pending) { return pending.completion_ready; });
-    if (it == pending_.end()) {
+PendingTransfer *DcdGadget::Impl::find_pending(std::uint32_t id) {
+    if (id == 0) {
+        return nullptr;
+    }
+    if (control_pending_.id == id) {
+        return &control_pending_;
+    }
+    for (auto &runtime: endpoints_) {
+        if (runtime.pending.id == id) {
+            return &runtime.pending;
+        }
+    }
+    return nullptr;
+}
+
+void DcdGadget::Impl::finish_inline(PendingTransfer &slot) {
+    if (!slot.completion_ready) {
+        return;
+    }
+    // 先清空槽再处理：完成处理里的重挂可能马上复用同一个端点槽
+    PendingTransfer pending = std::move(slot);
+    slot = PendingTransfer{};
+    switch (pending.kind) {
+        case PendingTransfer::Kind::Control:
+            handle_control_completion(pending);
+            break;
+        case PendingTransfer::Kind::In:
+            handle_in_completion(pending);
+            break;
+        case PendingTransfer::Kind::Out:
+            handle_out_completion(pending);
+            break;
+    }
+}
+
+bool DcdGadget::Impl::route_completion(TransferCompletion &&completion) {
+    PendingTransfer *slot = find_pending(completion.id);
+    if (slot == nullptr) {
+        // 端点关闭/复位时已取消，完成消息晚到，直接丢弃
         return false;
     }
-    out = std::move(*it);
-    pending_.erase(it);
+    PendingTransfer pending = std::move(*slot);
+    *slot = PendingTransfer{};
+    pending.completion = std::move(completion);
+    pending.completion_ready = true;
+    switch (pending.kind) {
+        case PendingTransfer::Kind::Control:
+            handle_control_completion(pending);
+            break;
+        case PendingTransfer::Kind::In:
+            handle_in_completion(pending);
+            break;
+        case PendingTransfer::Kind::Out:
+            handle_out_completion(pending);
+            break;
+    }
     return true;
 }
 
 void DcdGadget::Impl::on_transfer_completed(TransferCompletion &&completion) {
+    // 同步完成：handler 在 submit_urb 内、同一个线程上提交，直接写回槽位
+    if (inline_submit_context.owner == this && inline_submit_context.slot != nullptr &&
+        inline_submit_context.slot->id == completion.id) {
+        inline_submit_context.slot->completion = std::move(completion);
+        inline_submit_context.slot->completion_ready = true;
+        return;
+    }
+
     bool notify = false;
     {
         std::lock_guard lock(pending_mutex_);
-        const auto it = std::find_if(pending_.begin(), pending_.end(),
-                                     [&completion](const PendingTransfer &pending) {
-                                         return pending.id == completion.id;
-                                     });
-        if (it == pending_.end()) {
-            // 端点关闭/复位时已取消，完成消息晚到，直接丢弃
+        // 队列非空说明 USB 任务已经被通知过，合并这次通知
+        notify = async_completions_.empty();
+        if (!async_completions_.try_push_back(std::move(completion))) {
+            SPDLOG_ERROR("DCD 完成队列已满，丢弃完成消息");
+            stop_requested_.store(true, std::memory_order_release);
             return;
         }
-        it->completion = std::move(completion);
-        it->completion_ready = true;
-        notify = options_.notify_task != nullptr;
     }
-    // 回调放在锁外：模型可能在其它任务里同步提交完成，这里用任务安全的
-    // 通知（不要在这里用 FreeRTOS 的 ...FromISR 版本）
-    if (notify) {
+    if (notify && options_.notify_task != nullptr) {
         options_.notify_task(options_.notify_context);
     }
 }
@@ -1273,12 +1339,20 @@ void DcdGadget::Impl::update_endpoint_halt(std::uint8_t address, bool halt) {
 
 void DcdGadget::Impl::abort_all_pending() {
     FixedVector<std::uint32_t, config::max_endpoints + 1> ids;
+    if (control_pending_.id != 0) {
+        ids.push_back(control_pending_.id);
+        control_pending_ = PendingTransfer{};
+    }
+    for (auto &runtime: endpoints_) {
+        if (runtime.pending.id != 0) {
+            ids.push_back(runtime.pending.id);
+            runtime.pending = PendingTransfer{};
+            runtime.pending_id = 0;
+        }
+    }
     {
         std::lock_guard lock(pending_mutex_);
-        for (const auto &pending: pending_) {
-            ids.push_back(pending.id);
-        }
-        pending_.clear();
+        async_completions_.clear();
     }
     if (device_ && device_->handler) {
         for (const auto id: ids) {
@@ -1288,11 +1362,17 @@ void DcdGadget::Impl::abort_all_pending() {
 }
 
 void DcdGadget::Impl::remove_pending(std::uint32_t id) {
-    std::lock_guard lock(pending_mutex_);
-    const auto it = std::find_if(pending_.begin(), pending_.end(),
-                                 [id](const PendingTransfer &pending) { return pending.id == id; });
-    if (it != pending_.end()) {
-        pending_.erase(it);
+    // 槽位由 USB 任务独占；晚到的异步完成按 id 匹配不到，会自然丢弃
+    if (control_pending_.id == id) {
+        control_pending_ = PendingTransfer{};
+        return;
+    }
+    for (auto &runtime: endpoints_) {
+        if (runtime.pending.id == id) {
+            runtime.pending = PendingTransfer{};
+            runtime.pending_id = 0;
+            return;
+        }
     }
 }
 
