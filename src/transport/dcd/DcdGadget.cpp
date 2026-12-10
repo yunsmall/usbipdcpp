@@ -125,7 +125,6 @@ struct PendingTransfer {
     Kind kind = Kind::Control;
     SetupPacket setup{};
     ControlStage stage = ControlStage::NoData;
-    bool completion_ready = false;
     TransferCompletion completion;
 };
 
@@ -156,20 +155,6 @@ struct EndpointRuntime {
     /// 设备模型对下一笔 OUT 的精确长度（0 = 由传输层决定）
     std::uint32_t next_out_transfer_length = 0;
 };
-
-/**
- * @brief 当前线程正在 submit_urb 的 pending 槽
- *
- * handler 在 submit_urb 内同步提交完成时，on_transfer_completed 在同一个线程
- * 能看到这个上下文，直接把完成写回槽位并跳过完成队列和任务通知。异步完成
- * （设备线程/定时器）走完成队列，语义不受影响。
- */
-struct InlineSubmitContext {
-    const void *owner = nullptr;
-    PendingTransfer *slot = nullptr;
-};
-
-thread_local InlineSubmitContext inline_submit_context{};
 
 } // namespace
 
@@ -239,8 +224,6 @@ private:
 
     /// 找到 id 对应的 pending 槽（控制或数据端点）
     PendingTransfer *find_pending(std::uint32_t id);
-    /// 同步完成的槽当场处理，处理前先清空槽以便重挂时复用
-    void finish_inline(PendingTransfer &slot);
     /// 把异步完成按 id 路由到对应的 pending 槽
     bool route_completion(TransferCompletion &&completion);
 
@@ -583,14 +566,8 @@ void DcdGadget::Impl::submit_control(const SetupPacket &setup, ControlStage stag
             reinterpret_cast<const std::byte *>(data.data()), data.size());
 
     error_code ec;
-    inline_submit_context = {this, &control_pending_};
     device_->handler->submit_urb(request, endpoint, {}, payload, false, {}, ec);
-    inline_submit_context = {};
-    if (!ec) {
-        // 同步完成的控制请求当场推进，不等完成队列
-        finish_inline(control_pending_);
-    }
-    else {
+    if (ec) {
         control_pending_id_ = 0;
         control_phase_ = ControlPhase::Idle;
         remove_pending(id);
@@ -813,14 +790,8 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
     }
 
     error_code ec;
-    inline_submit_context = {this, &runtime.pending};
     device_->handler->submit_urb(request, runtime.endpoint, {}, {}, false, iso_descriptors, ec);
-    inline_submit_context = {};
-    if (!ec) {
-        // 同步完成的 IN 当场发出，异步完成留在槽里等完成队列
-        finish_inline(runtime.pending);
-    }
-    else {
+    if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
         remove_pending(id);
@@ -866,14 +837,8 @@ void DcdGadget::Impl::submit_out(EndpointRuntime &runtime, std::uint16_t actual_
     const auto payload = std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(runtime.buffer.data()), actual_length);
     error_code ec;
-    inline_submit_context = {this, &runtime.pending};
     device_->handler->submit_urb(request, runtime.endpoint, storage, payload, true, iso_descriptors, ec);
-    inline_submit_context = {};
-    if (!ec) {
-        // 同步完成的 OUT 当场重挂，异步完成留在槽里等完成队列
-        finish_inline(runtime.pending);
-    }
-    else {
+    if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
         remove_pending(id);
@@ -912,26 +877,6 @@ PendingTransfer *DcdGadget::Impl::find_pending(std::uint32_t id) {
     return nullptr;
 }
 
-void DcdGadget::Impl::finish_inline(PendingTransfer &slot) {
-    if (!slot.completion_ready) {
-        return;
-    }
-    // 先清空槽再处理：完成处理里的重挂可能马上复用同一个端点槽
-    PendingTransfer pending = std::move(slot);
-    slot = PendingTransfer{};
-    switch (pending.kind) {
-        case PendingTransfer::Kind::Control:
-            handle_control_completion(pending);
-            break;
-        case PendingTransfer::Kind::In:
-            handle_in_completion(pending);
-            break;
-        case PendingTransfer::Kind::Out:
-            handle_out_completion(pending);
-            break;
-    }
-}
-
 bool DcdGadget::Impl::route_completion(TransferCompletion &&completion) {
     PendingTransfer *slot = find_pending(completion.id);
     if (slot == nullptr) {
@@ -941,7 +886,6 @@ bool DcdGadget::Impl::route_completion(TransferCompletion &&completion) {
     PendingTransfer pending = std::move(*slot);
     *slot = PendingTransfer{};
     pending.completion = std::move(completion);
-    pending.completion_ready = true;
     switch (pending.kind) {
         case PendingTransfer::Kind::Control:
             handle_control_completion(pending);
@@ -957,14 +901,6 @@ bool DcdGadget::Impl::route_completion(TransferCompletion &&completion) {
 }
 
 void DcdGadget::Impl::on_transfer_completed(TransferCompletion &&completion) {
-    // 同步完成：handler 在 submit_urb 内、同一个线程上提交，直接写回槽位
-    if (inline_submit_context.owner == this && inline_submit_context.slot != nullptr &&
-        inline_submit_context.slot->id == completion.id) {
-        inline_submit_context.slot->completion = std::move(completion);
-        inline_submit_context.slot->completion_ready = true;
-        return;
-    }
-
     bool notify = false;
     {
         std::lock_guard lock(pending_mutex_);
