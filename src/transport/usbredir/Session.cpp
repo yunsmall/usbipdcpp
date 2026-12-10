@@ -1485,6 +1485,13 @@ void Session::stop_iso_stream(std::uint8_t endpoint, bool send_status, std::uint
     }
     stream->cv.notify_all();
     cancel_iso_stream_contexts(stream);
+
+    // 先回状态再等 worker：worker 可能短暂卡在写线程/parser 锁后面，主机
+    // 不应为了一个停止确认一直等到它退出；协议允许停止后仍有在途包
+    if (send_status) {
+        send_iso_stream_status(id, endpoint, usb_redir_success);
+    }
+
     if (stream->worker.joinable()) {
         stream->worker.join();
     }
@@ -1496,10 +1503,6 @@ void Session::stop_iso_stream(std::uint8_t endpoint, bool send_status, std::uint
         stream->out_descriptors.clear();
         stream->out_packet_count = 0;
         stream->drop_packets = 0;
-    }
-
-    if (send_status) {
-        send_iso_stream_status(id, endpoint, usb_redir_success);
     }
 }
 

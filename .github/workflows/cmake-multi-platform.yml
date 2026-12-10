@@ -162,9 +162,10 @@ jobs:
         if: runner.os != 'Linux'
         run: cmake --build build --config Release --parallel
 
+      # --timeout 防止个别生命周期测试偶发挂起时把 job 拖到 GitHub 的 6 小时上限
       - name: Test
         working-directory: build
-        run: ctest --build-config Release --output-on-failure
+        run: ctest --build-config Release --timeout 120 --output-on-failure
 
       # ======== 高频稳定性测试 ========
       # 线程竞争、停止流程等偶发 bug 单次运行无法暴露（本地曾出现第 1303 次

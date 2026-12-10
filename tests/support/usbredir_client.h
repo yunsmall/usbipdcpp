@@ -95,7 +95,8 @@ public:
                                              std::uint8_t pkts_per_urb,
                                              std::uint8_t no_urbs,
                                              int timeout_ms = 3000);
-    std::optional<Response> stop_iso_stream(std::uint8_t endpoint, int timeout_ms = 3000);
+    // 停止要等 worker 退出；2 核 CI runner 上可能超过 3s，给足余量
+    std::optional<Response> stop_iso_stream(std::uint8_t endpoint, int timeout_ms = 10000);
     /// 发一个 OUT 等时包（等时流模型下主机不期待逐包应答）
     void send_iso_out(std::uint8_t endpoint, std::span<const std::uint8_t> data);
     /// 从流队列取一个设备推上来的 IN 等时包
