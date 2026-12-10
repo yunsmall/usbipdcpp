@@ -96,6 +96,10 @@ public:
         return overflowed_.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] bool has_data() const noexcept {
+        return head_.load(std::memory_order_acquire) != tail_.load(std::memory_order_acquire);
+    }
+
     void reset_overflow() noexcept {
         overflowed_.store(false, std::memory_order_release);
     }
@@ -173,7 +177,8 @@ public:
         return *device_;
     }
 
-    void poll();
+    bool poll();
+    [[nodiscard]] bool has_pending_work() const;
     void post_setup(const std::uint8_t *setup_bytes);
     void post_xfer_complete(std::uint8_t address, std::uint16_t actual_length, std::int32_t status);
     void post_bus_reset(UsbSpeed speed);
@@ -194,6 +199,8 @@ private:
     };
 
     void handle_event(const HardwareEvent &event);
+    /// 中断里把事件写进队列并触发唤醒钩子（包括溢出场景）
+    void enqueue(const HardwareEvent &event);
     void handle_setup(const std::uint8_t *setup_bytes);
     void handle_ep0_xfer_complete(std::uint8_t address, std::uint16_t actual_length, std::int32_t status);
     void handle_xfer_complete(std::uint8_t address, std::uint16_t actual_length, std::int32_t status);
@@ -211,6 +218,7 @@ private:
 
     void drain_completions(std::size_t budget);
     bool take_completed(PendingTransfer &out);
+    [[nodiscard]] bool has_ready_completion() const;
     void on_transfer_completed(TransferCompletion &&completion);
     void request_stop();
 
@@ -261,7 +269,7 @@ private:
     std::vector<std::uint8_t> control_buffer_;
 
     /// 设备模型完成消息可能来自其它线程，必须加锁。
-    std::mutex pending_mutex_;
+    mutable std::mutex pending_mutex_;
     /// DCD 每个端点同一时刻最多一笔模型传输，再加 EP0 控制，容量是结构性
     /// 上界（max_endpoints + 1），不是主机队列深度，不会因主机行为溢出
     FixedVector<PendingTransfer, config::max_endpoints + 1> pending_;
@@ -373,9 +381,9 @@ void DcdGadget::Impl::stop() {
     }
 }
 
-void DcdGadget::Impl::poll() {
+bool DcdGadget::Impl::poll() {
     if (!started_.load(std::memory_order_acquire)) {
-        return;
+        return false;
     }
     if (queue_.overflowed() && !overflow_reported_) {
         overflow_reported_ = true;
@@ -383,14 +391,32 @@ void DcdGadget::Impl::poll() {
         stop_requested_.store(true, std::memory_order_release);
     }
 
+    bool worked = false;
     HardwareEvent event;
     for (std::size_t i = 0; i < options_.max_events_per_poll; ++i) {
         if (!queue_.pop(event)) {
             break;
         }
+        worked = true;
         handle_event(event);
     }
-    drain_completions(options_.max_completions_per_poll);
+    // 处理事件时可能同步提交模型传输并立即拿到完成消息；先看一眼再决定
+    // 要不要进入完成队列，避免空转加锁
+    if (has_ready_completion()) {
+        drain_completions(options_.max_completions_per_poll);
+        worked = true;
+    }
+    return worked;
+}
+
+bool DcdGadget::Impl::has_pending_work() const {
+    return queue_.has_data() || has_ready_completion();
+}
+
+bool DcdGadget::Impl::has_ready_completion() const {
+    std::lock_guard lock(pending_mutex_);
+    return std::any_of(pending_.begin(), pending_.end(),
+                       [](const PendingTransfer &pending) { return pending.completion_ready; });
 }
 
 void DcdGadget::Impl::handle_event(const HardwareEvent &event) {
@@ -867,17 +893,26 @@ bool DcdGadget::Impl::take_completed(PendingTransfer &out) {
 }
 
 void DcdGadget::Impl::on_transfer_completed(TransferCompletion &&completion) {
-    std::lock_guard lock(pending_mutex_);
-    const auto it = std::find_if(pending_.begin(), pending_.end(),
-                                 [&completion](const PendingTransfer &pending) {
-                                     return pending.id == completion.id;
-                                 });
-    if (it == pending_.end()) {
-        // 端点关闭/复位时已取消，完成消息晚到，直接丢弃
-        return;
+    bool notify = false;
+    {
+        std::lock_guard lock(pending_mutex_);
+        const auto it = std::find_if(pending_.begin(), pending_.end(),
+                                     [&completion](const PendingTransfer &pending) {
+                                         return pending.id == completion.id;
+                                     });
+        if (it == pending_.end()) {
+            // 端点关闭/复位时已取消，完成消息晚到，直接丢弃
+            return;
+        }
+        it->completion = std::move(completion);
+        it->completion_ready = true;
+        notify = options_.notify_task != nullptr;
     }
-    it->completion = std::move(completion);
-    it->completion_ready = true;
+    // 回调放在锁外：模型可能在其它任务里同步提交完成，这里用任务安全的
+    // 通知（不要在这里用 FreeRTOS 的 ...FromISR 版本）
+    if (notify) {
+        options_.notify_task(options_.notify_context);
+    }
 }
 
 void DcdGadget::Impl::request_stop() {
@@ -1271,6 +1306,14 @@ void DcdGadget::Impl::reset_to_default() {
     pending_set_address_ = false;
 }
 
+void DcdGadget::Impl::enqueue(const HardwareEvent &event) {
+    queue_.push(event);
+    // 溢出时也要通知：任务醒来后 poll() 会看到 overflowed 并置停止标志
+    if (options_.notify_from_isr) {
+        options_.notify_from_isr(options_.notify_context);
+    }
+}
+
 void DcdGadget::Impl::post_setup(const std::uint8_t *setup_bytes) {
     if (!started_.load(std::memory_order_acquire)) {
         return;
@@ -1278,7 +1321,7 @@ void DcdGadget::Impl::post_setup(const std::uint8_t *setup_bytes) {
     HardwareEvent event;
     event.type = HardwareEvent::Type::Setup;
     std::memcpy(event.setup, setup_bytes, sizeof(event.setup));
-    queue_.push(event);
+    enqueue(event);
 }
 
 void DcdGadget::Impl::post_xfer_complete(std::uint8_t address, std::uint16_t actual_length,
@@ -1291,7 +1334,7 @@ void DcdGadget::Impl::post_xfer_complete(std::uint8_t address, std::uint16_t act
     event.address = address;
     event.length = actual_length;
     event.status = status;
-    queue_.push(event);
+    enqueue(event);
 }
 
 void DcdGadget::Impl::post_bus_reset(UsbSpeed speed) {
@@ -1301,7 +1344,7 @@ void DcdGadget::Impl::post_bus_reset(UsbSpeed speed) {
     HardwareEvent event;
     event.type = HardwareEvent::Type::BusReset;
     event.speed = static_cast<std::uint8_t>(speed);
-    queue_.push(event);
+    enqueue(event);
 }
 
 void DcdGadget::Impl::post_suspend() {
@@ -1310,7 +1353,7 @@ void DcdGadget::Impl::post_suspend() {
     }
     HardwareEvent event;
     event.type = HardwareEvent::Type::Suspend;
-    queue_.push(event);
+    enqueue(event);
 }
 
 void DcdGadget::Impl::post_resume() {
@@ -1319,7 +1362,7 @@ void DcdGadget::Impl::post_resume() {
     }
     HardwareEvent event;
     event.type = HardwareEvent::Type::Resume;
-    queue_.push(event);
+    enqueue(event);
 }
 
 void DcdGadget::Impl::post_unplug() {
@@ -1328,7 +1371,7 @@ void DcdGadget::Impl::post_unplug() {
     }
     HardwareEvent event;
     event.type = HardwareEvent::Type::Unplug;
-    queue_.push(event);
+    enqueue(event);
 }
 
 // ========== 公开接口：全部转发到 Impl ==========
@@ -1359,8 +1402,12 @@ const UsbDevice &DcdGadget::device() const noexcept {
     return impl_->device();
 }
 
-void DcdGadget::poll() {
-    impl_->poll();
+bool DcdGadget::poll() {
+    return impl_->poll();
+}
+
+bool DcdGadget::has_pending_work() const {
+    return impl_->has_pending_work();
 }
 
 bool DcdGadget::overflowed() const noexcept {

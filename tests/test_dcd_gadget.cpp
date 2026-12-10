@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <span>
@@ -1027,6 +1028,61 @@ TEST(TestDcdGadget, CustomEventQueueCapacityIsHonored) {
     fixture.poll();
     EXPECT_TRUE(fixture.gadget->stop_requested());
 }
+
+TEST(TestDcdGadget, IsrNotifyRunsEvenWhenQueueOverflows) {
+    std::atomic<int> notified{0};
+    DcdGadgetOptions options{};
+    options.event_queue_capacity = 2;
+    options.notify_from_isr = [](void *context) noexcept {
+        static_cast<std::atomic<int> *>(context)->fetch_add(1, std::memory_order_relaxed);
+    };
+    options.notify_context = &notified;
+
+    DcdFixture fixture(true, false, {}, options);
+    ASSERT_FALSE(fixture.ec);
+    EXPECT_EQ(notified.load(std::memory_order_relaxed), 0);
+
+    // 容量 2、留一个空位：第 2 个事件起溢出，但每次 post 都要唤醒任务，
+    // 否则任务睡着时看不到 overflow 导致的停止请求
+    for (int i = 0; i < 3; ++i) {
+        fixture.gadget->post_suspend();
+    }
+    EXPECT_EQ(notified.load(std::memory_order_relaxed), 3);
+    EXPECT_TRUE(fixture.gadget->overflowed());
+
+    fixture.poll();
+    EXPECT_TRUE(fixture.gadget->stop_requested());
+}
+
+TEST(TestDcdGadget, PollReportsProgressAndPendingWork) {
+    DcdFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    EXPECT_FALSE(fixture.gadget->has_pending_work());
+
+    fixture.gadget->post_suspend();
+    EXPECT_TRUE(fixture.gadget->has_pending_work());
+    EXPECT_TRUE(fixture.gadget->poll());
+    EXPECT_FALSE(fixture.gadget->has_pending_work());
+    EXPECT_FALSE(fixture.gadget->poll());
+}
+
+TEST(TestDcdGadget, TaskNotifyRunsOnModelCompletion) {
+    std::atomic<int> notified{0};
+    DcdGadgetOptions options{};
+    options.notify_task = [](void *context) noexcept {
+        static_cast<std::atomic<int> *>(context)->fetch_add(1, std::memory_order_relaxed);
+    };
+    options.notify_context = &notified;
+
+    DcdFixture fixture(true, false, {}, options);
+    ASSERT_FALSE(fixture.ec);
+
+    // SET_CONFIGURATION 的设备模型完成消息会让任务侧收到通知，任务才知道
+    // 要再调一次 poll() 消费完成消息
+    fixture.configure();
+    EXPECT_GT(notified.load(std::memory_order_relaxed), 0);
+}
+
 
 TEST(TestDcdGadget, EventsPostedBeforeStartAreIgnored) {
     auto device = make_pipe_device();

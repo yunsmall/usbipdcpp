@@ -28,6 +28,28 @@ struct DcdGadgetOptions {
     std::size_t max_events_per_poll = 16;
     /// 每次 poll 最多处理的设备模型完成消息数
     std::size_t max_completions_per_poll = 16;
+
+    /**
+     * @brief 中断里投递事件后调用的唤醒钩子
+     *
+     * 在 post_*（setup、传输完成、总线复位等）把事件写进队列之后调用，
+     * 用来唤醒等待中的 USB 任务。回调运行在中断上下文，必须 ISR 安全：
+     * 禁止阻塞、禁止分配内存；队列溢出时也会调用，让任务醒来看到
+     * stop_requested()。
+     */
+    void (*notify_from_isr)(void *context) noexcept = nullptr;
+
+    /**
+     * @brief 设备模型完成消息到达时调用的唤醒钩子
+     *
+     * 设备模型可能在其他任务/线程里提交完成消息，此时该回调在提交线程
+     * 调用，必须线程安全；如果是 FreeRTOS，这里用普通的 xSemaphoreGive /
+     * vTaskNotifyGive，不要用 ...FromISR 版本。
+     */
+    void (*notify_task)(void *context) noexcept = nullptr;
+
+    /// 两个唤醒钩子共用的上下文（一般是任务句柄或信号量指针）
+    void *notify_context = nullptr;
 };
 
 /**
@@ -39,12 +61,16 @@ struct DcdGadgetOptions {
  *
  * 典型用法：
  * @code
- * usbipdcpp::dcd::DcdGadget gadget(device, my_dcd_ops);
+ * usbipdcpp::dcd::DcdGadget gadget(device, my_dcd_ops, options);
  * usbipdcpp::error_code ec;
  * gadget.start(ec);
  * while (!gadget.stop_requested()) {
- *     gadget.poll();
- *     // 在这里睡眠/等待自己的事件，醒来后继续 poll
+ *     if (!gadget.has_pending_work()) {
+ *         wait_for_notify();   // notify_from_isr / notify_task 唤醒
+ *     }
+ *     while (gadget.poll()) {
+ *         // 预算内的事件和完成消息已经处理完
+ *     }
  * }
  * gadget.stop();
  * @endcode
@@ -95,8 +121,19 @@ public:
      *
      * 每次调用最多处理固定数量的事件，避免一个端点持续有数据时霸占任务；
      * 剩余事件留给下一次 poll()。
+     * @return true 表示本次至少处理了一条事件或完成消息；false 表示队列已空
      */
-    void poll();
+    bool poll();
+
+    /**
+     * @brief 是否还有待处理的事件或设备模型完成消息
+     *
+     * 在 USB 任务里、决定要不要睡眠前调用。返回 false 后仍可能有新事件
+     * 从通知钩子塞进来，所以睡眠仍要依赖 notify_from_isr/notify_task 的
+     * 信号（二值信号量或任务通知会锁存，不会丢唤醒）。
+     * @return 有事件或已完成待消费的模型传输时返回 true
+     */
+    [[nodiscard]] bool has_pending_work() const;
 
     /**
      * @brief 事件队列是否发生过溢出
