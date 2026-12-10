@@ -67,7 +67,14 @@ public:
         return 0;
     }
 
-    /// 传输层填完 OUT 数据后设置实际长度（默认实现忽略）
+    /**
+     * @brief 传输层填完 OUT 数据后设置实际长度
+     *
+     * 默认实现忽略。GenericTransferOperator 会据此把内部 payload 缓冲收缩到
+     * 实际收到的字节数，让 handler 直接读 data.size() 时看到真实长度。
+     * @param handle 传输句柄
+     * @param length 实际收到的字节数
+     */
     virtual void set_actual_length(void *handle, std::size_t length) {
         (void) handle;
         (void) length;
@@ -83,11 +90,29 @@ public:
         (void) handle;
         (void) length;
     }
+
+    /**
+     * @brief 返回当前传输的实际长度
+     * @param handle 传输句柄
+     * @return 实际字节数（IN 为设备写入量，OUT 为已接收量）
+     */
     virtual std::size_t get_actual_length(void *handle) = 0;
 
+    /**
+     * @brief 查询传输方向
+     * @param handle 传输句柄
+     * @return true 表示 IN（设备 → 主机），false 表示 OUT
+     */
     virtual bool transfer_is_in(void *handle) = 0;
 
+    /**
+     * @brief 读取一个等时包描述符
+     * @param handle 传输句柄
+     * @param index 包下标，范围 [0, number_of_packets)
+     * @return 对应包的描述符
+     */
     virtual IsoPacketDescriptor get_iso_descriptor(void *handle, int index) = 0;
+
     /**
      * @brief 写入一个等时包描述符
      *
@@ -232,12 +257,21 @@ struct GenericTransfer {
     /// 已经写进 external_data 的字节数（0 = 数据仍在 data 里）
     std::size_t external_length = 0;
 
-    /// 是否绑定了传输层提供的 payload 存储
+    /**
+     * @brief 是否绑定了传输层提供的 payload 存储
+     * @return 外部存储已绑定且已写入数据时返回 true
+     */
     [[nodiscard]] bool has_external_payload() const noexcept {
         return external_data != nullptr && external_length > 0;
     }
 
-    /// 当前 payload 的只读视图（外部存储优先，否则用内部 vector）
+    /**
+     * @brief 返回当前 payload 的只读视图
+     *
+     * 外部存储优先，否则用内部 vector；内部 vector 以 data.size() 为准，
+     * 与 handler 直接读 data 的历史语义一致。
+     * @return payload 视图；没有数据时为空
+     */
     [[nodiscard]] std::span<const std::uint8_t> payload_span() const noexcept {
         if (has_external_payload()) {
             return {external_data, external_length};

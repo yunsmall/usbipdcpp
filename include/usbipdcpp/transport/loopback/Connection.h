@@ -120,7 +120,11 @@ private:
     std::unique_ptr<Responder> responder_;
 };
 
-/// 取完成消息里的 IN 数据：与各传输共用的实现，直接复用核心库的版本
+/**
+ * @brief 取完成消息里的 IN 数据
+ *
+ * 与各传输共用的实现，直接复用核心库的版本。
+ */
 using usbipdcpp::read_completion_data;
 
 } // namespace usbipdcpp::loopback

@@ -82,6 +82,8 @@ usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request,
     }
 
     usbipdcpp::error_code ec;
+    // 回环没有硬件端点缓冲，不提供 storage；submit_urb 会把 payload 拷进
+    // operator 自己的 transfer
     device_->handler->submit_urb(request, found->first, {}, payload, false, iso_descriptors, ec);
     return ec;
 }

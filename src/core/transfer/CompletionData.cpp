@@ -36,6 +36,8 @@ std::size_t read_completion_data(TransferCompletion &completion, data_type &out,
             if (iso_descriptors) {
                 iso_descriptors->push_back(iso);
             }
+            // 描述符可能来自不可信主机：越界的包只跳过数据，不丢整笔完成，
+            // 调用方仍能拿到描述符并按自己的策略上报该包失败
             if (iso.offset > buffer.size() || iso.actual_length > buffer.size() - iso.offset) {
                 continue;
             }
@@ -43,6 +45,7 @@ std::size_t read_completion_data(TransferCompletion &completion, data_type &out,
         }
     }
     else {
+        // 非等时传输的实际长度可能小于分配长度（短包），只取有效前缀
         const auto length = std::min<std::size_t>(completion.actual_length, buffer.size());
         append(buffer.first(length));
     }

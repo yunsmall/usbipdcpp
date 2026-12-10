@@ -768,6 +768,8 @@ bool Session::submit_transfer(const std::shared_ptr<TransferContext> &context,
                               const UsbEndpoint &endpoint) {
     std::lock_guard lock(submit_mutex_);
     error_code ec;
+    // usbredirparser 的包缓冲只在回调期间有效，且设备模型可能把 transfer
+    // 挂起到稍后完成；这里不绑定外部 storage，由 submit_urb 拷进 transfer
     device_->handler->submit_urb(request, endpoint, {}, payload, false, iso_descriptors, ec);
     if (ec) {
         if (take_context(context->transfer_id) &&

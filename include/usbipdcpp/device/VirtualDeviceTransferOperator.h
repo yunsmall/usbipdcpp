@@ -16,6 +16,11 @@ namespace usbipdcpp::device {
  * request.endpoint（含方向位）路由。路由后 caller 将 leaf op 存入
  * TransferHandle，后续 I/O 操作直接调 leaf op，不再经过本类的 map 查找，
  * 因此无需 handle→operator 映射和锁。
+ *
+ * @warning 本类只做路由：transfer_buffer/payload_offset/set_actual_length/
+ *          payload_received/receive_direct/send_direct 都没有转发到 leaf。
+ *          调用方必须先 get_operator_for_ep() 拿到 leaf，再在 leaf 上分配和
+ *          读写；直接在路由 op 上访问数据会拿到空缓冲或默认空实现。
  */
 class USBIPDCPP_API VirtualDeviceTransferOperator : public TransferOperator {
 public:
