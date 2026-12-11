@@ -281,6 +281,8 @@ private:
     /// 异步完成队列：设备线程/定时器提交的完成先入队，USB 任务按 id 路由。
     /// 容量是结构性上界（每端点一笔 + EP0），不是主机队列深度。
     FixedVector<TransferCompletion, config::max_endpoints + 1> async_completions_;
+    /// 完成队列是否非空：让 poll 的空转路径不必每轮抢 pending_mutex_
+    std::atomic<bool> completions_ready_{false};
 
     /// EP0 当前等待完成的模型传输；由 USB 任务独占
     PendingTransfer control_pending_;
@@ -350,6 +352,7 @@ void DcdGadget::Impl::start(usbipdcpp::error_code &ec) {
     {
         std::lock_guard lock(pending_mutex_);
         async_completions_.clear();
+        completions_ready_.store(false, std::memory_order_release);
     }
 
     if (config::dcd_control_bytes != 0) {
@@ -432,8 +435,8 @@ bool DcdGadget::Impl::has_pending_work() const {
 }
 
 bool DcdGadget::Impl::has_ready_completion() const {
-    std::lock_guard lock(pending_mutex_);
-    return !async_completions_.empty();
+    // 标志在锁内维护；常见路径（没有完成）不需要碰互斥锁
+    return completions_ready_.load(std::memory_order_acquire);
 }
 
 void DcdGadget::Impl::handle_event(const HardwareEvent &event) {
@@ -858,10 +861,14 @@ void DcdGadget::Impl::drain_completions(std::size_t budget) {
         {
             std::lock_guard lock(pending_mutex_);
             if (async_completions_.empty()) {
+                completions_ready_.store(false, std::memory_order_release);
                 break;
             }
             completion = std::move(async_completions_.front());
             async_completions_.erase(async_completions_.begin());
+            if (async_completions_.empty()) {
+                completions_ready_.store(false, std::memory_order_release);
+            }
         }
         route_completion(std::move(completion));
     }
@@ -916,6 +923,7 @@ void DcdGadget::Impl::on_transfer_completed(TransferCompletion &&completion) {
             stop_requested_.store(true, std::memory_order_release);
             return;
         }
+        completions_ready_.store(true, std::memory_order_release);
     }
     if (notify && options_.notify_task != nullptr) {
         options_.notify_task(options_.notify_context);
@@ -1305,6 +1313,7 @@ void DcdGadget::Impl::abort_all_pending() {
     {
         std::lock_guard lock(pending_mutex_);
         async_completions_.clear();
+        completions_ready_.store(false, std::memory_order_release);
     }
     if (device_ && device_->handler) {
         for (const auto id: ids) {
