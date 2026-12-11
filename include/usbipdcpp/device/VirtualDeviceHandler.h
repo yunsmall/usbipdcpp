@@ -10,6 +10,7 @@
 
 #include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/FixedVector.h"
 #include "usbipdcpp/utils/SmallVector.h"
 #include "usbipdcpp/utils/StringPool.h"
@@ -278,7 +279,8 @@ protected:
 
     /// 端点地址 → 接口处理器（setup_interface_handlers 登记，URB 热路径 O(1)）
     [[nodiscard]] VirtualInterfaceHandler *handler_for_endpoint(std::uint8_t ep_address) const {
-        return endpoint_handlers[ep_address];
+        const auto *slot = endpoint_handlers.at(ep_address);
+        return slot != nullptr ? *slot : nullptr;
     }
 
     /// 接口号（bInterfaceNumber）→ 接口处理器（控制请求用，O(1)）
@@ -559,7 +561,7 @@ private:
     /// 每个接口的处理器，下标与 handle_device.interfaces 对齐；持有所有权
     std::vector<std::shared_ptr<VirtualInterfaceHandler>> interface_handlers;
     /// 端点地址 → 处理器（setup 阶段登记，URB 热路径直接下标访问）
-    std::array<VirtualInterfaceHandler *, 256> endpoint_handlers{};
+    EndpointArray<VirtualInterfaceHandler *> endpoint_handlers;
     /// 接口号 → 处理器（标准请求按 wIndex 路由）
     std::array<VirtualInterfaceHandler *, 256> interface_number_handlers{};
 

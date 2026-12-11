@@ -6,8 +6,8 @@
 #include <mutex>
 #include <optional>
 #include <system_error>
-#include <unordered_map>
 
+#include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/core/Interface.h"
@@ -321,7 +321,10 @@ public:
      * @param ep_address 端点地址（含方向位）
      */
     [[nodiscard]] bool is_endpoint_halted(std::uint8_t ep_address) const {
-        return endpoint_halted[ep_address].load(std::memory_order_relaxed);
+        if (!valid_endpoint_address(ep_address)) {
+            return false;
+        }
+        return endpoint_halted[endpoint_slot(ep_address)].load(std::memory_order_relaxed);
     }
 
     /**
@@ -383,10 +386,10 @@ protected:
     VirtualDeviceHandler *device_handler = nullptr;
     std::unique_ptr<TransferOperator> transfer_op_;
 
-    /// 端点 halt 状态（下标 = 端点地址含方向位）。数据面在会话接收线程读、
-    /// 标准请求在同一线程写，但调度线程也可能路径经过 dispatch 之外的检查，
-    /// 用 atomic 避免数据竞争
-    std::array<std::atomic_bool, 256> endpoint_halted{};
+    /// 端点 halt 状态（下标 = 端点号 + 方向位压缩后的 0..31）。数据面在
+    /// 会话接收线程读、标准请求在同一线程写，但调度线程也可能路径经过
+    /// dispatch 之外的检查，用 atomic 避免数据竞争
+    std::array<std::atomic_bool, EndpointArray<bool>::capacity> endpoint_halted{};
 
     /// 接口字符串索引：setup 阶段由 register_strings 分配、sync_string_interface_from 复制，
     /// 导出后只读；0 表示还没登记到设备池

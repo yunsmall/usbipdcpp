@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -100,6 +101,9 @@ public:
 
         auto *op = transfer.get_operator();
         auto *trx = GenericTransfer::from_handle(transfer.get());
+        if (request.is_in()) {
+            saw_external = saw_external || trx->external_data != nullptr;
+        }
         const auto view = trx->payload_span();
         submission.payload.assign(view.begin(), view.end());
 
@@ -138,6 +142,7 @@ public:
 
     data_type in_response;
     std::vector<Submission> submissions;
+    bool saw_external = false;
 };
 
 std::shared_ptr<UsbDevice> make_iso_device(IsoTestHandler **out_handler) {
@@ -338,6 +343,20 @@ public:
                      error_code &ec) override {
         auto *op = transfer.get_operator();
         if (request.is_in()) {
+            auto *trx = GenericTransfer::from_handle(transfer.get());
+            if (trx->external_data != nullptr) {
+                if (!saw_external) {
+                    first_external = trx->external_data;
+                    saw_external = true;
+                }
+                last_external = trx->external_data;
+            }
+            ++in_submissions;
+            if (defer_in) {
+                deferred_request = request;
+                deferred_transfer = std::move(transfer);
+                return;
+            }
             op->set_transfer_data(
                     transfer.get(), std::span<const std::uint8_t>(in_pattern),
                     request.transfer_buffer_length);
@@ -354,14 +373,39 @@ public:
         }
     }
 
+    /// 完成被 defer_in 拦住的那笔 IN；之后恢复立即完成
+    void finish_deferred() {
+        if (!deferred_transfer) {
+            return;
+        }
+        auto transfer = std::move(*deferred_transfer);
+        deferred_transfer.reset();
+        const auto request = *deferred_request;
+        deferred_request.reset();
+        auto *op = transfer.get_operator();
+        op->set_transfer_data(transfer.get(), std::span<const std::uint8_t>(in_pattern),
+                              request.transfer_buffer_length);
+        const auto actual = static_cast<std::uint32_t>(op->get_actual_length(transfer.get()));
+        responder->submit(TransferCompletion::with_transfer(
+                request.id, 0, actual, std::move(transfer)));
+    }
+
     std::vector<std::uint8_t> in_pattern = {0xDE, 0xAD, 0xBE, 0xEF};
     std::vector<std::uint8_t> out_data;
+    bool defer_in = false;
+    std::uint64_t in_submissions = 0;
+    bool saw_external = false;
+    std::uint8_t *first_external = nullptr;
+    std::uint8_t *last_external = nullptr;
+    std::optional<TransferRequest> deferred_request;
+    std::optional<TransferHandle> deferred_transfer;
 };
 
-std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler **out_handler) {
+std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler **out_handler,
+                                                     std::uint8_t attributes = 0x02) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
-            UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
-            UsbEndpoint{.address = 0x02, .attributes = 0x02, .max_packet_size = 64, .interval = 0},
+            UsbEndpoint{.address = 0x81, .attributes = attributes, .max_packet_size = 64, .interval = 0},
+            UsbEndpoint{.address = 0x02, .attributes = attributes, .max_packet_size = 64, .interval = 0},
     }};
     std::vector<UsbInterface> interfaces = {
             UsbInterface{
@@ -395,8 +439,8 @@ std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler 
 }
 
 struct PayloadProbeFixture {
-    PayloadProbeFixture() {
-        device = make_payload_probe_device(&handler);
+    explicit PayloadProbeFixture(std::uint8_t attributes = 0x02) {
+        device = make_payload_probe_device(&handler, attributes);
         gadget = std::make_unique<DcdGadget>(device, ops);
         ops.gadget = gadget.get();
         gadget->start(ec);
@@ -1336,6 +1380,16 @@ TEST(TestDcdGadget, IsoInSubmitsOnePacketPerFrame) {
     EXPECT_FALSE(fixture.gadget->stop_requested());
 }
 
+TEST(TestDcdGadget, IsoInDoesNotBindExternalStorage) {
+    IsoDcdFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.handler->in_response = {1, 2, 3, 4};
+    fixture.configure();
+
+    // ISO handler 直接操作 transfer 内部缓冲和等时描述符，不能绑端点缓冲
+    EXPECT_FALSE(fixture.handler->saw_external);
+}
+
 TEST(TestDcdGadget, IsoInFullPacketDoesNotAppendZlp) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
@@ -1627,6 +1681,78 @@ TEST(TestDcdGadget, InSendsDeviceDataFromTransferBuffer) {
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
+}
+
+TEST(TestDcdGadget, InUsesEndpointBufferAndShortLength) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    EXPECT_TRUE(fixture.handler->saw_external);
+    EXPECT_NE(fixture.handler->first_external, nullptr);
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    // 模型只回了 4 字节：DCD 只发实际长度，不把 64 字节请求缓冲整块发出去
+    EXPECT_EQ(fixture.ops.xfers[index].length, 4);
+    EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
+}
+
+TEST(TestDcdGadget, InEndpointBufferIsReusedAcrossRequests) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    // 手动完成两轮硬件 IN，让 DCD 连续重挂；端点缓冲必须复用同一块内存
+    for (int i = 0; i < 2; ++i) {
+        const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
+        ASSERT_NE(index, std::string::npos);
+        fixture.ops.gadget->post_xfer_complete(0x81, fixture.ops.xfers[index].length, 0);
+        fixture.poll();
+    }
+    EXPECT_GE(fixture.handler->in_submissions, 3u);
+    EXPECT_EQ(fixture.handler->first_external, fixture.handler->last_external);
+}
+
+TEST(TestDcdGadget, DeferredInCompletionUsesEndpointBuffer) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.handler->defer_in = true;
+    fixture.configure();
+
+    EXPECT_EQ(fixture.handler->in_submissions, 1u);
+    EXPECT_EQ(find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data)),
+              std::string::npos);
+
+    fixture.handler->defer_in = false;
+    fixture.handler->finish_deferred();
+    fixture.poll();
+
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
+}
+
+TEST(TestDcdGadget, InZeroLengthResponseProducesZlp) {
+    PayloadProbeFixture fixture;
+    ASSERT_FALSE(fixture.ec);
+    fixture.handler->in_pattern.clear();
+    fixture.configure();
+
+    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Zlp));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(fixture.ops.xfers[index].length, 0);
+    EXPECT_TRUE(fixture.ops.xfers[index].data.empty());
+}
+
+TEST(TestDcdGadget, InterruptInAlsoUsesEndpointBuffer) {
+    PayloadProbeFixture fixture(static_cast<std::uint8_t>(EndpointAttributes::Interrupt));
+    ASSERT_FALSE(fixture.ec);
+    fixture.configure();
+
+    EXPECT_TRUE(fixture.handler->saw_external);
     const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);

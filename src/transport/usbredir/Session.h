@@ -16,6 +16,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 
 namespace usbipdcpp::usbredir::detail {
 
@@ -201,9 +202,9 @@ private:
     std::atomic<std::uint32_t> next_transfer_id_{1};
 
     std::mutex streams_mutex_;
-    std::unordered_map<std::uint8_t, std::shared_ptr<InterruptStream>> streams_;
+    EndpointArray<std::shared_ptr<InterruptStream>> streams_;
     /// 等时流按端点登记；与中断流共用 streams_mutex_
-    std::unordered_map<std::uint8_t, std::shared_ptr<IsoStream>> iso_streams_;
+    EndpointArray<std::shared_ptr<IsoStream>> iso_streams_;
 };
 
 } // namespace usbipdcpp::usbredir::detail

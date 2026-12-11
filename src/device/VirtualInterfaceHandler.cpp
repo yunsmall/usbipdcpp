@@ -133,7 +133,7 @@ void VirtualInterfaceHandler::reset_endpoint_halt_state() {
     // 即使配置/接口与当前相同。遍历所有 alternate setting，避免只清当前 alt
     for (auto &alt: handle_interface.endpoints) {
         for (auto &ep: alt) {
-            endpoint_halted[ep.address].store(false, std::memory_order_relaxed);
+            endpoint_halted[endpoint_slot(ep.address)].store(false, std::memory_order_relaxed);
         }
     }
 }
@@ -143,7 +143,7 @@ void VirtualInterfaceHandler::request_endpoint_set_feature(std::uint16_t feature
     // 控制端点（0x00/0x80）与等时端点不实现 Halt，按规范回 STALL
     if (feature_selector == SetupPacket::USB_ENDPOINT_HALT &&
         find_haltable_endpoint(handle_interface, ep_address)) {
-        endpoint_halted[ep_address].store(true, std::memory_order_relaxed);
+        endpoint_halted[endpoint_slot(ep_address)].store(true, std::memory_order_relaxed);
         *p_status = 0;
         return;
     }
@@ -154,7 +154,7 @@ void VirtualInterfaceHandler::request_endpoint_clear_feature(std::uint16_t featu
                                                              std::uint8_t ep_address, std::uint32_t *p_status) {
     if (feature_selector == SetupPacket::USB_ENDPOINT_HALT &&
         find_haltable_endpoint(handle_interface, ep_address)) {
-        endpoint_halted[ep_address].store(false, std::memory_order_relaxed);
+        endpoint_halted[endpoint_slot(ep_address)].store(false, std::memory_order_relaxed);
         *p_status = 0;
         return;
     }

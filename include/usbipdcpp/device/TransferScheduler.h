@@ -6,12 +6,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/SmallVector.h"
 
 namespace usbipdcpp {
@@ -289,7 +290,7 @@ private:
     void wake_locked(std::chrono::steady_clock::time_point candidate);
 
     mutable std::mutex mutex;
-    std::unordered_map<std::uint8_t, EndpointState> endpoints;
+    SparseEndpointMap<EndpointState, config::max_endpoints> endpoints;
     // 设备总线速度：端点事务间隔按它推导（高速 125µs×2^(bInterval-1) 等）
     UsbSpeed speed;
     bool started = false;

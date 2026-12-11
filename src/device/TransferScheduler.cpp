@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <spdlog/spdlog.h>
+
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
@@ -97,16 +99,20 @@ void TransferScheduler::submit(TransferResponder &responder, const UsbEndpoint &
         if (!started)
             return;
 
-        auto &state = endpoints[ep.address];
-        bool queue_was_empty = state.queue.empty();
-        state.queue.push_back(PendingUrb{{}, std::move(processor), {}, ep, type, seqnum, data_duration,
-                                         std::move(transfer), &responder});
+        auto *state = endpoints.emplace(ep.address);
+        if (state == nullptr) {
+            SPDLOG_ERROR("调度器端点表已满或端点地址非法：0x{:02x}", ep.address);
+            return;
+        }
+        bool queue_was_empty = state->queue.empty();
+        state->queue.push_back(PendingUrb{{}, std::move(processor), {}, ep, type, seqnum, data_duration,
+                                          std::move(transfer), &responder});
         // 成为队头即定死服务时刻（自持链）；processing 中只算不排期
         //（放行后 on_urb_done 唤醒）。只有新队头才可能让 deadline 提前
         if (queue_was_empty) {
-            arm_next(ep.address, state);
-            if (!state.processing)
-                wake_locked(state.queue.front().service_time);
+            arm_next(ep.address, *state);
+            if (!state->processing)
+                wake_locked(state->queue.front().service_time);
         }
     }
 }
@@ -143,7 +149,11 @@ void TransferScheduler::submit(TransferResponder &responder, std::uint8_t ep_add
         if (!started)
             return;
 
-        auto &state = endpoints[ep_address];
+        auto *state = endpoints.emplace(ep_address);
+        if (state == nullptr) {
+            SPDLOG_ERROR("调度器端点表已满或端点地址非法：0x{:02x}", ep_address);
+            return;
+        }
         // 等时延迟：显式数据时长优先（跟随主机数据量，允许负值 = 提前响应，
         // 收流速率闭环用），否则按包数×间隔。
         // bulk/interrupt：服务时刻对齐帧边界（arm_next 里做，delay 不用）
@@ -153,14 +163,14 @@ void TransferScheduler::submit(TransferResponder &responder, std::uint8_t ep_add
                                         : interval * num_iso_packets)
                              : std::chrono::microseconds::zero();
         auto seqnum = submit.id;
-        bool queue_was_empty = state.queue.empty();
-        state.queue.push_back(PendingUrb{{}, {}, std::move(submit), UsbEndpoint{}, type, seqnum, delay, {}, &responder});
+        bool queue_was_empty = state->queue.empty();
+        state->queue.push_back(PendingUrb{{}, {}, std::move(submit), UsbEndpoint{}, type, seqnum, delay, {}, &responder});
         // 成为队头即定死服务时刻（自持链）；processing 中只算不排期
         //（放行后 on_urb_done 唤醒）
         if (queue_was_empty) {
-            arm_next(ep_address, state);
-            if (!state.processing)
-                wake_locked(state.queue.front().service_time);
+            arm_next(ep_address, *state);
+            if (!state->processing)
+                wake_locked(state->queue.front().service_time);
         }
     }
 }
@@ -171,27 +181,28 @@ void TransferScheduler::on_urb_done(std::uint8_t ep_address, std::uint32_t seqnu
         // stop 之后（队列已清）到达的上报：忽略
         if (!started)
             return;
-        auto it = endpoints.find(ep_address);
-        if (it == endpoints.end())
+        auto *state = endpoints.find(ep_address);
+        if (state == nullptr)
             return;
-        auto &state = it->second;
         // seqnum 校验：须匹配处理中的 URB（处理器完成收尾后的重复上报被忽略）
-        if (!state.processing || state.processing_seqnum != seqnum)
+        if (!state->processing || state->processing_seqnum != seqnum)
             return;
         // 只放行不重算：下一个 URB 的服务时刻在提交时已定死（自持链），
         // 处理耗时/驱动唤醒延迟不进入节奏。处理慢（链时刻已过）时按已过
         // 的 service_time 排期，驱动会立即触发服务
-        state.processing = false;
-        state.processing_seqnum = 0;
+        state->processing = false;
+        state->processing_seqnum = 0;
         // 放行后队头可能已到期：唤醒驱动（队列空则无服务项，不必唤醒）
-        if (!state.queue.empty())
-            wake_locked(state.queue.front().service_time);
+        if (!state->queue.empty())
+            wake_locked(state->queue.front().service_time);
     }
 }
 
 bool TransferScheduler::cancel(std::uint32_t seqnum) {
     std::lock_guard lock(mutex);
-    for (auto &[ep, state] : endpoints) {
+    for (auto &entry : endpoints.entries()) {
+        auto &state = entry.value;
+        const auto ep = entry.address;
         // 已交给处理器（处理中）的 URB 取消不了
         if (state.processing && state.processing_seqnum == seqnum)
             return false;
@@ -240,7 +251,8 @@ std::chrono::microseconds TransferScheduler::endpoint_interval(const UsbEndpoint
 std::optional<std::chrono::steady_clock::time_point> TransferScheduler::next_deadline() const {
     std::lock_guard lock(mutex);
     auto next = std::chrono::steady_clock::time_point::max();
-    for (const auto &[ep, state]: endpoints) {
+    for (const auto &entry: endpoints.entries()) {
+        const auto &state = entry.value;
         // 处理中（等待 on_urb_done）或队列空：不参与排期
         if (state.processing || state.queue.empty())
             continue;
@@ -270,7 +282,9 @@ std::optional<std::chrono::steady_clock::time_point> TransferScheduler::poll(
         // 服务所有到期的队头 URB（每端点至多一个：处理中的端点跳过；
         // 不同端点可同时到期）。取出队头并标记处理中——同端点下一个
         // URB 必须等 handler 的 on_urb_done 上报后才排期
-        for (auto &[addr, state] : endpoints) {
+        for (auto &entry : endpoints.entries()) {
+            auto &state = entry.value;
+            const auto addr = entry.address;
             if (state.processing || state.queue.empty())
                 continue;
             auto &front = state.queue.front();
@@ -287,7 +301,8 @@ std::optional<std::chrono::steady_clock::time_point> TransferScheduler::poll(
         // 同一把锁内顺便算出下次服务时刻：驱动拿到后直接睡到该时刻，
         // 不必再单独 next_deadline() 加一次锁、扫一遍端点
         auto earliest = std::chrono::steady_clock::time_point::max();
-        for (const auto &[addr, state]: endpoints) {
+        for (const auto &entry: endpoints.entries()) {
+            const auto &state = entry.value;
             if (state.processing || state.queue.empty())
                 continue;
             earliest = std::min(earliest, state.queue.front().service_time);

@@ -9,8 +9,8 @@ using namespace usbipdcpp::device;
 using namespace usbipdcpp;
 
 TransferOperator *VirtualDeviceTransferOperator::get_operator_for_ep(std::uint8_t ep) {
-    auto it = ep_operators_.find(ep);
-    return (it != ep_operators_.end()) ? it->second : &generic_op_;
+    auto *slot = ep_operators_.at(ep);
+    return (slot != nullptr && *slot != nullptr) ? *slot : &generic_op_;
 }
 
 void *VirtualDeviceTransferOperator::alloc_transfer_handle(const TransferRequest &request,

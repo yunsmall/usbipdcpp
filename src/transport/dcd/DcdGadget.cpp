@@ -21,6 +21,7 @@
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/utils/BuildConfig.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/FixedVector.h"
 
 #include "../device_core/DeviceControl.h"
@@ -238,6 +239,8 @@ private:
     void teardown_interface_endpoints(std::uint8_t interface_number);
     void cancel_runtime_transfer(EndpointRuntime &runtime);
     void rebuild_endpoints();
+    /// 重建端点地址 → endpoints_ 下标的索引（增删端点后调用）
+    void rebuild_endpoint_index();
     [[nodiscard]] EndpointRuntime *find_runtime(std::uint8_t address);
 
     void apply_standard_endpoint_changes(const SetupPacket &setup);
@@ -283,6 +286,8 @@ private:
     PendingTransfer control_pending_;
 
     FixedVector<EndpointRuntime, config::max_endpoints> endpoints_;
+    /// 端点地址 → endpoints_ 下标+1（0 = 不存在），避免每笔完成线性扫描
+    std::array<std::uint8_t, EndpointArray<bool>::capacity> endpoint_index_{};
 };
 
 class DcdGadget::Impl::Responder final : public TransferResponder {
@@ -789,8 +794,20 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
         iso_descriptors = std::span<const IsoPacketDescriptor>(&iso_packet, 1);
     }
 
+    // 等时 IN 由模型直接操作 transfer 内部缓冲；块/中断 IN 把端点缓冲作为
+    // 建议存储传下去，operator 接受时模型直接写进 runtime.buffer，省掉每笔
+    // URB 的 vector resize（零填充）和一次拷贝
+    std::span<std::byte> storage;
+    if (!runtime.is_iso) {
+        const auto needed = static_cast<std::size_t>(request.transfer_buffer_length);
+        if (runtime.buffer.size() < needed) {
+            runtime.buffer.resize(needed);
+        }
+        storage = std::span<std::byte>(reinterpret_cast<std::byte *>(runtime.buffer.data()), needed);
+    }
+
     error_code ec;
-    device_->handler->submit_urb(request, runtime.endpoint, {}, {}, false, iso_descriptors, ec);
+    device_->handler->submit_urb(request, runtime.endpoint, storage, {}, false, iso_descriptors, ec);
     if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
@@ -1140,6 +1157,11 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
         runtime.buffer_limit = needed;
         runtime.buffer.reserve(needed);
     }
+    if (!is_iso && binding.endpoint.is_in()) {
+        // IN 数据直接写进端点缓冲：避免 operator 每次分配 transfer 时把
+        // 整块缓冲 resize 成 0，稳态下这块缓冲只增不减
+        runtime.buffer.resize(needed);
+    }
     if (!endpoints_.try_push_back(std::move(runtime))) {
         SPDLOG_ERROR("DCD 端点表已满（上限 {}），无法启用端点 0x{:02x}",
                      config::max_endpoints, binding.endpoint.address);
@@ -1147,6 +1169,7 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
         return;
     }
     EndpointRuntime &raw = endpoints_.back();
+    endpoint_index_[endpoint_slot(raw.endpoint.address)] = static_cast<std::uint8_t>(endpoints_.size());
 
     if (raw.endpoint.is_in()) {
         issue_in(raw);
@@ -1183,6 +1206,7 @@ void DcdGadget::Impl::teardown_all_endpoints() {
         ops_.ep_close_all();
     }
     endpoints_.clear();
+    endpoint_index_.fill(0);
 }
 
 void DcdGadget::Impl::teardown_interface_endpoints(std::uint8_t interface_number) {
@@ -1195,6 +1219,7 @@ void DcdGadget::Impl::teardown_interface_endpoints(std::uint8_t interface_number
         ops_.ep_close(it->endpoint.address);
         it = endpoints_.erase(it);
     }
+    rebuild_endpoint_index();
 }
 
 void DcdGadget::Impl::rebuild_endpoints() {
@@ -1207,12 +1232,20 @@ void DcdGadget::Impl::rebuild_endpoints() {
     }
 }
 
+void DcdGadget::Impl::rebuild_endpoint_index() {
+    endpoint_index_.fill(0);
+    for (std::size_t i = 0; i < endpoints_.size(); ++i) {
+        endpoint_index_[endpoint_slot(endpoints_[i].endpoint.address)] =
+                static_cast<std::uint8_t>(i + 1);
+    }
+}
+
 EndpointRuntime *DcdGadget::Impl::find_runtime(std::uint8_t address) {
-    const auto it = std::find_if(endpoints_.begin(), endpoints_.end(),
-                                 [address](const EndpointRuntime &runtime) {
-                                     return runtime.endpoint.address == address;
-                                 });
-    return it == endpoints_.end() ? nullptr : &*it;
+    if (!valid_endpoint_address(address)) {
+        return nullptr;
+    }
+    const auto index = endpoint_index_[endpoint_slot(address)];
+    return index == 0 ? nullptr : &endpoints_[index - 1];
 }
 
 void DcdGadget::Impl::apply_standard_endpoint_changes(const SetupPacket &setup) {

@@ -3,10 +3,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 
 #include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/core/type.h"
@@ -14,6 +12,7 @@
 #include "usbipdcpp/device/OutTransferChannel.h"
 #include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 
 namespace usbipdcpp::device {
 
@@ -161,12 +160,12 @@ private:
     std::condition_variable out_cv;
     // 每端点 OUT 通道（NAK 背压），键 = 端点地址（含方向位）；控制请求
     // （ep==0）也走这里。挂起的请求由 read() 取走时应答。
-    // shared_ptr：断连时清 map 不能销毁仍在被使用的通道对象
-    std::map<std::uint8_t, std::shared_ptr<OutTransferChannel>> out_channels;
+    // shared_ptr：断连时清表不能销毁仍在被使用的通道对象
+    EndpointArray<std::shared_ptr<OutTransferChannel>> out_channels;
     // 每端点 IN 通道（字节流模式），键 = 端点地址（含方向位）；控制应答
     // （ep==0）也走这里。挂起-应答/阻塞写在通道内部。
-    // shared_ptr：write() 在锁外使用通道，断连清 map 时写者仍持有引用
-    std::unordered_map<std::uint8_t, std::shared_ptr<InByteStreamChannel>> in_channels;
+    // shared_ptr：write() 在锁外使用通道，断连清表时写者仍持有引用
+    EndpointArray<std::shared_ptr<InByteStreamChannel>> in_channels;
     bool disconnected = true;
 
     std::size_t fifo_capacity = 64 * 1024;

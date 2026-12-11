@@ -2,10 +2,10 @@
 
 #include <cstdint>
 #include <system_error>
-#include <unordered_map>
 
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 
 namespace usbipdcpp::device {
 
@@ -14,7 +14,7 @@ namespace usbipdcpp::device {
  *
  * 维护端点→操作器的注册表（ep_operators_），alloc_transfer_handle 按
  * request.endpoint（含方向位）路由。路由后 caller 将 leaf op 存入
- * TransferHandle，后续 I/O 操作直接调 leaf op，不再经过本类的 map 查找，
+ * TransferHandle，后续 I/O 操作直接调 leaf op，不再经过本类的表查找，
  * 因此无需 handle→operator 映射和锁。
  *
  * @warning 本类只做路由：transfer_buffer/payload_offset/set_actual_length/
@@ -33,10 +33,14 @@ public:
      *       这种重复是合法的；只有换成不同操作器才算冲突
      */
     [[nodiscard]] std::error_code register_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
-        auto [it, inserted] = ep_operators_.try_emplace(ep, op);
-        if (!inserted && it->second != op) {
+        auto *slot = ep_operators_.at(ep);
+        if (slot == nullptr) {
+            return make_error_code(ErrorType::INVALID_ARG);
+        }
+        if (*slot != nullptr && *slot != op) {
             return make_error_code(ErrorType::ENDPOINT_CONFLICT);
         }
+        *slot = op;
         return {};
     }
 
@@ -63,7 +67,7 @@ public:
 
 private:
     GenericTransferOperator generic_op_;
-    std::unordered_map<std::uint8_t, TransferOperator *> ep_operators_;
+    EndpointArray<TransferOperator *> ep_operators_;
 };
 
 } // namespace usbipdcpp::device

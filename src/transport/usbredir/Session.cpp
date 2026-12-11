@@ -1221,7 +1221,8 @@ void Session::start_interrupt_stream(std::uint64_t id, std::uint8_t endpoint) {
 
     {
         std::lock_guard lock(streams_mutex_);
-        if (streams_.count(endpoint)) {
+        auto *slot = streams_.at(endpoint);
+        if (slot == nullptr || *slot) {
             usb_redir_interrupt_receiving_status_header reply{};
             reply.endpoint = endpoint;
             reply.status = usb_redir_inval;
@@ -1229,7 +1230,7 @@ void Session::start_interrupt_stream(std::uint64_t id, std::uint8_t endpoint) {
             wake_writer();
             return;
         }
-        streams_[endpoint] = stream;
+        *slot = stream;
         // 在持锁状态下启动 worker：stop_interrupt_stream 也要拿同一把锁，
         // 保证它看到 stream 时 worker 一定已经可 join
         stream->worker = std::thread([this, stream] { stream_worker(stream); });
@@ -1246,8 +1247,8 @@ void Session::stop_interrupt_stream(std::uint8_t endpoint, bool send_status, std
     std::shared_ptr<InterruptStream> stream;
     {
         std::lock_guard lock(streams_mutex_);
-        const auto it = streams_.find(endpoint);
-        if (it == streams_.end()) {
+        auto *slot = streams_.at(endpoint);
+        if (slot == nullptr || !*slot) {
             if (send_status) {
                 usb_redir_interrupt_receiving_status_header reply{};
                 reply.endpoint = endpoint;
@@ -1257,8 +1258,7 @@ void Session::stop_interrupt_stream(std::uint8_t endpoint, bool send_status, std
             }
             return;
         }
-        stream = it->second;
-        streams_.erase(it);
+        stream = std::move(*slot);
     }
 
     stream->stop.store(true, std::memory_order_release);
@@ -1281,11 +1281,12 @@ void Session::stop_all_streams() {
     std::vector<std::shared_ptr<InterruptStream>> streams;
     {
         std::lock_guard lock(streams_mutex_);
-        streams.reserve(streams_.size());
-        for (auto &[endpoint, stream]: streams_) {
-            streams.push_back(std::move(stream));
+        for (auto &stream: streams_.slots()) {
+            if (stream) {
+                streams.push_back(std::move(stream));
+            }
         }
-        streams_.clear();
+        streams_.reset();
     }
     for (auto &stream: streams) {
         stream->stop.store(true, std::memory_order_release);
@@ -1401,11 +1402,8 @@ void Session::cancel_all_contexts() {
 
 std::shared_ptr<Session::IsoStream> Session::find_iso_stream(std::uint8_t endpoint) {
     std::lock_guard lock(streams_mutex_);
-    const auto it = iso_streams_.find(endpoint);
-    if (it == iso_streams_.end()) {
-        return nullptr;
-    }
-    return it->second;
+    auto *slot = iso_streams_.at(endpoint);
+    return (slot != nullptr) ? *slot : nullptr;
 }
 
 void Session::send_iso_stream_status(std::uint64_t id, std::uint8_t endpoint,
@@ -1446,11 +1444,12 @@ void Session::start_iso_stream(std::uint64_t id,
 
     {
         std::lock_guard lock(streams_mutex_);
-        if (iso_streams_.count(header.endpoint)) {
+        auto *slot = iso_streams_.at(header.endpoint);
+        if (slot == nullptr || *slot) {
             send_iso_stream_status(id, header.endpoint, usb_redir_inval);
             return;
         }
-        iso_streams_[header.endpoint] = stream;
+        *slot = stream;
         // 与中断流一致：持锁启动 worker，stop 拿同一把锁能看到可 join 的线程
         if (stream->is_in) {
             stream->worker = std::thread([this, stream] { iso_stream_worker(stream); });
@@ -1466,15 +1465,14 @@ void Session::stop_iso_stream(std::uint8_t endpoint, bool send_status, std::uint
     std::shared_ptr<IsoStream> stream;
     {
         std::lock_guard lock(streams_mutex_);
-        const auto it = iso_streams_.find(endpoint);
-        if (it == iso_streams_.end()) {
+        auto *slot = iso_streams_.at(endpoint);
+        if (slot == nullptr || !*slot) {
             if (send_status) {
                 send_iso_stream_status(id, endpoint, usb_redir_inval);
             }
             return;
         }
-        stream = it->second;
-        iso_streams_.erase(it);
+        stream = std::move(*slot);
     }
 
     // 置 stop 与 worker 的“检查 stop + 登记上下文”用同一把锁串行化，
@@ -1510,11 +1508,12 @@ void Session::stop_all_iso_streams() {
     std::vector<std::shared_ptr<IsoStream>> streams;
     {
         std::lock_guard lock(streams_mutex_);
-        streams.reserve(iso_streams_.size());
-        for (auto &[endpoint, stream]: iso_streams_) {
-            streams.push_back(std::move(stream));
+        for (auto &stream: iso_streams_.slots()) {
+            if (stream) {
+                streams.push_back(std::move(stream));
+            }
         }
-        iso_streams_.clear();
+        iso_streams_.reset();
     }
     for (auto &stream: streams) {
         {

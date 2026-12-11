@@ -192,7 +192,10 @@ bool PipeDeviceHandler::read(PipeXfer &xfer, std::uint32_t timeout_ms) {
     auto take_one = [&]() -> bool {
         // 找到 seqnum 最旧的通道（全局最旧请求）
         OutTransferChannel *oldest = nullptr;
-        for (auto &[ep, ch]: out_channels) {
+        for (auto &ch: out_channels.slots()) {
+            if (!ch) {
+                continue;
+            }
             auto sn = ch->front_seqnum();
             if (!sn) {
                 continue;
@@ -261,27 +264,33 @@ std::size_t PipeDeviceHandler::write(const PipeXfer &xfer, std::uint32_t timeout
 
 std::shared_ptr<InByteStreamChannel> PipeDeviceHandler::get_in_channel(std::uint8_t ep_addr) {
     // 调用者必须已持有 pipe_mutex
-    auto it = in_channels.find(ep_addr);
-    if (it == in_channels.end()) {
+    auto *slot = in_channels.at(ep_addr);
+    if (slot == nullptr) {
+        return {};
+    }
+    if (!*slot) {
         auto channel = std::make_shared<InByteStreamChannel>();
         // 新会话懒创建：容量取当前配置，绑定会话并重置断连状态
         channel->set_capacity(fifo_capacity);
         channel->on_new_connection(responder);
-        it = in_channels.emplace(ep_addr, std::move(channel)).first;
+        *slot = std::move(channel);
     }
-    return it->second;
+    return *slot;
 }
 
 std::shared_ptr<OutTransferChannel> PipeDeviceHandler::get_out_channel(std::uint8_t ep_addr) {
     // 调用者必须已持有 pipe_mutex
-    auto it = out_channels.find(ep_addr);
-    if (it == out_channels.end()) {
+    auto *slot = out_channels.at(ep_addr);
+    if (slot == nullptr) {
+        return {};
+    }
+    if (!*slot) {
         auto channel = std::make_shared<OutTransferChannel>();
         // 新会话懒创建：绑定会话并重置断连状态
         channel->on_new_connection(responder);
-        it = out_channels.emplace(ep_addr, std::move(channel)).first;
+        *slot = std::move(channel);
     }
-    return it->second;
+    return *slot;
 }
 
 void PipeDeviceHandler::set_in_fifo_capacity(std::size_t capacity) {
@@ -306,8 +315,8 @@ void PipeDeviceHandler::on_new_connection(TransferResponder &current_session, er
     // 新会话从干净状态开始：IN/OUT 通道由端点首次访问时懒重建
     std::lock_guard lock(pipe_mutex);
     disconnected = false;
-    in_channels.clear();
-    out_channels.clear();
+    in_channels.reset();
+    out_channels.reset();
 }
 
 void PipeDeviceHandler::on_disconnection(error_code &ec) {
@@ -316,14 +325,18 @@ void PipeDeviceHandler::on_disconnection(error_code &ec) {
         disconnected = true;
         // 每通道清缓冲 + 挂起请求（TransferHandle 析构时自动释放）+ 唤醒
         // 阻塞的写者让它们以断连返回
-        for (auto &[ep, ch]: in_channels) {
-            ch->on_disconnection();
+        for (auto &ch: in_channels.slots()) {
+            if (ch) {
+                ch->on_disconnection();
+            }
         }
-        for (auto &[ep, ch]: out_channels) {
-            ch->on_disconnection();
+        for (auto &ch: out_channels.slots()) {
+            if (ch) {
+                ch->on_disconnection();
+            }
         }
-        in_channels.clear();
-        out_channels.clear();
+        in_channels.reset();
+        out_channels.reset();
     }
     // 唤醒阻塞的 read，让它以"断连"返回
     out_cv.notify_all();
@@ -371,13 +384,13 @@ bool PipeDeviceHandler::cancel_pipe_unlink(std::uint32_t unlink_seqnum) {
     // 业务层按它应答的数据会被错配给后续控制请求
     std::lock_guard lock(pipe_mutex);
     bool cancelled = false;
-    for (auto &[ep, ch]: in_channels) {
-        if (ch->cancel_pending(unlink_seqnum)) {
+    for (auto &ch: in_channels.slots()) {
+        if (ch && ch->cancel_pending(unlink_seqnum)) {
             cancelled = true;
         }
     }
-    for (auto &[ep, ch]: out_channels) {
-        if (ch->cancel_pending(unlink_seqnum)) {
+    for (auto &ch: out_channels.slots()) {
+        if (ch && ch->cancel_pending(unlink_seqnum)) {
             cancelled = true;
         }
     }
