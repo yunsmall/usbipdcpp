@@ -794,20 +794,8 @@ void DcdGadget::Impl::submit_in(EndpointRuntime &runtime) {
         iso_descriptors = std::span<const IsoPacketDescriptor>(&iso_packet, 1);
     }
 
-    // 等时 IN 由模型直接操作 transfer 内部缓冲；块/中断 IN 把端点缓冲作为
-    // 建议存储传下去，operator 接受时模型直接写进 runtime.buffer，省掉每笔
-    // URB 的 vector resize（零填充）和一次拷贝
-    std::span<std::byte> storage;
-    if (!runtime.is_iso) {
-        const auto needed = static_cast<std::size_t>(request.transfer_buffer_length);
-        if (runtime.buffer.size() < needed) {
-            runtime.buffer.resize(needed);
-        }
-        storage = std::span<std::byte>(reinterpret_cast<std::byte *>(runtime.buffer.data()), needed);
-    }
-
     error_code ec;
-    device_->handler->submit_urb(request, runtime.endpoint, storage, {}, false, iso_descriptors, ec);
+    device_->handler->submit_urb(request, runtime.endpoint, {}, {}, false, iso_descriptors, ec);
     if (ec) {
         runtime.waiting_model = false;
         runtime.pending_id = 0;
@@ -1156,11 +1144,6 @@ void DcdGadget::Impl::enable_endpoint(const device_core::EndpointBinding &bindin
     if (config::dcd_endpoint_bytes != 0) {
         runtime.buffer_limit = needed;
         runtime.buffer.reserve(needed);
-    }
-    if (!is_iso && binding.endpoint.is_in()) {
-        // IN 数据直接写进端点缓冲：避免 operator 每次分配 transfer 时把
-        // 整块缓冲 resize 成 0，稳态下这块缓冲只增不减
-        runtime.buffer.resize(needed);
     }
     if (!endpoints_.try_push_back(std::move(runtime))) {
         SPDLOG_ERROR("DCD 端点表已满（上限 {}），无法启用端点 0x{:02x}",
