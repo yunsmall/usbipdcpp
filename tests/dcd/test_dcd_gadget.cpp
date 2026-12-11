@@ -183,7 +183,11 @@ std::shared_ptr<UsbDevice> make_iso_device(IsoTestHandler **out_handler) {
     return device;
 }
 
-/// 单端点 Bulk IN 设备：记录设备模型收到的请求（验证 DCD 合成的 IN 长度）
+/**
+ * @brief 单端点 Bulk IN 设备：记录设备模型收到的请求（验证 DCD 合成的 IN 长度）
+ * @param out_handler 返回绑定的接口 handler
+ * @return 设备对象
+ */
 std::shared_ptr<UsbDevice> make_bulk_in_device(IsoTestHandler **out_handler) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
             UsbEndpoint{.address = 0x81,
@@ -311,7 +315,10 @@ struct DcdFixture {
         send_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0, 0);
     }
 
-    /// 完成最近一次 OUT 传输（EP0 数据阶段或数据端点）
+    /**
+     * @brief 完成最近一次 OUT 传输（EP0 数据阶段或数据端点）
+     * @param payload 主机写出的数据
+     */
     void complete_out(const std::vector<std::uint8_t> &payload) {
         ASSERT_TRUE(ops.deliver_out(payload));
         poll();
@@ -370,7 +377,9 @@ public:
         }
     }
 
-    /// 完成被 defer_in 拦住的那笔 IN；之后恢复立即完成
+    /**
+     * @brief 完成被 defer_in 拦住的那笔 IN；之后恢复立即完成
+     */
     void finish_deferred() {
         if (!deferred_transfer) {
             return;
@@ -480,7 +489,9 @@ bool contains_halt(const MockDcd &ops, std::uint8_t address) {
                        });
 }
 
-/// 只验证 OUT 请求长度提示：收到一笔 OUT 后用固定 hint 应答
+/**
+ * @brief 只验证 OUT 请求长度提示：收到一笔 OUT 后用固定 hint 应答
+ */
 class HintOutInterface : public VirtualInterfaceHandler {
 public:
     HintOutInterface(UsbInterface &intf, std::uint32_t hint) :
@@ -500,7 +511,9 @@ private:
     std::uint32_t hint_;
 };
 
-/// 只在第一笔 OUT 完成里带提示，之后不带：验证提示只作用于紧接的下一笔
+/**
+ * @brief 只在第一笔 OUT 完成里带提示，之后不带：验证提示只作用于紧接的下一笔
+ */
 class HintOnceOutInterface : public VirtualInterfaceHandler {
 public:
     HintOnceOutInterface(UsbInterface &intf, std::uint32_t hint) :
@@ -524,7 +537,9 @@ private:
     bool sent_ = false;
 };
 
-/// 第一笔 OUT 带提示正常完成，之后的 OUT 回 EPIPE：验证错误完成会清掉提示
+/**
+ * @brief 第一笔 OUT 带提示正常完成，之后的 OUT 回 EPIPE：验证错误完成会清掉提示
+ */
 class HintThenEpipeOutInterface : public VirtualInterfaceHandler {
 public:
     HintThenEpipeOutInterface(UsbInterface &intf, std::uint32_t hint) :
@@ -551,7 +566,9 @@ private:
     bool sent_hint_ = false;
 };
 
-/// 等时 OUT：每帧完成后用固定 hint 应答，验证等时端点不接受长度提示
+/**
+ * @brief 等时 OUT：每帧完成后用固定 hint 应答，验证等时端点不接受长度提示
+ */
 class HintIsoOutInterface : public VirtualInterfaceHandler {
 public:
     HintIsoOutInterface(UsbInterface &intf, std::uint32_t hint) :
@@ -571,7 +588,11 @@ private:
     std::uint32_t hint_;
 };
 
-/// 单接口、alt1 才有一个等时 OUT 端点的设备
+/**
+ * @brief 单接口、alt1 才有一个等时 OUT 端点的设备
+ * @param hint OUT 完成时附带的长度提示
+ * @return 设备对象
+ */
 std::shared_ptr<UsbDevice> make_iso_hint_device(std::uint32_t hint) {
     std::vector<UsbInterface> interfaces = {
             UsbInterface{.interface_class = 0xFF,
@@ -595,7 +616,12 @@ std::uint16_t last_out_request_length(const MockDcd &ops) {
     return index == std::string::npos ? 0 : ops.xfers[index].length;
 }
 
-/// 单接口、一个 bulk OUT 端点的设备；Handler 构造签名为 (UsbInterface&, std::uint32_t)
+/**
+ * @brief 单接口、一个 bulk OUT 端点的设备
+ * @tparam Handler 接口 handler 类型，构造签名为 (UsbInterface&, std::uint32_t)
+ * @param hint OUT 完成时附带的长度提示
+ * @return 设备对象
+ */
 template <typename Handler>
 std::shared_ptr<UsbDevice> make_hint_style_device(std::uint32_t hint) {
     std::vector<UsbInterface> interfaces = {
@@ -1515,7 +1541,10 @@ TEST(TestDcdGadget, IsoEndpointOpenFailureStopsSession) {
 
 namespace {
 
-/// SET_CONFIGURATION(1) 并 poll 一次
+/**
+ * @brief 发送 SET_CONFIGURATION(1) 并 poll 一次
+ * @param gadget DCD 设备
+ */
 void send_set_configuration(DcdGadget &gadget) {
     SetupPacket setup{
             .request_type = 0x00,

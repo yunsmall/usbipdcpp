@@ -21,7 +21,9 @@ using dcd::DcdOps;
 using dcd::DcdXfer;
 using dcd::XferKind;
 
-/// 记录调用并允许测试模拟硬件行为的 DCD
+/**
+ * @brief 记录调用并允许测试模拟硬件行为的 DCD
+ */
 class MockDcd final : public DcdOps {
 public:
     struct Xfer {
@@ -102,12 +104,23 @@ public:
         halts.emplace_back(address, halt);
     }
 
-    /// 模拟主机把数据写进最近一次 OUT 传输并完成它
+    /**
+     * @brief 模拟主机把数据写进最近一次 OUT 传输并完成它
+     * @param payload 主机写出的数据
+     * @param status 传输状态
+     * @return 是否有匹配的挂起 OUT 传输
+     */
     bool deliver_out(const std::vector<std::uint8_t> &payload, std::int32_t status = 0) {
         return deliver_out_for(last_out_address, payload, status);
     }
 
-    /// 指定端点完成一次 OUT 传输（控制请求会覆盖“最近一次 OUT”，需要定向）
+    /**
+     * @brief 指定端点完成一次 OUT 传输
+     * @param address 端点地址（控制请求会覆盖“最近一次 OUT”，需要定向）
+     * @param payload 主机写出的数据
+     * @param status 传输状态
+     * @return 是否有匹配的挂起 OUT 传输
+     */
     bool deliver_out_for(std::uint8_t address, const std::vector<std::uint8_t> &payload, std::int32_t status = 0) {
         const auto it = pending_outs.find(address);
         if (it == pending_outs.end() || payload.size() > it->second.length) {
@@ -150,7 +163,14 @@ public:
     std::uint8_t last_out_address = 0;
 };
 
-/// 最近一次匹配地址/长度/阶段的传输下标；没有返回 npos
+/**
+ * @brief 最近一次匹配地址/长度/阶段的传输下标
+ * @param ops 记录传输的 MockDcd
+ * @param address 端点地址
+ * @param length 期望长度，负值表示不限
+ * @param kind 期望阶段，负值表示不限
+ * @return 传输下标；没有匹配返回 npos
+ */
 inline std::size_t find_last_xfer(const MockDcd &ops, std::uint8_t address, std::int32_t length = -1,
                                   int kind = -1) {
     for (std::size_t i = ops.xfers.size(); i > 0; --i) {
