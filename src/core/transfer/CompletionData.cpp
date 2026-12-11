@@ -1,7 +1,6 @@
 #include "usbipdcpp/core/transfer/CompletionData.h"
 
 #include <algorithm>
-#include <cstring>
 #include <span>
 
 #include "usbipdcpp/core/transfer/TransferOperator.h"
@@ -24,9 +23,10 @@ std::size_t read_completion_data(TransferCompletion &completion, data_type &out,
         if (data.empty()) {
             return;
         }
-        const auto old_size = out.size();
-        out.resize(old_size + data.size());
-        std::memcpy(out.data() + old_size, data.data(), data.size());
+        // 用 insert 而不是 resize + memcpy：resize 会先把新增元素值初始化为 0，
+        // 紧接着又被拷贝覆盖；insert 在容量足够时直接搬移数据
+        const auto *begin = reinterpret_cast<const std::uint8_t *>(data.data());
+        out.insert(out.end(), begin, begin + data.size());
         appended += data.size();
     };
 

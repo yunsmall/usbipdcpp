@@ -40,14 +40,13 @@ void prepare_transfer(GenericTransfer &trx, const TransferRequest &request, std:
         if (trx.data.capacity() > max_cached_transfer_bytes) {
             data_type().swap(trx.data);
         }
-        else {
-            trx.data.clear();
-        }
     }
-    else {
-        trx.data.clear();
-    }
+    // 不在 resize 前 clear：vector 的 resize 只对新增元素做值初始化，
+    // 请求长度不变时是 O(1)；先 clear 会让每笔传输都重新 memset 整段
+    // payload。数据长度由 actual_length 约束，消费方不会读到未写部分
     if (bound) {
+        // 绑定外部存储时内部 data 不参与传输，清空以免 handler 误读旧内容
+        trx.data.clear();
         trx.external_data = reinterpret_cast<std::uint8_t *>(storage.data());
         trx.external_capacity = storage.size();
     }
