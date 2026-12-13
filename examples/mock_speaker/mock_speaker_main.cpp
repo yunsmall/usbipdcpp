@@ -1,4 +1,7 @@
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -16,15 +19,16 @@
 #include "../example_utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/usbipdcpp_usbip.h"
-#include "usbipdcpp/device/UacFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/functions/UacFunction.h"
+#include "usbipdcpp/device/devices/UacHandler.h"
 #include "usbipdcpp/device/audio_sinks/WavFileSink.h"
 #ifdef USBIPDCPP_USE_MINIAUDIO
 #include "PlaybackSink.h"
 #endif
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
@@ -135,14 +139,13 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    // 等时端点包长由 UacSpeakerFunction 按 sink 实际支持的最大采样率计算；
-    // 扬声器方向用 ISO OUT + Adaptive 同步类型（USB 2.0 Table 9-13）
-    UacDeviceConfig config{.channels = static_cast<std::uint8_t>(channels)};
     auto build = VirtualDeviceBuilder(busid, 0x1234, 0x5683)
                          .set_path("/usbipdcpp/mock_speaker")
                          .set_speed(UsbSpeed::High)
                          .set_device_bcd(Version{1, 0, 0})
-                         .add(make_uac_speaker_function(std::move(sink), config))
+                         .add(make_uac_speaker_function(
+                                 std::move(sink),
+                                 UacDeviceConfig{.channels = static_cast<std::uint8_t>(channels)}))
                          .build();
     if (!build) {
         SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
@@ -151,7 +154,7 @@ int main(int argc, char **argv) {
     auto device = std::move(build.device);
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
 

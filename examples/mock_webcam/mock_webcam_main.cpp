@@ -1,3 +1,5 @@
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <iostream>
 #include <memory>
@@ -15,10 +17,11 @@
 #include "../example_utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/usbipdcpp_usbip.h"
-#include "usbipdcpp/device/UacFunction.h"
-#include "usbipdcpp/device/UvcCameraFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/functions/UacFunction.h"
+#include "usbipdcpp/device/functions/UvcCameraFunction.h"
+#include "usbipdcpp/device/devices/UacHandler.h"
+#include "usbipdcpp/device/devices/UvcHandler.h"
 #include "usbipdcpp/device/audio_sources/FourierSource.h"
 #include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 #include "usbipdcpp/device/video_sources/ColorBarSource.h"
@@ -30,6 +33,7 @@
 #endif
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
@@ -209,8 +213,10 @@ int main(int argc, char **argv) {
                          .set_speed(UsbSpeed::High)
                          .set_device_bcd(Version{1, 0, 0})
                          .add(make_uvc_camera_function(std::move(video_source)))
-                         .add(make_uac_microphone_function(std::move(source), {},
-                                                           UacFunctionEndpointConfig{.as_iso = 0x83}))
+                         .add(make_uac_microphone_function(
+                                 std::move(source),
+                                 UacDeviceConfig{.channels = static_cast<std::uint8_t>(channels)},
+                                 UacFunctionEndpointConfig{.as_iso = 0x83}))
                          .build();
     if (!build) {
         SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
@@ -219,7 +225,7 @@ int main(int argc, char **argv) {
     auto device = std::move(build.device);
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
 

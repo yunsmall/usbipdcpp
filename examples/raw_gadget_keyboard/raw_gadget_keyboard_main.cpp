@@ -1,6 +1,7 @@
 // raw-gadget 虚拟键盘：把设备直接枚举到本机 UDC 上（Linux，需要 root）。
 // 端点地址不能用固定值：先 query_endpoints() 查 UDC 支持哪些端点，再按返回的
 // 地址创建设备。dummy_hcd 的中断 IN 端点就是 ep5in-int（0x85）。
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -8,12 +9,13 @@
 #include <thread>
 
 #include "../example_utils.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 #include "usbipdcpp/transport/raw_gadget/EndpointInfo.h"
 #include "usbipdcpp/transport/raw_gadget/Gadget.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 int main(int argc, char **argv) {
     cxxopts::Options opts("raw_gadget_keyboard",
@@ -44,14 +46,17 @@ int main(int argc, char **argv) {
     }
     std::printf("keyboard uses interrupt IN endpoint 0x%02x\n", *in_ep);
 
-    auto keyboard = UsbDevice::make("1-1", 0x1234, 0x5679,
-                                    {device::KeyboardHandler::make_interface(*in_ep)},
-                                    1, 1, 0, "/usbipdcpp/raw_gadget_keyboard", UsbSpeed::High, 0xABCD);
-    auto device_handler = keyboard->with_handler<device::SimpleVirtualDeviceHandler>();
-    auto kb_handler = device_handler->bind_interface<device::KeyboardHandler>(0);
-    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5679,
+                                  {KeyboardHandler::make_interface(static_cast<std::uint8_t>(*in_ep))},
+                                  1, 1, 0, "/usbipdcpp/raw_gadget_keyboard", UsbSpeed::High);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    auto keyboard_ptr = device_handler->bind_interface<KeyboardHandler>(0);
+    if (!keyboard_ptr || device_handler->setup_interface_handlers()) {
+        std::fprintf(stderr, "failed to create virtual keyboard\n");
+        return 1;
+    }
 
-    raw_gadget::Gadget gadget(keyboard, {.udc = udc});
+    raw_gadget::Gadget gadget(device, {.udc = udc});
     gadget.start(ec);
     if (ec) {
         std::fprintf(stderr, "start raw-gadget failed: %s\n", ec.message().c_str());
@@ -66,9 +71,9 @@ int main(int argc, char **argv) {
     if (demo) {
         key_thread = std::thread([&] {
             while (running) {
-                kb_handler->press_key(0x04); // HID Usage 'a'
+                keyboard_ptr->press_key(0x04); // HID Usage 'a'
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                kb_handler->release_key(0x04);
+                keyboard_ptr->release_key(0x04);
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
         });
@@ -76,9 +81,9 @@ int main(int argc, char **argv) {
 
     // 主机下发的 LED 状态（Caps Lock 等）变化时打日志
     std::thread led_thread([&] {
-        auto last_led = kb_handler->get_led_status();
+        auto last_led = keyboard_ptr->get_led_status();
         while (running) {
-            auto led = kb_handler->get_led_status();
+            auto led = keyboard_ptr->get_led_status();
             if (led != last_led) {
                 std::printf("LED status changed: 0x%02x\n", led);
                 last_led = led;

@@ -1,14 +1,18 @@
+#include <spdlog/spdlog.h>
+
+#include <array>
 #include <iostream>
 
 #include "../example_utils.h"
 #include "FfmpegSource.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/usbipdcpp_usbip.h"
-#include "usbipdcpp/device/UvcCameraFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/functions/UvcCameraFunction.h"
+#include "usbipdcpp/device/devices/UvcHandler.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
@@ -39,7 +43,7 @@ int main(int argc, char **argv) {
     auto device = std::move(build.device);
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
 

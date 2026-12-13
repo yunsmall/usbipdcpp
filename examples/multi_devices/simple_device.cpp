@@ -1,13 +1,13 @@
 #include "simple_device.h"
 
-#include <spdlog/spdlog.h>
+#include <algorithm>
 
 using namespace usbipdcpp::device;
 
 // HID 报告描述符：标准 3 键相对鼠标。原先只声明一个 Pointer 按钮、没有
 // X/Y 字段，Linux 能枚举但 Windows 的 hidclass 会以 CM_PROB_FAILED_START
 // 拒绝启动（导出设备在 Windows 不可用）
-const usbipdcpp::data_type SimpleHidInterfaceHandler::report_descriptor_ = {
+const std::array<std::uint8_t, 50> SimpleHidInterfaceHandler::report_descriptor_ = {
         0x05, 0x01, // Usage Page (Generic Desktop)
         0x09, 0x02, // Usage (Mouse)
         0xA1, 0x01, // Collection (Application)
@@ -36,19 +36,31 @@ const usbipdcpp::data_type SimpleHidInterfaceHandler::report_descriptor_ = {
         0xC0, //       End Collection (Application)
 };
 
-SimpleHidInterfaceHandler::SimpleHidInterfaceHandler(usbipdcpp::UsbInterface &handle_interface) :
-    HidVirtualInterfaceHandler(handle_interface) {
+SimpleHidInterfaceHandler::SimpleHidInterfaceHandler(usbipdcpp::UsbInterface &interface) :
+    HidVirtualInterfaceHandler(interface, report_descriptor_) {
 }
 
-std::uint16_t SimpleHidInterfaceHandler::get_report_descriptor_size() {
-    return report_descriptor_.size();
+usbipdcpp::UsbInterface SimpleHidInterfaceHandler::make_interface(std::uint8_t in_ep) {
+    return usbipdcpp::UsbInterface{
+            .interface_class = static_cast<std::uint8_t>(usbipdcpp::ClassCode::HID),
+            .interface_subclass = 0x00,
+            .interface_protocol = 0x00,
+            .interface_number = 0,
+            .endpoints = {{
+                    usbipdcpp::UsbEndpoint{
+                            .address = in_ep,
+                            .attributes = static_cast<std::uint8_t>(usbipdcpp::EndpointAttributes::Interrupt),
+                            .max_packet_size = 8,
+                            .interval = 10,
+                    },
+            }},
+    };
 }
 
-usbipdcpp::data_type SimpleHidInterfaceHandler::get_report_descriptor() {
-    return report_descriptor_;
-}
-
-// SimpleDeviceHandler 实现
-SimpleDeviceHandler::SimpleDeviceHandler(usbipdcpp::UsbDevice &handle_device) :
-    SimpleVirtualDeviceHandler(handle_device) {
+std::size_t SimpleHidInterfaceHandler::fill_report(std::span<std::uint8_t> buffer) {
+    // 固定的 3 字节报告：buttons, dx, dy
+    static constexpr std::array<std::uint8_t, 3> report{};
+    const auto length = std::min(buffer.size(), report.size());
+    std::copy_n(report.begin(), length, buffer.begin());
+    return length;
 }

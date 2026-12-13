@@ -1,5 +1,6 @@
 // 回环传输示例：进程内直接向设备提交 URB，不经过网络、不需要 root。
 // 演示两条路径：EP0 控制请求（GET_DESCRIPTOR）和中断 IN 数据（键盘 A 键报告）。
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -8,11 +9,12 @@
 #include <unordered_map>
 
 #include "usbipdcpp/core/transfer/CompletionData.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 #include "usbipdcpp/transport/loopback/Connection.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 namespace {
 
@@ -28,17 +30,16 @@ void print_hex(const char *title, const data_type &data) {
 
 int main() {
     // 虚拟键盘：一个中断 IN 端点（0x81）
-    auto keyboard = UsbDevice::make("1-1", 0x1234, 0x5679,
-                                    {device::KeyboardHandler::make_interface(0x81)},
-                                    1, 1, 0, "/usbipdcpp/loopback_keyboard", UsbSpeed::Full, 0xABCD);
-    auto device_handler = keyboard->with_handler<device::SimpleVirtualDeviceHandler>();
-    auto kb_handler = device_handler->bind_interface<device::KeyboardHandler>(0);
-    if (auto ec = device_handler->setup_interface_handlers(); ec) {
-        std::fprintf(stderr, "setup_interface_handlers failed: %s\n", ec.message().c_str());
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5679, {KeyboardHandler::make_interface(0x81)}, 1, 1, 0,
+                                  "/usbipdcpp/loopback_keyboard", UsbSpeed::Full, 0xABCD);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    auto keyboard_ptr = device_handler->bind_interface<KeyboardHandler>(0);
+    if (!keyboard_ptr || device_handler->setup_interface_handlers()) {
+        std::fprintf(stderr, "failed to create virtual keyboard\n");
         return 1;
     }
 
-    loopback::Connection connection(keyboard);
+    loopback::Connection connection(device);
 
     // 完成消息可能在设备后台线程到达，也可能在 submit_urb 内部同步到达
     std::mutex completion_mutex;
@@ -92,7 +93,7 @@ int main() {
     }
 
     // 2. 中断 IN：按下 A，主机提交 16 字节 IN 请求，读回 HID 报告
-    kb_handler->press_key(0x04); // HID Usage 'a'
+    keyboard_ptr->press_key(0x04); // HID Usage 'a'
     TransferRequest in_request{};
     in_request.id = next_id++;
     in_request.endpoint = 0x81;
@@ -104,7 +105,7 @@ int main() {
     }
 
     // 3. 释放 A
-    kb_handler->release_key(0x04);
+    keyboard_ptr->release_key(0x04);
     in_request.id = next_id++;
     completion = submit_and_wait(in_request);
     report.clear();

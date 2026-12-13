@@ -1,48 +1,112 @@
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <numbers>
+#include <optional>
 #include <thread>
+
+#include <spdlog/spdlog.h>
 
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/GamepadHandler.h"
+
+#ifdef USBIPDCPP_EXAMPLE_HAVE_RAW_GADGET
+#include "../example_raw_gadget.h"
+#include "usbipdcpp/transport/raw_gadget/Gadget.h"
+#endif
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
 int main(int argc, char **argv) {
-    auto opts = make_example_options("mock_gamepad", "USB/IP virtual gamepad device");
+    auto opts = make_example_options("mock_gamepad", "Virtual gamepad device (USB/IP or raw-gadget)");
     // e2e 测试只验证枚举时可以关掉演示线程
     opts.add_options()("no-demo", "Do not send demo input, just enumerate");
+    opts.add_options()("transport", "Transport backend: usbip | raw-gadget",
+                       cxxopts::value<std::string>()->default_value("usbip"))
+            ("u,udc", "UDC name under /sys/class/udc (raw-gadget)",
+             cxxopts::value<std::string>()->default_value("dummy_udc.0"))
+            ("d,driver", "UDC driver name (raw-gadget)",
+             cxxopts::value<std::string>()->default_value("dummy_udc"));
     auto result = parse_example_args(opts, argc, argv);
     auto port = result["port"].as<std::uint16_t>();
     auto busid = result["busid"].as<std::string>();
     bool demo = result.count("no-demo") == 0;
+    const auto transport = result["transport"].as<std::string>();
 
     spdlog::set_level(spdlog::level::info);
 
-    auto mock_gamepad = UsbDevice::make(busid, 0x1234, 0x5680,
-                                        {GamepadHandler::make_interface(0x81, 0x01)},
-                                        1, 1, 0, "/usbipdcpp/mock_gamepad");
-    auto device_handler = mock_gamepad->with_handler<SimpleVirtualDeviceHandler>();
-    auto gp_handler = device_handler->bind_interface<GamepadHandler>(0);
-    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
+    std::shared_ptr<UsbDevice> device;
+    std::shared_ptr<GamepadHandler> gp_handler;
+    std::unique_ptr<Server> server;
+#ifdef USBIPDCPP_EXAMPLE_HAVE_RAW_GADGET
+    std::unique_ptr<raw_gadget::Gadget> gadget;
+#endif
 
-    auto &gp = *gp_handler;
-
-    Server server;
-    server.add_device(std::move(mock_gamepad));
-
-    asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
-    if (auto ec = server.start(endpoint); ec) {
-        SPDLOG_ERROR("服务器启动失败：{}", ec.message());
+    if (transport == "usbip") {
+        device = UsbDevice::make(busid, 0x1234, 0x5680, {GamepadHandler::make_interface(0x81, 0x01)});
+        auto device_handler = device->with_device_handler<DeviceHandler>();
+        gp_handler = device_handler->bind_interface<GamepadHandler>(0);
+        if (!gp_handler || device_handler->setup_interface_handlers()) {
+            SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+            return 1;
+        }
+        server = std::make_unique<Server>();
+        server->add_device(device);
+        asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
+        if (auto ec = server->start(endpoint); ec) {
+            SPDLOG_ERROR("服务器启动失败：{}", ec.message());
+            return 1;
+        }
+        SPDLOG_INFO("Mock gamepad started on port {}, busid {}", port, busid);
+    }
+    else if (transport == "raw-gadget") {
+#ifdef USBIPDCPP_EXAMPLE_HAVE_RAW_GADGET
+        const raw_gadget::UdcOptions udc{.driver_name = result["driver"].as<std::string>(),
+                                         .udc_name = result["udc"].as<std::string>()};
+        error_code ec;
+        auto allocator = example::RawEndpointAllocator::create(udc, UsbSpeed::High, ec);
+        if (!allocator) {
+            SPDLOG_ERROR("查询 UDC {} 端点失败：{}", udc.udc_name, ec.message());
+            return 1;
+        }
+        const auto in_ep = allocator->allocate(EndpointAttributes::Interrupt, true, 16);
+        if (!in_ep) {
+            SPDLOG_ERROR("UDC {} 没有可用的中断 IN 端点", udc.udc_name);
+            return 1;
+        }
+        const auto out_ep = allocator->allocate(EndpointAttributes::Interrupt, false, 16);
+        const auto out_address = out_ep ? static_cast<std::uint8_t>(*out_ep) : std::uint8_t{0};
+        device = UsbDevice::make("1-1", 0x1234, 0x5680,
+                                 {GamepadHandler::make_interface(static_cast<std::uint8_t>(*in_ep), out_address)},
+                                 1, 1, 0, "/usbipdcpp/mock_gamepad", UsbSpeed::High);
+        auto device_handler = device->with_device_handler<DeviceHandler>();
+        gp_handler = device_handler->bind_interface<GamepadHandler>(0);
+        if (!gp_handler || device_handler->setup_interface_handlers()) {
+            SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+            return 1;
+        }
+        gadget = std::make_unique<raw_gadget::Gadget>(device, raw_gadget::GadgetOptions{.udc = udc});
+        gadget->start(ec);
+        if (ec) {
+            SPDLOG_ERROR("启动 raw-gadget 失败：{}", ec.message());
+            return 1;
+        }
+        SPDLOG_INFO("device presented on {}; press Ctrl+C / SIGTERM to stop", udc.udc_name);
+#else
+        SPDLOG_ERROR("raw-gadget 传输不可用（需要 Linux 且编译了 usbipdcpp_raw_gadget）");
+        return 1;
+#endif
+    }
+    else {
+        SPDLOG_ERROR("未知 transport: {}（支持 usbip | raw-gadget）", transport);
         return 1;
     }
-
-    SPDLOG_INFO("Mock gamepad started on port {}, busid {}", port, busid);
-    SPDLOG_INFO("Connect with: usbip attach -r <host> -b {}", busid);
+    auto &gp = *gp_handler;
     SPDLOG_INFO("Running... (Ctrl+C / SIGTERM / Enter to stop)");
 
     // 演示线程：D-pad 旋转 + 左摇杆画圆
@@ -100,7 +164,14 @@ int main(int argc, char **argv) {
         demo_thread.join();
     }
     rumble_thread.join();
-    server.stop();
+    if (server) {
+        server->stop();
+    }
+#ifdef USBIPDCPP_EXAMPLE_HAVE_RAW_GADGET
+    if (gadget) {
+        gadget->stop();
+    }
+#endif
 
     return 0;
 }

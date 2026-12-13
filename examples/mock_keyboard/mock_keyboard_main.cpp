@@ -1,9 +1,12 @@
+#include <array>
 #include <iostream>
 #include <thread>
 
+#include <spdlog/spdlog.h>
+
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -21,17 +24,17 @@ int main(int argc, char **argv) {
 
     spdlog::set_level(spdlog::level::trace);
 
-    auto mock_keyboard = UsbDevice::make(busid, 0x1234, 0x5679,
-                                         {KeyboardHandler::make_interface(0x81)},
-                                         1, 1, 0, "/usbipdcpp/mock_keyboard", UsbSpeed::Full, 0xABCD);
-    auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
-    auto kb_handler = device_handler->bind_interface<KeyboardHandler>(0);
-    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
-
-    auto &kb = *kb_handler;
+    auto device = UsbDevice::make(busid, 0x1234, 0x5679, {KeyboardHandler::make_interface(0x81)}, 1, 1,
+                                  0, "/usbipdcpp/mock_keyboard", UsbSpeed::Full, 0xABCD);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    auto kb_ptr = device_handler->bind_interface<KeyboardHandler>(0);
+    if (!kb_ptr || device_handler->setup_interface_handlers()) {
+        SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+        return 1;
+    }
 
     Server server;
-    server.add_device(std::move(mock_keyboard));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {
@@ -49,11 +52,11 @@ int main(int argc, char **argv) {
     if (demo) {
         key_thread = std::thread([&]() {
             while (running) {
-                kb.press_key(HIDKey::A);
+                kb_ptr->press_key(0x04);
                 SPDLOG_INFO("Key A pressed");
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-                kb.release_key(HIDKey::A);
+                kb_ptr->release_key(0x04);
                 SPDLOG_INFO("Key A released");
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
@@ -63,9 +66,9 @@ int main(int argc, char **argv) {
     // 主机下发的 LED 状态（Caps Lock 等）变化时打日志：e2e 写
     // /sys/class/leds/*capslock/brightness 后靠这条日志验证 SET_REPORT 链路
     std::thread led_thread([&]() {
-        auto last_led = kb.get_led_status();
+        auto last_led = kb_ptr->get_led_status();
         while (running) {
-            auto led = kb.get_led_status();
+            auto led = kb_ptr->get_led_status();
             if (led != last_led) {
                 SPDLOG_INFO("LED status changed: 0x{:02x}", led);
                 last_led = led;

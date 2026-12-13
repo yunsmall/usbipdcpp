@@ -50,8 +50,10 @@ private:
     AudioFormatInfo format{1, 16, 48000};
     mutable std::mutex mutex; // 收流线程写缓冲 vs 播放回调读缓冲
     // 512KB 约 2.7s @96kHz 单声道（0.7s @48kHz 双声道）：吸收主机 URB 突发与
-    // 网络尖峰的抖动余量；满则丢新数据（回调填静音）
-    RingBuffer buffer{512 * 1024};
+    // 网络尖峰的抖动余量；满则丢新数据（回调填静音）。
+    // RingBuffer 不持有内存，存储由本结构体持有
+    std::vector<std::uint8_t> buffer_storage = std::vector<std::uint8_t>(512 * 1024);
+    RingBuffer buffer{buffer_storage};
     std::uint64_t received = 0;
     bool discarding = false; // 播放设备不可用：仅计数
 

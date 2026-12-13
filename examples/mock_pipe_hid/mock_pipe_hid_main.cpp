@@ -1,12 +1,16 @@
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <string>
 #include <thread>
 
+#include <spdlog/spdlog.h>
+
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -75,12 +79,18 @@ int main(int argc, char **argv) {
             },
     };
 
-    // 管道设备没有接口 handler（PipeDeviceHandler 自动管道化所有端点），接口手动定义
+    // 通用管道设备：PipeDevice 管理接口与端点 FIFO
     auto device = UsbDevice::make(busid, 0x1234, 0x5691, interfaces, 1, 1, 0, "/usbipdcpp/mock_pipe_hid");
-
-    auto pipe = device->with_handler<PipeDeviceHandler>();
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    device_handler->bind_interface(0, pipe_interface);
+    if (device_handler->setup_interface_handlers()) {
+        SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+        return 1;
+    }
     // HID 描述符（0x21）：追加在配置描述符的接口描述符之后，驱动加载必需
-    pipe->set_class_specific_descriptor({
+    pipe.set_class_specific_descriptor({
             0x09, // bLength
             0x21, // bDescriptorType: HID
             0x11,
@@ -92,11 +102,10 @@ int main(int argc, char **argv) {
             static_cast<std::uint8_t>(kKeyboardReportDescriptor.size() >> 8), // wDescriptorLength[0]
     });
     // GET_DESCRIPTOR(0x22) 返回报告描述符
-    pipe->set_custom_descriptor(0x22, kKeyboardReportDescriptor);
-    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
+    pipe.set_custom_descriptor(0x22, kKeyboardReportDescriptor);
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {
@@ -117,16 +126,16 @@ int main(int argc, char **argv) {
     std::thread read_thread([&]() {
         PipeXfer xfer;
         while (running) {
-            if (!pipe->read(xfer, 200)) {
+            if (!pipe.read(xfer, 200)) {
                 continue;
             }
-            if (xfer.setup_req.has_value()) {
+            if (xfer.setup.has_value()) {
                 // 控制请求（ep==0）：class/vendor 请求。IN 方向需要应答
                 SPDLOG_INFO("收到控制请求 req={:02x} type={:02x} length={}",
-                            xfer.setup_req->request, xfer.setup_req->request_type, xfer.setup_req->length);
-                if (!xfer.setup_req->is_out() && xfer.setup_req->length > 0) {
+                            xfer.setup->request, xfer.setup->request_type, xfer.setup->length);
+                if (!xfer.setup->is_out() && xfer.setup->length > 0) {
                     // 应答当前键盘报告（示例简化：GET_REPORT 返回空报告）
-                    pipe->write(PipeXfer{.ep = 0, .data = data_type(xfer.setup_req->length, 0)}, 200);
+                    pipe.write(PipeXfer{.ep = 0, .data = data_type(xfer.setup->length, 0)}, 200);
                 }
             }
             else if (!xfer.data.empty()) {
@@ -142,11 +151,11 @@ int main(int argc, char **argv) {
         while (running) {
             // 按下 A（USB HID 键码 0x04）
             const data_type pressed = {0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
-            pipe->write(PipeXfer{.ep = 0x81, .data = pressed}, 200);
+            pipe.write(PipeXfer{.ep = 0x81, .data = pressed}, 200);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             // 释放全部按键
             const data_type released = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-            pipe->write(PipeXfer{.ep = 0x81, .data = released}, 200);
+            pipe.write(PipeXfer{.ep = 0x81, .data = released}, 200);
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     });

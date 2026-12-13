@@ -1,37 +1,26 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <span>
 
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
-#include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/transport/usbip/protocol.h"
-
-using namespace usbipdcpp::device;
-
-using namespace usbipdcpp::usbip;
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/devices/HidVirtualInterfaceHandler.h"
 
 /**
- * @brief 简单的虚拟HID设备接口处理器
- * 用于创建基本的虚拟输入设备
+ * @brief 简单的虚拟 HID 设备接口处理器
+ *
+ * 标准 3 键相对鼠标报告描述符；报告内容固定为 0，只用于多设备枚举。
  */
-class SimpleHidInterfaceHandler : public usbipdcpp::device::HidVirtualInterfaceHandler {
+class SimpleHidInterfaceHandler final : public usbipdcpp::device::HidVirtualInterfaceHandler {
 public:
-    explicit SimpleHidInterfaceHandler(usbipdcpp::UsbInterface &handle_interface);
+    explicit SimpleHidInterfaceHandler(usbipdcpp::UsbInterface &interface);
 
-    std::uint16_t get_report_descriptor_size() override;
-    usbipdcpp::data_type get_report_descriptor() override;
+    static usbipdcpp::UsbInterface make_interface(std::uint8_t in_ep = 0x81);
+
+protected:
+    std::size_t fill_report(std::span<std::uint8_t> buffer) override;
 
 private:
-    // 简单的HID报告描述符 - 一个按钮
-    static const usbipdcpp::data_type report_descriptor_;
-};
-
-/**
- * @brief 创建简单虚拟设备的设备处理器
- */
-class SimpleDeviceHandler : public usbipdcpp::device::SimpleVirtualDeviceHandler {
-public:
-    explicit SimpleDeviceHandler(usbipdcpp::UsbDevice &handle_device);
+    static const std::array<std::uint8_t, 50> report_descriptor_;
 };

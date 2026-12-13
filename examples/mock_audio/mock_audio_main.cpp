@@ -1,4 +1,7 @@
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -15,9 +18,9 @@
 #include "../example_utils.h"
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/usbipdcpp_usbip.h"
-#include "usbipdcpp/device/UacFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/functions/UacFunction.h"
+#include "usbipdcpp/device/devices/UacHandler.h"
 #include "usbipdcpp/device/audio_sources/FourierSource.h"
 #include "usbipdcpp/device/audio_sources/SineWaveSource.h"
 #ifdef USBIPDCPP_USE_MINIAUDIO
@@ -25,6 +28,7 @@
 #endif
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::usbip;
 
@@ -160,13 +164,13 @@ int main(int argc, char **argv) {
     // 声道数以音源实际为准
     channels = source->current_format().channels;
 
-    // 等时端点包长由 UacMicrophoneFunction 按音源实际支持的最大采样率计算
-    // （软失败降级格式可能不在命令行 rates 里，端点按命令行算会偏小）
     auto build = VirtualDeviceBuilder(busid, 0x1234, 0x5682)
                          .set_path("/usbipdcpp/mock_audio")
                          .set_speed(UsbSpeed::High)
                          .set_device_bcd(Version{1, 0, 0})
-                         .add(make_uac_microphone_function(std::move(source)))
+                         .add(make_uac_microphone_function(
+                                 std::move(source),
+                                 UacDeviceConfig{.channels = static_cast<std::uint8_t>(channels)}))
                          .build();
     if (!build) {
         SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
@@ -175,7 +179,7 @@ int main(int argc, char **argv) {
     auto device = std::move(build.device);
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
 

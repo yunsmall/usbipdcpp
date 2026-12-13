@@ -1,156 +1,84 @@
 #include "libevdev_mouse.h"
-#include "usbipdcpp/transport/usbip/Session.h"
 
+#include <algorithm>
+
+using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 
-using namespace usbipdcpp::usbip;
+const std::array<std::uint8_t, 62> LibevdevMouseInterfaceHandler::report_descriptor_ = {
+        // HID 报告描述符 - 5 按钮鼠标带滚轮
+        0x05, 0x01, // Usage Page (Generic Desktop)
+        0x09, 0x02, // Usage (Mouse)
+        0xA1, 0x01, // Collection (Application)
+        0x09, 0x01, //   Usage (Pointer)
+        0xA1, 0x00, //   Collection (Physical)
+        0x05, 0x09, //   Usage Page (Button)
+        0x19, 0x01, //   Usage Minimum (Button 1)
+        0x29, 0x05, //   Usage Maximum (Button 5)
+        0x15, 0x00, //   Logical Minimum (0)
+        0x25, 0x01, //   Logical Maximum (1)
+        0x95, 0x05, //   Report Count (5)
+        0x75, 0x01, //   Report Size (1)
+        0x81, 0x02, //   Input (Data,Var,Abs)
+        0x95, 0x01, //   Report Count (1)
+        0x75, 0x03, //   Report Size (3)
+        0x81, 0x03, //   Input (Const,Var,Abs)
+        0x05, 0x01, //   Usage Page (Generic Desktop)
+        0x09, 0x30, //   Usage (X)
+        0x09, 0x31, //   Usage (Y)
+        0x15, 0x81, //   Logical Minimum (-127)
+        0x25, 0x7F, //   Logical Maximum (127)
+        0x75, 0x08, //   Report Size (8)
+        0x95, 0x02, //   Report Count (2)
+        0x81, 0x06, //   Input (Data,Var,Rel)
+        0x09, 0x38, //   Usage (Wheel)
+        0x15, 0x81, //   Logical Minimum (-127)
+        0x25, 0x7F, //   Logical Maximum (127)
+        0x75, 0x08, //   Report Size (8)
+        0x95, 0x01, //   Report Count (1)
+        0x81, 0x06, //   Input (Data,Var,Rel)
+        0xC0, //         End Collection (Physical)
+        0xC0, //       End Collection (Application)
+};
 
-namespace usbipdcpp {
-
-void LibevdevMouseInterfaceHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
-    HidVirtualInterfaceHandler::on_new_connection(current_session, ec);
-    should_immediately_stop = false;
-    last_state = State{};
-    current_state = State{};
-    idle_speed = 1;
-
-    send_thread = std::thread([this]() {
-        while (!should_immediately_stop) {
-            //等待状态变化通知
-            std::unique_lock lock(state_mutex);
-            std::array<std::uint8_t, 4> report;
-
-            state_cv.wait(lock, [this]() {
-                return current_state != last_state || should_immediately_stop;
-            });
-            // spdlog::info("收到state_cv通知");
-            if (should_immediately_stop)
-                break;
-
-            // 构造报告数据（在锁内读取状态）
-            report = {};
-            if (current_state.left_pressed) {
-                report[0] |= 0b00000001;
-            }
-            if (current_state.right_pressed) {
-                report[0] |= 0b00000010;
-            }
-            if (current_state.middle_pressed) {
-                report[0] |= 0b00000100;
-            }
-            if (current_state.side_pressed) {
-                report[0] |= 0b00001000;
-            }
-            if (current_state.extra_pressed) {
-                report[0] |= 0b00010000;
-            }
-            report[1] = static_cast<std::uint8_t>(current_state.move_horizontal);
-            report[2] = static_cast<std::uint8_t>(current_state.move_vertical);
-            report[3] = static_cast<std::uint8_t>(current_state.wheel_vertical);
-
-            send_input_report(report);
-            reset_relative_data();
-            last_state = current_state;
-        }
-    });
+LibevdevMouseInterfaceHandler::LibevdevMouseInterfaceHandler(UsbInterface &interface) :
+    HidVirtualInterfaceHandler(interface, report_descriptor_) {
 }
 
-void LibevdevMouseInterfaceHandler::on_disconnection(error_code &ec) {
-    should_immediately_stop = true;
-    state_cv.notify_all();
-    send_thread.join();
-    HidVirtualInterfaceHandler::on_disconnection(ec);
+UsbInterface LibevdevMouseInterfaceHandler::make_interface(std::uint8_t in_ep) {
+    return UsbInterface{
+            .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
+            .interface_subclass = 0x00,
+            .interface_protocol = 0x00,
+            .interface_number = 0,
+            .endpoints = {{
+                    UsbEndpoint{.address = in_ep,
+                                .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                                .max_packet_size = 8,
+                                .interval = 10},
+            }},
+    };
 }
 
-void LibevdevMouseInterfaceHandler::reset_relative_data() {
-    current_state.wheel_vertical = 0;
+std::size_t LibevdevMouseInterfaceHandler::fill_report(std::span<std::uint8_t> buffer) {
+    std::array<std::uint8_t, 4> report{};
+    report[0] = static_cast<std::uint8_t>(
+            (current_state.left_pressed ? 0x01 : 0x00) |
+            (current_state.right_pressed ? 0x02 : 0x00) |
+            (current_state.middle_pressed ? 0x04 : 0x00) |
+            (current_state.side_pressed ? 0x08 : 0x00) |
+            (current_state.extra_pressed ? 0x10 : 0x00));
+    report[1] = static_cast<std::uint8_t>(current_state.move_horizontal);
+    report[2] = static_cast<std::uint8_t>(current_state.move_vertical);
+    report[3] = static_cast<std::uint8_t>(current_state.wheel_vertical);
+
+    const auto length = std::min(buffer.size(), report.size());
+    std::copy_n(report.begin(), length, buffer.begin());
+
+    // 相对位移/滚轮发出后归零，按钮状态保持
     current_state.move_horizontal = 0;
     current_state.move_vertical = 0;
-}
-
-LibevdevMouseInterfaceHandler::LibevdevMouseInterfaceHandler(UsbInterface &handle_interface) :
-    HidVirtualInterfaceHandler(handle_interface) {
-}
-
-std::uint16_t LibevdevMouseInterfaceHandler::get_report_descriptor_size() {
-    return report_descriptor.size();
-}
-
-data_type LibevdevMouseInterfaceHandler::get_report_descriptor() {
-    return report_descriptor;
-}
-
-data_type LibevdevMouseInterfaceHandler::request_get_report(std::uint8_t type, std::uint8_t report_id,
-                                                            std::uint16_t length,
-                                                            std::uint32_t *p_status) {
-    auto report_type = static_cast<HIDReportType>(type);
-    if (report_type == HIDReportType::Input) {
-        std::unique_lock lock(state_mutex);
-        data_type result;
-        switch (report_id) {
-            case 0: {
-                vector_append_to_net(result, (std::uint8_t) current_state.left_pressed);
-                break;
-            }
-            case 1: {
-                vector_append_to_net(result, (std::uint8_t) current_state.right_pressed);
-                break;
-            }
-            case 2: {
-                vector_append_to_net(result, (std::uint8_t) current_state.middle_pressed);
-                break;
-            }
-            case 3: {
-                vector_append_to_net(result, (std::uint8_t) current_state.side_pressed);
-                break;
-            }
-            case 4: {
-                vector_append_to_net(result, (std::uint8_t) current_state.extra_pressed);
-                break;
-            }
-            case 5: {
-                vector_append_to_net(result, (std::uint8_t) current_state.wheel_vertical);
-                break;
-            }
-            case 6: {
-                vector_append_to_net(result, (std::uint8_t) current_state.wheel_vertical);
-                break;
-            }
-            case 7: {
-                vector_append_to_net(result, (std::uint8_t) current_state.move_horizontal);
-                break;
-            }
-            case 8: {
-                vector_append_to_net(result, (std::uint8_t) current_state.move_vertical);
-                break;
-            }
-            default: {
-                SPDLOG_WARN("unhandled request_get_report");
-                *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-            }
-        }
-        return result;
-    }
-    SPDLOG_WARN("unhandled request_get_report");
-    *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-    return {};
-}
-
-data_type LibevdevMouseInterfaceHandler::request_get_idle(std::uint8_t type, std::uint8_t report_id,
-                                                          std::uint16_t length,
-                                                          std::uint32_t *p_status) {
-    (void) type;
-    (void) report_id;
-    (void) length;
-    // HID 1.11 §7.2.3：GET_IDLE 的 wLength 为 1，数据就是 idle rate 一个字节
-    // （0 = 无限）。原来返回 2 字节大端，主机截到 1 字节后拿到的是高字节 0，
-    // idle 值永远读成 0
-    *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
-    return {static_cast<std::uint8_t>(idle_speed.load() & 0xFF)};
-}
-
-void LibevdevMouseInterfaceHandler::request_set_idle(std::uint8_t speed, std::uint32_t *p_status) {
-    idle_speed = speed;
-}
-
+    current_state.wheel_vertical = 0;
+    return length;
 }

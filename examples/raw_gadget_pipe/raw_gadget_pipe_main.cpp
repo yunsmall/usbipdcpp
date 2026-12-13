@@ -1,5 +1,6 @@
 // raw-gadget 通用管道设备：bulk IN/OUT 回显，直接枚举到本机 UDC 上
 // （Linux，需要 root）。端点地址按 query_endpoints() 的结果分配。
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -7,11 +8,13 @@
 #include <thread>
 
 #include "../example_utils.h"
-#include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
 #include "usbipdcpp/transport/raw_gadget/EndpointInfo.h"
 #include "usbipdcpp/transport/raw_gadget/Gadget.h"
 
 using namespace usbipdcpp;
+using namespace usbipdcpp::device;
 
 int main(int argc, char **argv) {
     cxxopts::Options opts("raw_gadget_pipe",
@@ -19,7 +22,7 @@ int main(int argc, char **argv) {
     opts.add_options()
         ("u,udc", "UDC name under /sys/class/udc", cxxopts::value<std::string>()->default_value("dummy_udc.0"))
         ("d,driver", "UDC driver name", cxxopts::value<std::string>()->default_value("dummy_udc"))
-        ("no-demo", "Do not start the periodic sender / echo threads, just enumerate")
+        ("no-demo", "Do not start the periodic sender, just enumerate")
         ("h,help", "Print help");
     auto result = parse_example_args(opts, argc, argv);
     const auto udc_name = result["udc"].as<std::string>();
@@ -65,11 +68,23 @@ int main(int argc, char **argv) {
             },
     };
 
-    // 管道设备没有接口 handler（PipeDeviceHandler 自动管道化所有端点），接口手动定义
-    auto device = UsbDevice::make("1-1", 0x1234, 0x5690, interfaces, 1, 1, 0,
-                                  "/usbipdcpp/raw_gadget_pipe", UsbSpeed::High);
-    auto pipe = device->with_handler<device::PipeDeviceHandler>();
-    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5690, interfaces, 1, 1, 0, "/usbipdcpp/raw_gadget_pipe",
+                                  UsbSpeed::High);
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+    // 回显在 OUT 回调里同步完成，不再走 read() 队列和额外的回显线程；
+    // IN FIFO 给足空间，try_write 在满时丢弃，不阻塞适配器线程
+    const std::uint8_t in_address = *in_ep;
+    pipe.set_in_fifo_capacity(1 << 20);
+    pipe.set_out_handler([&pipe, in_address](std::uint8_t, std::span<const std::uint8_t> data) {
+        pipe.try_write(in_address, data);
+    });
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    device_handler->bind_interface(0, pipe_interface);
+    if (device_handler->setup_interface_handlers()) {
+        std::fprintf(stderr, "failed to create virtual pipe device\n");
+        return 1;
+    }
 
     raw_gadget::Gadget gadget(device, {.udc = udc});
     gadget.start(ec);
@@ -80,26 +95,15 @@ int main(int argc, char **argv) {
     std::printf("device presented on %s; press Ctrl+C / SIGTERM to stop\n", udc_name.c_str());
 
     std::atomic<bool> running{true};
-    std::thread echo_thread;
     std::thread sender_thread;
     if (demo) {
-        // 回显：收到的 OUT 数据原样发回
-        echo_thread = std::thread([&] {
-            device::PipeXfer xfer;
-            while (running) {
-                if (pipe->read(xfer, 200)) {
-                    std::printf("received %zu bytes on ep %02x, echoing\n", xfer.data.size(), xfer.ep);
-                    pipe->write(device::PipeXfer{.ep = *in_ep, .data = std::move(xfer.data)}, 200);
-                }
-            }
-        });
         // 周期发送：每 2 秒一条计数消息，证明 IN 通道活着
         sender_thread = std::thread([&] {
             std::uint32_t count = 0;
             while (running) {
                 auto msg = "message " + std::to_string(count++) + "\r\n";
                 std::printf("periodic send %zu bytes\n", msg.size());
-                pipe->write(device::PipeXfer{.ep = *in_ep, .data = data_type(msg.begin(), msg.end())}, 200);
+                pipe.write(PipeXfer{.ep = *in_ep, .data = data_type(msg.begin(), msg.end())}, 200);
                 std::this_thread::sleep_for(std::chrono::seconds(2));
             }
         });
@@ -107,9 +111,6 @@ int main(int argc, char **argv) {
 
     wait_for_exit();
     running = false;
-    if (echo_thread.joinable()) {
-        echo_thread.join();
-    }
     if (sender_thread.joinable()) {
         sender_thread.join();
     }

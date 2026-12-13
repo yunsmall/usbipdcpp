@@ -1,5 +1,8 @@
+#include <spdlog/spdlog.h>
+
 #include "libevdev_mouse.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <csignal>
@@ -11,7 +14,7 @@
 
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/device/devices/RelativeMouseHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 
 #include <libevdev/libevdev.h>
 
@@ -69,25 +72,22 @@ int main(int argc, char **argv) {
 
         spdlog::set_level(spdlog::level::trace);
 
-        // 接口描述与相对鼠标相同（HID 03/00/00 + 中断 IN 8/10），复用其工厂建接口，
-        // 再覆盖为本示例的 LibevdevMouseInterfaceHandler（把 libevdev 事件翻译成鼠标报告）
-        std::vector<UsbInterface> interfaces = {
-                RelativeMouseHandler::make_interface(0x81),
-        };
-
-        auto libevdev_mouse = UsbDevice::make(busid, 0x1234, 0x5678, interfaces, 1, 1, 0, "/usbipdcpp/libevdev_mouse",
-                                          UsbSpeed::Low, 0xabcd);
-        auto device_handler = libevdev_mouse->with_handler<SimpleVirtualDeviceHandler>();
-        auto mouse_handler = device_handler->bind_interface<LibevdevMouseInterfaceHandler>(0);
-        if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
-
-        LibevdevMouseInterfaceHandler &mouse_interface_handler = *mouse_handler;
+        // 5 按钮 + 滚轮 HID 鼠标，报告描述符由 handler 自己提供
+        auto libevdev_mouse = UsbDevice::make(busid, 0x1234, 0x5678,
+                                              {LibevdevMouseInterfaceHandler::make_interface(0x81)},
+                                              1, 1, 0, "/usbipdcpp/libevdev_mouse", UsbSpeed::Low);
+        auto device_handler = libevdev_mouse->with_device_handler<DeviceHandler>();
+        auto mouse_ref = device_handler->bind_interface<LibevdevMouseInterfaceHandler>(0);
+        if (!mouse_ref || device_handler->setup_interface_handlers()) {
+            std::cerr << "failed to create virtual mouse" << std::endl;
+            return 1;
+        }
 
         Server server;
 
         asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
 
-        server.add_device(std::move(libevdev_mouse));
+        server.add_device(libevdev_mouse);
 
         if (auto ec = server.start(endpoint); ec) {
             SPDLOG_ERROR("服务器启动失败：{}", ec.message());
@@ -126,23 +126,23 @@ int main(int argc, char **argv) {
             // 读取所有可用事件
             while ((rc = libevdev_next_event(opened_mouse.dev, LIBEVDEV_READ_FLAG_NORMAL, &ev)) == 0) {
                 // std::cout<<"尝试获取锁"<<std::endl;
-                std::lock_guard lock(mouse_interface_handler.state_mutex);
+                mouse_ref->update_state([&](LibevdevMouseInterfaceHandler::State &state) {
                 // std::cout<<"获取锁"<<std::endl;
                 switch (ev.type) {
                     case EV_REL:
                         // 鼠标移动事件
                         switch (ev.code) {
                             case REL_X: {
-                                mouse_interface_handler.current_state.move_horizontal = std::clamp(
-                                        mouse_interface_handler.current_state.move_horizontal + ev.value, -127, 127);
+                                state.move_horizontal = std::clamp(
+                                        state.move_horizontal + ev.value, -127, 127);
 
                                 std::cout << std::format("Mouse moved: X={}", ev.value) << std::endl;
                                 break;
                             }
 
                             case REL_Y: {
-                                mouse_interface_handler.current_state.move_vertical = std::clamp(
-                                        mouse_interface_handler.current_state.move_vertical + ev.value, -127, 127);
+                                state.move_vertical = std::clamp(
+                                        state.move_vertical + ev.value, -127, 127);
 
                                 std::cout << std::format("Mouse moved: Y={}", ev.value) << std::endl;
                                 break;
@@ -157,8 +157,8 @@ int main(int argc, char **argv) {
                                 break;
                             case REL_WHEEL_HI_RES: {
                                 auto resized = ev.value / 120;
-                                mouse_interface_handler.current_state.wheel_vertical = std::clamp(
-                                        mouse_interface_handler.current_state.wheel_vertical + resized, -127, 127);
+                                state.wheel_vertical = std::clamp(
+                                        state.wheel_vertical + resized, -127, 127);
 
                                 std::cout << std::format("Mouse wheel high resolution: Vertical={}", ev.value)
                                           << std::endl;
@@ -178,27 +178,27 @@ int main(int argc, char **argv) {
                         // 鼠标按键事件
                         switch (ev.code) {
                             case BTN_LEFT:
-                                mouse_interface_handler.current_state.left_pressed = ev.value;
+                                state.left_pressed = ev.value;
                                 std::cout << std::format("Left button: {}", ev.value ? "PRESSED" : "RELEASED")
                                           << std::endl;
                                 break;
                             case BTN_RIGHT:
-                                mouse_interface_handler.current_state.right_pressed = ev.value;
+                                state.right_pressed = ev.value;
                                 std::cout << std::format("Right button: {}", ev.value ? "PRESSED" : "RELEASED")
                                           << std::endl;
                                 break;
                             case BTN_MIDDLE:
-                                mouse_interface_handler.current_state.middle_pressed = ev.value;
+                                state.middle_pressed = ev.value;
                                 std::cout << std::format("Middle button: {}", ev.value ? "PRESSED" : "RELEASED")
                                           << std::endl;
                                 break;
                             case BTN_SIDE:
-                                mouse_interface_handler.current_state.side_pressed = ev.value;
+                                state.side_pressed = ev.value;
                                 std::cout << std::format("Side button: {}", ev.value ? "PRESSED" : "RELEASED")
                                           << std::endl;
                                 break;
                             case BTN_EXTRA:
-                                mouse_interface_handler.current_state.extra_pressed = ev.value;
+                                state.extra_pressed = ev.value;
                                 std::cout << std::format("Extra button: {}", ev.value ? "PRESSED" : "RELEASED")
                                           << std::endl;
                                 break;
@@ -220,7 +220,7 @@ int main(int argc, char **argv) {
                                                  ev.value)
                                   << std::endl;
                 }
-                mouse_interface_handler.state_cv.notify_all();
+                });
             }
 
             if (rc != -EAGAIN) {

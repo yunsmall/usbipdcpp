@@ -68,19 +68,19 @@ class FlipMouseHandler(usbipdcpp.HidVirtualInterfaceHandler):
     """自定义 HID 鼠标：每秒翻转一次左键状态"""
 
     def __init__(self, interface):
-        super().__init__(interface)
+        # HID 处理器在构造时接管报告描述符（内部拷贝一份，bytes 可以释放）
+        super().__init__(interface, REPORT_DESCRIPTOR)
         self._running = False
         self._thread = None
         self._left_pressed = False
 
-    def get_report_descriptor(self):
-        return REPORT_DESCRIPTOR
+    def fill_report(self, max_length):
+        # 有状态变化时核心才调用 fill_report；报告布局见 REPORT_DESCRIPTOR
+        report = BTN_LEFT if self._left_pressed else BTN_NONE
+        return report[:max_length]
 
-    def get_report_descriptor_size(self):
-        return len(REPORT_DESCRIPTOR)
-
-    def on_new_connection(self, session):
-        super().on_new_connection(session)
+    def on_connection(self):
+        super().on_connection()
         self._running = True
         self._thread = threading.Thread(target=self._flip_loop, daemon=True)
         self._thread.start()
@@ -96,8 +96,8 @@ class FlipMouseHandler(usbipdcpp.HidVirtualInterfaceHandler):
     def _flip_loop(self):
         while self._running:
             self._left_pressed = not self._left_pressed
-            report = BTN_LEFT if self._left_pressed else BTN_NONE
-            self.send_input_report(report)
+            # 标记状态变化并唤醒挂起的中断 IN；核心随后回调用 fill_report
+            self.mark_dirty()
             state = "按下" if self._left_pressed else "释放"
             print(f"左键: {state}")
             threading.Event().wait(1.0)
@@ -118,8 +118,8 @@ def main():
     device.device_protocol = 0x00
     device.configuration_value = 1
     device.num_configurations = 1
-    device.ep0_in = usbipdcpp.UsbEndpoint.get_ep0_in(UsbSpeed.Full)
-    device.ep0_out = usbipdcpp.UsbEndpoint.get_ep0_out(UsbSpeed.Full)
+    device.ep0_in = usbipdcpp.UsbEndpoint.get_ep0_in(usbipdcpp.UsbSpeed.Full)
+    device.ep0_out = usbipdcpp.UsbEndpoint.get_ep0_out(usbipdcpp.UsbSpeed.Full)
 
     interface = usbipdcpp.UsbInterface()
     interface.interface_class = usbipdcpp.ClassCode.HID
@@ -139,11 +139,11 @@ def main():
     iface_in_device = device.get_interface(0)
     mouse = FlipMouseHandler(iface_in_device)
 
-    device_handler = usbipdcpp.SimpleVirtualDeviceHandler(device)
+    device_handler = usbipdcpp.SimpleDeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Flip Mouse (Python)")
     device_handler.change_string_serial("python-flip-001")
-    device.set_handler(device_handler)
+    device.set_device_handler(device_handler)
     device_handler.bind_interface(0, mouse)
     device_handler.setup_interface_handlers()
 

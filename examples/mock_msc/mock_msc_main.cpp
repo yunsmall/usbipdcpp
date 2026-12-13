@@ -18,8 +18,13 @@ using namespace usbipdcpp::usbip;
 namespace {
 
 int run_usbip(const mock_msc::DeviceOptions &device_options, std::uint16_t port) {
+    auto device = mock_msc::make_device(device_options);
+    if (device.usb_device == nullptr) {
+        return 1;
+    }
+
     Server server;
-    server.add_device(mock_msc::make_device(device_options));
+    server.add_device(device.usb_device);
 
     const asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {
@@ -66,7 +71,10 @@ int run_raw_gadget(mock_msc::DeviceOptions device_options, const std::string &ud
     device_options.out_ep = static_cast<std::uint8_t>(*out_ep);
 
     auto device = mock_msc::make_device(device_options);
-    raw_gadget::Gadget gadget(device, {.udc = udc});
+    if (device.usb_device == nullptr) {
+        return 1;
+    }
+    raw_gadget::Gadget gadget(device.usb_device, {.udc = udc});
     gadget.start(ec);
     if (ec) {
         std::fprintf(stderr, "start raw-gadget failed: %s\n", ec.message().c_str());
@@ -90,6 +98,8 @@ int main(int argc, char **argv) {
     auto opts = make_example_options("mock_msc", "Virtual USB flash drive (USB/IP or raw-gadget)");
     opts.add_options()
             ("i,image", "Disk image path", cxxopts::value<std::string>()->default_value("disk.img"))
+            ("memory-mb", "Use a pure in-memory backend of this size (MB); ignores --image",
+             cxxopts::value<std::uint64_t>()->default_value("0"))
             ("super", "Export as SuperSpeed (USB 3.0; USB/IP only)")
             ("transport", "Transport backend: usbip | raw-gadget",
              cxxopts::value<std::string>()->default_value("usbip"))
@@ -102,6 +112,7 @@ int main(int argc, char **argv) {
     mock_msc::DeviceOptions device_options{
             .busid = result["busid"].as<std::string>(),
             .image_path = result["image"].as<std::string>(),
+            .memory_blocks = result["memory-mb"].as<std::uint64_t>() * 1024 * 1024 / 512,
             .speed = result.count("super") ? UsbSpeed::Super : UsbSpeed::High,
     };
     const auto transport = result["transport"].as<std::string>();

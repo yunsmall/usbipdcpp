@@ -3,13 +3,16 @@
  * @brief 绝对坐标鼠标虚拟设备示例
  */
 
+#include <array>
 #include <atomic>
 #include <iostream>
 #include <thread>
 
+#include <spdlog/spdlog.h>
+
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/AbsoluteMouseHandler.h"
 
 using namespace usbipdcpp;
@@ -46,15 +49,16 @@ int main(int argc, char **argv) {
 
     spdlog::set_level(spdlog::level::debug);
 
-    auto mouse_device = UsbDevice::make(busid, 0x1234, 0x5680,
-                                        {AbsoluteMouseHandler::make_interface(0x81)},
-                                        1, 1, 0, "/usbipdcpp/absolute_mouse");
-    auto device_handler = mouse_device->with_handler<SimpleVirtualDeviceHandler>();
+    auto device = UsbDevice::make(busid, 0x1234, 0x5680, {AbsoluteMouseHandler::make_interface(0x81)});
+    auto device_handler = device->with_device_handler<DeviceHandler>();
     auto mouse = device_handler->bind_interface<AbsoluteMouseHandler>(0);
-    if (!check_setup_result(device_handler->setup_interface_handlers())) return 1;
+    if (!mouse || device_handler->setup_interface_handlers()) {
+        SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+        return 1;
+    }
 
     Server server;
-    server.add_device(std::move(mouse_device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {

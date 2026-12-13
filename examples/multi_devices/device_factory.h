@@ -2,18 +2,21 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "usbipdcpp/core/Device.h"
 
 /**
- * @brief 设备工厂类，用于创建虚拟USB设备
+ * @brief 设备工厂类，用于创建虚拟 USB 设备（设备栈）
+ *
+ * 返回的 UsbDevice 自带 URB 桥和设备级 handler，可直接交给服务器。
  */
 class DeviceFactory {
 public:
     /**
-     * @brief 创建一个简单的虚拟HID设备
+     * @brief 创建一个简单的虚拟 HID 设备
      * @param index 设备索引 (1-10)
-     * @return 创建的设备共享指针
+     * @return 虚拟设备；失败返回 nullptr
      */
     static std::shared_ptr<usbipdcpp::UsbDevice> create_simple_device(int index);
 
@@ -25,31 +28,8 @@ public:
     static std::vector<std::shared_ptr<usbipdcpp::UsbDevice>> create_devices(int count);
 
 private:
-    /**
-     * @brief 生成设备busid
-     * @param index 设备索引
-     * @return busid字符串，格式如 "1-1", "1-2" 等
-     */
     static std::string generate_busid(int index);
-
-    /**
-     * @brief 生成设备路径
-     * @param index 设备索引
-     * @return 设备路径
-     */
     static std::string generate_path(int index);
-
-    /**
-     * @brief 生成vendor ID
-     * @param index 设备索引
-     * @return vendor ID
-     */
     static std::uint16_t generate_vendor_id(int index);
-
-    /**
-     * @brief 生成product ID
-     * @param index 设备索引
-     * @return product ID
-     */
     static std::uint16_t generate_product_id(int index);
 };

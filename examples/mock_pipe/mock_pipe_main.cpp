@@ -1,12 +1,17 @@
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <string>
 #include <thread>
 
+#include <spdlog/spdlog.h>
+
 #include "../example_utils.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -43,24 +48,30 @@ int main(int argc, char **argv) {
             },
     };
 
-    // 管道设备没有接口 handler（PipeDeviceHandler 自动管道化所有端点），接口手动定义
+    // 通用管道设备：PipeDevice 管理接口与端点 FIFO
     auto device = UsbDevice::make(busid, 0x1234, 0x5690, interfaces, 1, 1, 0, "/usbipdcpp/mock_pipe");
-    auto pipe = device->with_handler<PipeDeviceHandler>();
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    device_handler->bind_interface(0, pipe_interface);
+    if (device_handler->setup_interface_handlers()) {
+        SPDLOG_ERROR("创建设备失败：接口处理器绑定失败");
+        return 1;
+    }
 
     // 标准请求行为配置（可选，默认行为：接受存在的 alt、其余回错误）：
     // 演示拒绝接口级 SET_FEATURE——本设备（vendor 管道）不支持任何接口级
     // feature，回错误比假装成功清晰。必须在连接前设置
     PipeStandardRequestHandler req_handler;
-    req_handler.set_feature = [](PipeDeviceHandler &pipe, std::uint16_t feature_selector,
+    req_handler.set_feature = [](PipeDevice &, std::uint16_t feature_selector,
                                  std::uint32_t *p_status) {
+        (void) feature_selector;
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     };
-    pipe->set_standard_request_handler(std::move(req_handler));
-
-    if (!check_setup_result(pipe->setup_interface_handlers())) return 1;
+    pipe.set_standard_request_handler(std::move(req_handler));
 
     Server server;
-    server.add_device(std::move(device));
+    server.add_device(device);
 
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), port};
     if (auto ec = server.start(endpoint); ec) {
@@ -81,9 +92,9 @@ int main(int argc, char **argv) {
     std::thread echo_thread([&]() {
         PipeXfer xfer;
         while (running) {
-            if (pipe->read(xfer, 200)) {
+            if (pipe.read(xfer, 200)) {
                 SPDLOG_INFO("收到 {} 字节（ep {:02x}），回显", xfer.data.size(), xfer.ep);
-                pipe->write(PipeXfer{.ep = 0x81, .data = std::move(xfer.data)}, 200);
+                pipe.write(PipeXfer{.ep = 0x81, .data = std::move(xfer.data)}, 200);
             }
         }
     });
@@ -96,7 +107,7 @@ int main(int argc, char **argv) {
         while (running) {
             auto msg = "message " + std::to_string(count++) + "\r\n";
             SPDLOG_INFO("周期发送 {} 字节：{}", msg.size(), msg);
-            pipe->write(PipeXfer{.ep = 0x81, .data = data_type(msg.begin(), msg.end())}, 200);
+            pipe.write(PipeXfer{.ep = 0x81, .data = data_type(msg.begin(), msg.end())}, 200);
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     });

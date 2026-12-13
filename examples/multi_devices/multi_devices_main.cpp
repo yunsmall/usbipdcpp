@@ -26,9 +26,9 @@ int main(int argc, char **argv) {
     // 创建服务器
     usbipdcpp::usbip::Server server;
 
-    // 将所有设备添加到服务器
+    // 将所有设备添加到服务器（devices 持有 UsbDevice，设备核心随桥存活）
     for (auto &device: devices) {
-        server.add_device(std::move(device));
+        server.add_device(device);
     }
 
     // 设置监听端点

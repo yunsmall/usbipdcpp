@@ -27,8 +27,8 @@ def main():
     device.device_protocol = 0x00
     device.configuration_value = 1
     device.num_configurations = 1
-    device.ep0_in = usbipdcpp.UsbEndpoint.get_ep0_in(UsbSpeed.Full)
-    device.ep0_out = usbipdcpp.UsbEndpoint.get_ep0_out(UsbSpeed.Full)
+    device.ep0_in = usbipdcpp.UsbEndpoint.get_ep0_in(usbipdcpp.UsbSpeed.Full)
+    device.ep0_out = usbipdcpp.UsbEndpoint.get_ep0_out(usbipdcpp.UsbSpeed.Full)
 
     # 创建 HID 鼠标接口
     interface = usbipdcpp.UsbInterface()
@@ -52,11 +52,11 @@ def main():
     mouse = usbipdcpp.AbsoluteMouseHandler(iface_in_device, 1920, 1080)
 
     # 设置设备 handler，并把接口 handler 绑到设备 handler 上
-    device_handler = usbipdcpp.SimpleVirtualDeviceHandler(device)
+    device_handler = usbipdcpp.SimpleDeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Absolute Mouse (Python)")
     device_handler.change_string_serial("python-abs-mouse-001")
-    device.set_handler(device_handler)
+    device.set_device_handler(device_handler)
     device_handler.bind_interface(0, mouse)
     device_handler.setup_interface_handlers()
 

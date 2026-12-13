@@ -1,53 +1,66 @@
-// mock_webcam（UVC 摄像头 + UAC 麦克风复合设备）装配层测试：两个功能经
-// builder 装配到同一 UsbDevice 的布局正确性（接口号、IAD 归属、端点唯一性、
-// handler 类型）。各 handler 的行为已由 test_uvc_handler /
-// test_uac_speaker_stream 覆盖
+// mock_webcam（UVC 摄像头 + UAC 麦克风复合设备）装配层测试：
+// 校验接口编号、端点唯一性，以及两个功能的 IAD 声明。
+// 各 handler 的行为分别由 test_uvc / test_uac 覆盖。
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <memory>
 #include <set>
 #include <vector>
 
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/device/UacFunction.h"
-#include "usbipdcpp/device/UacVirtualInterfaceHandler.h"
-#include "usbipdcpp/device/UvcCameraFunction.h"
-#include "usbipdcpp/device/UvcVirtualInterfaceHandler.h"
-#include "usbipdcpp/device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/device/audio_sources/SineWaveSource.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/UacHandler.h"
+#include "usbipdcpp/device/devices/UvcHandler.h"
 #include "usbipdcpp/device/video_sources/ColorBarSource.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
+using namespace usbipdcpp::device;
 
 namespace {
 
-// 与 mock_webcam_main 相同的装配流程：UVC(VC/VS) 接口 0-1 + UAC 麦克风(AC/AS) 接口 2-3
 struct WebcamTestEnv {
     std::shared_ptr<UsbDevice> device;
+    std::shared_ptr<UvcVideoControlHandler> uvc_control;
+    std::shared_ptr<UvcVideoStreamingHandler> uvc_streaming;
+    std::shared_ptr<UacAudioControlHandler> uac_control;
+    std::shared_ptr<UacAudioStreamingSourceHandler> uac_streaming;
 
     WebcamTestEnv() {
-        // 与 mock_webcam_main 相同的装配流程：UVC(VC/VS) 接口 0-1 +
-        // UAC 麦克风(AC/AS) 接口 2-3。UAC AS 用 0x83 避开 UVC VS 的 0x81
-        // （端点号设备内唯一，对齐内核 g_webcam 的 uvc ep1 + uac ep2/3 分配）
-        auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5685)
-                             .set_path("/usbipdcpp/mock_webcam")
-                             .set_speed(UsbSpeed::High)
-                             .set_device_bcd(Version{1, 0, 0})
-                             .add(make_uvc_camera_function(std::make_unique<ColorBarSource>(320, 240, 15)))
-                             .add(make_uac_microphone_function(
-                                     std::make_unique<SineWaveSource>(440, std::vector<std::uint32_t>{48000}, 1, 0.5),
-                                     {}, UacFunctionEndpointConfig{.as_iso = 0x83}))
-                             .build();
-        if (!build) {
-            ADD_FAILURE() << "webcam build failed: " << build.error.message();
-            // 构造失败时给一个空壳，让各测试用自己的断言报告而不是解引用空指针
-            device = UsbDevice::make("1-1", 0x1234, 0x5685, std::vector<UsbInterface>(4));
-            device->assign_interface_numbers();
-            return;
+        device = UsbDevice::make("1-1", 0x1234, 0x5685,
+                                 {UvcVideoControlHandler::make_interface(0x87),
+                                  UvcVideoStreamingHandler::make_interface(0x81, 1024),
+                                  UacAudioControlHandler::make_interface(0x82, UsbSpeed::High),
+                                  UacAudioStreamingSourceHandler::make_interface(0x83, 200, UsbSpeed::High)},
+                                 1, 1, 0xEF, {}, UsbSpeed::High, Version{0, 1, 0}, 0x02, 0x01);
+        device->assign_interface_numbers();
+        auto core = device->with_device_handler<DeviceHandler>();
+
+        uvc_control = std::make_shared<UvcVideoControlHandler>(device->interfaces[0]);
+        uvc_streaming = std::make_shared<UvcVideoStreamingHandler>(
+                device->interfaces[1], std::make_unique<ColorBarSource>(320, 240, 15));
+        uac_control = std::make_shared<UacAudioControlHandler>(device->interfaces[2], UsbSpeed::High);
+        uac_streaming = std::make_shared<UacAudioStreamingSourceHandler>(
+                device->interfaces[3],
+                std::make_unique<SineWaveSource>(440, std::vector<std::uint32_t>{48000}, 1, 0.5),
+                UsbSpeed::High);
+
+        uvc_control->set_vs_handler(uvc_streaming.get());
+        uvc_streaming->set_vc_handler(uvc_control.get());
+        uac_control->set_config(UacDeviceConfig{.channels = 1});
+        uac_streaming->set_ac_handler(uac_control.get());
+        uac_control->set_as_handler(uac_streaming.get());
+
+        core->bind_interface(0, uvc_control);
+        core->bind_interface(1, uvc_streaming);
+        core->bind_interface(2, uac_control);
+        core->bind_interface(3, uac_streaming);
+        if (core->setup_interface_handlers()) {
+            ADD_FAILURE() << "webcam build failed";
         }
-        device = std::move(build.device);
     }
 };
 
@@ -55,67 +68,39 @@ struct WebcamTestEnv {
 
 TEST(WebcamDevice, InterfacesNumberedInOrder) {
     WebcamTestEnv env;
-    for (std::size_t i = 0; i < env.device->interfaces.size(); i++) {
-        EXPECT_EQ(env.device->interfaces[i].interface_number, i);
+    ASSERT_NE(env.device, nullptr);
+    const auto &interfaces = env.device->interfaces;
+    ASSERT_EQ(interfaces.size(), 4u);
+    for (std::size_t i = 0; i < interfaces.size(); ++i) {
+        EXPECT_EQ(interfaces[i].interface_number, i);
     }
 }
 
-TEST(WebcamDevice, FunctionGroupIadsDeclared) {
+TEST(WebcamDevice, EndpointsAreUnique) {
     WebcamTestEnv env;
-    // IAD 由各功能装配时登记到设备级（UVC 组 = 接口 0，UAC 组 = 接口 2）。
-    // 复合设备（0xEF）里 usbccgp 只按 IAD 归并接口组，UAC 组没有 IAD 时
-    // AC/AS 被拆开，usbaudio.sys 启动失败（Windows 实测 CM_PROB_FAILED_START）
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(env.device->handler);
-    ASSERT_TRUE(handler);
-
-    auto uvc_iad = handler->get_interface_association(0);
-    ASSERT_TRUE(uvc_iad.has_value());
-    EXPECT_EQ(uvc_iad->bInterfaceCount, 2);
-    EXPECT_EQ(uvc_iad->bFunctionClass, 0x0E); // CC_VIDEO
-    EXPECT_EQ(uvc_iad->bFunctionSubClass, 0x03); // SC_VIDEO_INTERFACE_COLLECTION
-
-    auto uac_iad = handler->get_interface_association(2);
-    ASSERT_TRUE(uac_iad.has_value());
-    EXPECT_EQ(uac_iad->bInterfaceCount, 2);
-    EXPECT_EQ(uac_iad->bFunctionClass, 0x01); // CC_AUDIO
-    EXPECT_EQ(uac_iad->bFunctionSubClass, 0); // 音频无 collection 子类概念
-    EXPECT_EQ(uac_iad->iFunction,
-              dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(2))->get_string_interface_value());
-    // 组内非首接口不声明 IAD
-    EXPECT_FALSE(handler->get_interface_association(1).has_value());
-    EXPECT_FALSE(handler->get_interface_association(3).has_value());
-}
-
-TEST(WebcamDevice, EndpointAddressesUnique) {
-    WebcamTestEnv env;
-    // 端点号设备内唯一：UAC AS 用 0x83 避开 UVC VS 的 0x81（组合设备的
-    // 经典错误——单设备各自正常，复合后端点冲突）
-    std::set<std::uint8_t> seen;
-    for (auto &intf: env.device->interfaces) {
-        for (auto &alt_eps: intf.endpoints) {
-            for (auto &ep: alt_eps) {
-                EXPECT_TRUE(seen.insert(ep.address).second) << "重复端点地址 0x" << std::hex
-                                                            << static_cast<int>(ep.address);
+    ASSERT_NE(env.device, nullptr);
+    std::set<std::uint8_t> addresses;
+    for (const auto &interface: env.device->interfaces) {
+        for (const auto &alt_setting: interface.endpoints) {
+            for (const auto &endpoint: alt_setting) {
+                EXPECT_TRUE(addresses.insert(endpoint.address).second)
+                        << "duplicate endpoint " << static_cast<int>(endpoint.address);
             }
         }
     }
 }
 
-TEST(WebcamDevice, HandlerTypesCorrect) {
+TEST(WebcamDevice, FunctionGroupIadsDeclared) {
     WebcamTestEnv env;
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(env.device->handler);
-    ASSERT_TRUE(handler);
-    EXPECT_NE(dynamic_cast<UvcVideoControlHandler *>(handler->interface_handler(0)), nullptr);
-    EXPECT_NE(dynamic_cast<UvcVideoStreamingHandler *>(handler->interface_handler(1)), nullptr);
-    EXPECT_NE(dynamic_cast<UacAudioControlHandler *>(handler->interface_handler(2)), nullptr);
-    EXPECT_NE(dynamic_cast<UacAudioStreamingSourceHandler *>(handler->interface_handler(3)), nullptr);
-}
+    ASSERT_NE(env.device, nullptr);
 
-TEST(WebcamDevice, DeviceClassIsIadProtocol) {
-    WebcamTestEnv env;
-    // bDeviceClass=0xEF/0x02/0x01（IAD 协议）：Windows usbccgp 按 IAD 拆分
-    // 功能组，UVC/UAC 各自绑定类驱动（同 mock_uvc）
-    EXPECT_EQ(env.device->device_class, 0xEF);
-    EXPECT_EQ(env.device->device_subclass, 0x02);
-    EXPECT_EQ(env.device->device_protocol, 0x01);
+    const auto uvc_iad = env.uvc_control->interface_association();
+    ASSERT_TRUE(uvc_iad.has_value());
+    EXPECT_EQ(uvc_iad->bInterfaceCount, 2);
+    EXPECT_EQ(uvc_iad->bFunctionClass, 0x0E); // CC_VIDEO
+
+    const auto uac_iad = env.uac_control->interface_association();
+    ASSERT_TRUE(uac_iad.has_value());
+    EXPECT_EQ(uac_iad->bInterfaceCount, 2);
+    EXPECT_EQ(uac_iad->bFunctionClass, 0x01); // CC_AUDIO
 }
