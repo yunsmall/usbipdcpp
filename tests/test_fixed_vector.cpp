@@ -49,6 +49,7 @@ TEST(FixedVector, EmptyAndCapacity) {
     EXPECT_FALSE(vector.full());
     EXPECT_EQ(vector.size(), 0u);
     EXPECT_EQ(vector.capacity(), 4u);
+    EXPECT_EQ((FixedVector<std::uint8_t, 4>::capacity_limit()), 4u);
     EXPECT_EQ(vector.data(), vector.begin());
     EXPECT_EQ(vector.begin(), vector.end());
 }

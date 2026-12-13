@@ -3,13 +3,33 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "usbipdcpp/utils/RingBuffer.h"
 
 using namespace usbipdcpp;
 
+namespace {
+
+/// RingBuffer 不持有内存，测试里由这个辅助对象提供存储
+struct TestRing {
+    explicit TestRing(std::size_t capacity) : storage(capacity), rb(std::span<std::uint8_t>(storage)) {
+    }
+
+    void rebind(std::size_t capacity) {
+        storage.assign(capacity, 0);
+        rb.rebind(std::span<std::uint8_t>(storage));
+    }
+
+    std::vector<std::uint8_t> storage;
+    RingBuffer rb;
+};
+
+} // namespace
+
 TEST(RingBuffer, WriteRead) {
-    RingBuffer rb(8);
+    TestRing ring(8);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 5> data = {1, 2, 3, 4, 5};
 
     EXPECT_EQ(rb.write(data.data(), data.size()), 5u);
@@ -26,7 +46,8 @@ TEST(RingBuffer, WriteRead) {
 }
 
 TEST(RingBuffer, WrapAround) {
-    RingBuffer rb(4);
+    TestRing ring(4);
+    auto &rb = ring.rb;
     std::array<std::uint8_t, 4> out{};
 
     // 写满
@@ -47,7 +68,8 @@ TEST(RingBuffer, WrapAround) {
 }
 
 TEST(RingBuffer, ZeroCapacity) {
-    RingBuffer rb(0);
+    TestRing ring(0);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 1> data = {1};
     EXPECT_EQ(rb.write(data.data(), 1), 0u);
     EXPECT_EQ(rb.size(), 0u);
@@ -56,7 +78,8 @@ TEST(RingBuffer, ZeroCapacity) {
 }
 
 TEST(RingBuffer, PartialWrite) {
-    RingBuffer rb(4);
+    TestRing ring(4);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 8> data = {1, 2, 3, 4, 5, 6, 7, 8};
     // 容量 4，只写入前 4 个
     EXPECT_EQ(rb.write(data.data(), data.size()), 4u);
@@ -69,7 +92,8 @@ TEST(RingBuffer, PartialWrite) {
 }
 
 TEST(RingBuffer, PeekDoesNotConsume) {
-    RingBuffer rb(4);
+    TestRing ring(4);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 2> data = {9, 8};
     rb.write(data.data(), 2);
 
@@ -85,7 +109,8 @@ TEST(RingBuffer, PeekDoesNotConsume) {
 }
 
 TEST(RingBuffer, Clear) {
-    RingBuffer rb(4);
+    TestRing ring(4);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 3> data = {1, 2, 3};
     rb.write(data.data(), 3);
     rb.clear();
@@ -98,55 +123,105 @@ TEST(RingBuffer, Clear) {
     EXPECT_EQ(rb.size(), 3u);
 }
 
-TEST(RingBuffer, ResizePreservesData) {
-    RingBuffer rb(4);
+TEST(RingBuffer, PrependKeepsNewDataFirst) {
+    TestRing ring(8);
+    auto &rb = ring.rb;
+    const std::array<std::uint8_t, 2> old_data = {7, 8};
+    rb.write(old_data.data(), old_data.size());
+
+    const std::array<std::uint8_t, 2> fresh = {1, 2};
+    EXPECT_EQ(rb.prepend(fresh.data(), fresh.size()), 2u);
+    EXPECT_EQ(rb.size(), 4u);
+
+    std::array<std::uint8_t, 4> out{};
+    EXPECT_EQ(rb.read(out.data(), 4), 4u);
+    const std::array<std::uint8_t, 4> expect = {1, 2, 7, 8};
+    EXPECT_TRUE(std::equal(out.begin(), out.end(), expect.begin()));
+}
+
+TEST(RingBuffer, PrependTruncatesWhenFull) {
+    TestRing ring(4);
+    auto &rb = ring.rb;
+    const std::array<std::uint8_t, 3> old_data = {5, 6, 7};
+    rb.write(old_data.data(), old_data.size());
+
+    // 只剩 1 字节，保留新数据的头部
+    const std::array<std::uint8_t, 2> fresh = {1, 2};
+    EXPECT_EQ(rb.prepend(fresh.data(), fresh.size()), 1u);
+    EXPECT_EQ(rb.size(), 4u);
+
+    std::array<std::uint8_t, 4> out{};
+    EXPECT_EQ(rb.read(out.data(), 4), 4u);
+    const std::array<std::uint8_t, 4> expect = {1, 5, 6, 7};
+    EXPECT_TRUE(std::equal(out.begin(), out.end(), expect.begin()));
+}
+
+TEST(RingBuffer, RebindWithExistingDataKeepsOrder) {
+    TestRing ring(4);
+    auto &rb = ring.rb;
+    const std::array<std::uint8_t, 3> data = {7, 8, 9};
+    ASSERT_EQ(rb.write(data.data(), data.size()), 3u);
+
+    // 模拟动态扩容：新存储的前 3 字节已经是按序数据
+    std::vector<std::uint8_t> grown(8, 0);
+    std::copy(data.begin(), data.end(), grown.begin());
+    ring.storage = grown;
+    rb.rebind(std::span<std::uint8_t>(ring.storage), data.size());
+
+    EXPECT_EQ(rb.capacity(), 8u);
+    EXPECT_EQ(rb.size(), 3u);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_EQ(rb.read(out.data(), 8), 3u);
+    EXPECT_EQ(out[0], 7);
+    EXPECT_EQ(out[1], 8);
+    EXPECT_EQ(out[2], 9);
+    EXPECT_TRUE(rb.empty());
+}
+
+TEST(RingBuffer, RebindWithExistingDataClampsToCapacity) {
+    TestRing ring(4);
+    auto &rb = ring.rb;
+    std::array<std::uint8_t, 4> storage = {1, 2, 3, 4};
+    // initial_size 大于容量时按容量截断
+    rb.rebind(std::span<std::uint8_t>(storage), 100);
+    EXPECT_EQ(rb.size(), 4u);
+
+    // initial_size 为 0 = 空缓冲
+    rb.rebind(std::span<std::uint8_t>(storage), 0);
+    EXPECT_EQ(rb.size(), 0u);
+}
+
+TEST(RingBuffer, EmptyStorageIsInert) {
+    RingBuffer rb{std::span<std::uint8_t>()};
+    const std::array<std::uint8_t, 2> data = {1, 2};
+    EXPECT_EQ(rb.write(data.data(), 2), 0u);
+    EXPECT_EQ(rb.prepend(data.data(), 2), 0u);
+    std::array<std::uint8_t, 2> out{};
+    EXPECT_EQ(rb.read(out.data(), 2), 0u);
+    EXPECT_EQ(rb.peek(out.data(), 2), 0u);
+    EXPECT_TRUE(rb.empty());
+    EXPECT_TRUE(rb.full());
+}
+
+TEST(RingBuffer, RebindClearsAndChangesCapacity) {
+    TestRing ring(4);
+    auto &rb = ring.rb;
     const std::array<std::uint8_t, 4> data = {1, 2, 3, 4};
     rb.write(data.data(), 4);
 
-    // 扩大容量，保留全部数据
-    rb.resize(8);
+    // 换一块更大的存储：旧数据丢弃（rebind 只在初始化/断连时调用）
+    ring.rebind(8);
     EXPECT_EQ(rb.capacity(), 8u);
-    EXPECT_EQ(rb.size(), 4u);
+    EXPECT_EQ(rb.size(), 0u);
+    EXPECT_EQ(rb.write(data.data(), 4), 4u);
     std::array<std::uint8_t, 8> out{};
     EXPECT_EQ(rb.read(out.data(), 8), 4u);
     EXPECT_EQ(out[0], 1);
     EXPECT_EQ(out[3], 4);
-}
 
-TEST(RingBuffer, ResizeShrinkTruncates) {
-    RingBuffer rb(4);
-    const std::array<std::uint8_t, 4> data = {1, 2, 3, 4};
-    rb.write(data.data(), 4);
-
-    // 缩小容量，保留最旧的数据（FIFO 顺序截断）
-    rb.resize(2);
-    EXPECT_EQ(rb.capacity(), 2u);
-    EXPECT_EQ(rb.size(), 2u);
-    std::array<std::uint8_t, 4> out{};
-    EXPECT_EQ(rb.read(out.data(), 4), 2u);
-    EXPECT_EQ(out[0], 1);
-    EXPECT_EQ(out[1], 2);
-
-    // 缩小后可继续写入
-    const std::array<std::uint8_t, 2> more = {5, 6};
-    EXPECT_EQ(rb.write(more.data(), 2), 2u);
-    EXPECT_EQ(rb.read(out.data(), 4), 2u);
-    EXPECT_EQ(out[0], 5);
-    EXPECT_EQ(out[1], 6);
-}
-
-TEST(RingBuffer, ResizeToZero) {
-    RingBuffer rb(4);
-    const std::array<std::uint8_t, 4> data = {1, 2, 3, 4};
-    rb.write(data.data(), 4);
-
-    rb.resize(0);
+    // 缩到 0：不再接收数据
+    ring.rebind(0);
     EXPECT_EQ(rb.capacity(), 0u);
     EXPECT_TRUE(rb.empty());
     EXPECT_EQ(rb.write(data.data(), 4), 0u);
-
-    // 从 0 扩回可正常使用
-    rb.resize(4);
-    EXPECT_EQ(rb.write(data.data(), 4), 4u);
-    EXPECT_EQ(rb.size(), 4u);
 }

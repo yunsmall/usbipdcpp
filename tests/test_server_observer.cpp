@@ -17,7 +17,8 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -176,21 +177,15 @@ public:
     }
 };
 
-// 可标记"已物理移除"的设备级 handler
-class ToggleRemovedDeviceHandler : public SimpleVirtualDeviceHandler {
-public:
-    using SimpleVirtualDeviceHandler::SimpleVirtualDeviceHandler;
+// 虚拟设备没有真实热插拔；测试通过桥的 notify_device_removed() 模拟拔出
+void mark_device_removed(const std::shared_ptr<UsbDevice> &device) {
+    auto bridge = std::dynamic_pointer_cast<device::VirtualDeviceUrbBridge>(device->handler);
+    ASSERT_NE(bridge, nullptr);
+    bridge->notify_device_removed();
+}
 
-    std::shared_ptr<std::atomic_bool> removed_flag;
-
-    bool is_device_removed() const override {
-        return removed_flag && removed_flag->load();
-    }
-};
-
-// 构造测试用虚拟键盘；removed_flag 非空时设备级 handler 可被标记"已物理移除"
-std::shared_ptr<UsbDevice> make_keyboard(std::shared_ptr<std::atomic_bool> removed_flag = nullptr,
-                                         const std::string &busid = "1-1") {
+// 构造测试用虚拟键盘
+std::shared_ptr<UsbDevice> make_keyboard(const std::string &busid = "1-1") {
     std::vector<UsbInterface> interfaces = {
             UsbInterface{
                     .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
@@ -224,17 +219,10 @@ std::shared_ptr<UsbDevice> make_keyboard(std::shared_ptr<std::atomic_bool> remov
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    if (removed_flag) {
-        auto handler = mock_keyboard->with_handler<ToggleRemovedDeviceHandler>();
-        handler->bind_interface<KeyboardHandler>(0);
-        handler->removed_flag = removed_flag;
-        (void) handler->setup_interface_handlers();
-    }
-    else {
-        auto handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
-        handler->bind_interface<KeyboardHandler>(0);
-        (void) handler->setup_interface_handlers();
-    }
+    auto device_handler = std::make_shared<device::DeviceHandler>(*mock_keyboard);
+    device_handler->bind_interface(0, std::make_shared<device::KeyboardHandler>(mock_keyboard->interfaces[0]));
+    (void) device_handler->setup_interface_handlers();
+    mock_keyboard->handler = std::make_shared<device::VirtualDeviceUrbBridge>(*mock_keyboard, device_handler);
     return mock_keyboard;
 }
 } // namespace
@@ -292,8 +280,8 @@ TEST(TestServerObserver, DeviceReleasedReasonDeviceRemoved) {
     RecordingObserver observer;
     Server server;
     ServerStopper stopper(server);
-    auto removed_flag = std::make_shared<std::atomic_bool>(false);
-    server.add_device(make_keyboard(removed_flag));
+    auto device = make_keyboard();
+    server.add_device(device);
     server.add_observer(&observer);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
@@ -301,7 +289,7 @@ TEST(TestServerObserver, DeviceReleasedReasonDeviceRemoved) {
     ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
     ASSERT_EQ(import_device(client, "1-1"), 0u);
 
-    removed_flag->store(true); // 传输期间设备被物理拔出
+    mark_device_removed(device); // 传输期间设备被物理拔出
     client.close();
     ASSERT_TRUE(wait_for_event_count(observer, "ended", 1));
 
@@ -670,9 +658,9 @@ TEST(TestServerObserver, ConcurrentSessionsAllNotified) {
     RecordingObserver observer;
     Server server;
     ServerStopper stopper(server);
-    server.add_device(make_keyboard(nullptr, "1-1"));
-    server.add_device(make_keyboard(nullptr, "1-2"));
-    server.add_device(make_keyboard(nullptr, "1-3"));
+    server.add_device(make_keyboard("1-1"));
+    server.add_device(make_keyboard("1-2"));
+    server.add_device(make_keyboard("1-3"));
     server.add_observer(&observer);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
@@ -819,8 +807,8 @@ TEST(TestServerObserver, DeviceAddedNotifiedOnAddDevice) {
     ServerStopper stopper(server);
     server.add_observer(&observer);
 
-    server.add_device(make_keyboard(nullptr, "2-1"));
-    server.add_device(make_keyboard(nullptr, "2-2"));
+    server.add_device(make_keyboard("2-1"));
+    server.add_device(make_keyboard("2-2"));
 
     const auto events = observer.snapshot();
     EXPECT_EQ(count_events(events, "added", "2-1"), 1u);
@@ -878,8 +866,8 @@ TEST(TestServerObserver, AddDeviceRejectsDuplicateBusid) {
     ServerStopper stopper(server);
     server.add_observer(&observer);
 
-    EXPECT_EQ(server.add_device(make_keyboard(nullptr, "2-1")), AddDeviceStatus::Added);
-    EXPECT_EQ(server.add_device(make_keyboard(nullptr, "2-1")), AddDeviceStatus::AlreadyBound);
+    EXPECT_EQ(server.add_device(make_keyboard("2-1")), AddDeviceStatus::Added);
+    EXPECT_EQ(server.add_device(make_keyboard("2-1")), AddDeviceStatus::AlreadyBound);
     EXPECT_EQ(observer.count("added"), 1u) << "被拒绝的添加不得发通知";
 
     // 设备正被会话占用时，同 busid 添加返回 InUse
@@ -887,7 +875,7 @@ TEST(TestServerObserver, AddDeviceRejectsDuplicateBusid) {
     asio::ip::tcp::socket client(io);
     ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
     ASSERT_EQ(import_device(client, "2-1"), 0u);
-    EXPECT_EQ(server.add_device(make_keyboard(nullptr, "2-1")), AddDeviceStatus::InUse);
+    EXPECT_EQ(server.add_device(make_keyboard("2-1")), AddDeviceStatus::InUse);
     EXPECT_EQ(observer.count("added"), 1u);
     client.close();
 }

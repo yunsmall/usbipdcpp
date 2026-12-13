@@ -4,7 +4,6 @@
 #include <cstdint>
 
 #include "usbipdcpp/utils/EndpointTable.h"
-#include "usbipdcpp/device/VirtualDeviceTransferOperator.h"
 
 using namespace usbipdcpp;
 
@@ -128,20 +127,4 @@ TEST(EndpointTable, SparseMapIterationKeepsAddressWithValue) {
     }
     EXPECT_TRUE(saw_out);
     EXPECT_TRUE(saw_in);
-}
-
-TEST(EndpointTable, VirtualDeviceOperatorRoutesByEndpointAndRejectsConflicts) {
-    device::VirtualDeviceTransferOperator op;
-    GenericTransferOperator first;
-    GenericTransferOperator second;
-
-    EXPECT_TRUE(op.register_endpoint_operator(0x10, &first));
-    EXPECT_FALSE(op.register_endpoint_operator(0x81, &first));
-    EXPECT_FALSE(op.register_endpoint_operator(0x81, &first));
-    EXPECT_TRUE(op.register_endpoint_operator(0x81, &second));
-    EXPECT_EQ(op.get_operator_for_ep(0x81), &first);
-
-    // 未注册端点回退到默认 operator，而不是空指针
-    EXPECT_NE(op.get_operator_for_ep(0x02), nullptr);
-    EXPECT_NE(op.get_operator_for_ep(0x02), &first);
 }

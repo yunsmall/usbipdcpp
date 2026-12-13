@@ -17,9 +17,9 @@ if ! command -v mkfs.ext4 > /dev/null 2>&1; then
     exit 0
 fi
 
-echo "== msc_mount: 记录启动前块设备快照与 dmesg 行数"
+echo "== msc_mount: 记录启动前块设备快照与 dmesg 标记"
 BEFORE=$(snapshot_block_devices)
-DMESG_LINES=$(sudo dmesg | wc -l)
+DMESG_MARK=$(dmesg_mark)
 
 echo "== msc_mount: 启动设备（传输 $E2E_TRANSPORT，镜像 $WORK_DIR/disk.img）"
 start_device msc -i "$WORK_DIR/disk.img" || { report msc_mount; exit 1; }
@@ -31,7 +31,7 @@ attach_device 1-1
 NEW_DEV=""
 for _ in $(seq 1 100); do
     NEW_DEV=$(find_new_block_device "$BEFORE")
-    DMESG_DEV=$(dmesg_find_new_device "$DMESG_LINES")
+    DMESG_DEV=$(dmesg_find_new_device "$DMESG_MARK")
     [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] && break
     sleep 0.1
 done

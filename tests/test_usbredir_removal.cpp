@@ -6,7 +6,7 @@
 #include <atomic>
 
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/transport/usbredir/Server.h"
 
@@ -25,9 +25,9 @@ public:
     std::atomic<int> stop_calls{0};
 };
 
-class RemovableTestHandler final : public AbstDeviceHandler {
+class RemovableTestHandler final : public UrbExecutor {
 public:
-    using AbstDeviceHandler::AbstDeviceHandler;
+    using UrbExecutor::UrbExecutor;
 
     void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint, usbipdcpp::error_code &) override {
     }
@@ -36,8 +36,9 @@ public:
         return CancelResult::NotFound;
     }
 
-    void on_device_removed() override {
+    void notify_device_removed() override {
         removed.store(true, std::memory_order_release);
+        UrbExecutor::notify_device_removed();
     }
 
     bool is_device_removed() const override {

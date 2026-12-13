@@ -9,18 +9,22 @@ DURATION="${STRESS_SECONDS:-60}"
 
 setup_workdir stress_net
 echo "== stress_net: 启动服务器 + attach（持续 ${DURATION}s）"
-start_server mock_ecm || { report stress_net; exit 1; }
+start_device ecm || { report stress_net; exit 1; }
 attach_device 1-1
 
 NETDEV=$(wait_netdev 10) || true
 assert "网卡出现（$NETDEV）" [ -n "$NETDEV" ]
-[ -n "$NETDEV" ] || { stop_server; report stress_net; exit 1; }
+[ -n "$NETDEV" ] || { stop_device; report stress_net; exit 1; }
 sudo ip addr add 192.168.53.2/24 dev "$NETDEV"
 sudo ip link set "$NETDEV" up
 sleep 1
 assert "ping 通" ping -c 2 -W 1 192.168.53.1
 
-SERVER_PID=$(sudo ss -tlnp "sport = :$PORT" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1)
+if [ "$E2E_TRANSPORT" = "raw-gadget" ]; then
+    SERVER_PID=$(cat "$RAW_GADGET_PID_FILE" 2>/dev/null || true)
+else
+    SERVER_PID=$(sudo ss -tlnp "sport = :$PORT" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1)
+fi
 RSS_BEFORE=$(awk '/VmRSS/{print $2}' "/proc/$SERVER_PID/status" 2>/dev/null || echo 0)
 
 RESULT=$(timeout $((DURATION + 30)) python3 "$SHARED_DIR/net_stress.py" 192.168.53.1 5000 8192 "$DURATION" 2>&1 || true)
@@ -37,5 +41,5 @@ AFTER=$(timeout 20 python3 "$SHARED_DIR/net_echo.py" 192.168.53.1 5000 8192 2>&1
 assert "压测后仍能正常回显" grep -q "ECHO_OK" <<<"$AFTER"
 
 sudo ip addr flush dev "$NETDEV" 2>/dev/null || true
-stop_server
+stop_device
 report stress_net

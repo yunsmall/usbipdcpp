@@ -14,7 +14,7 @@ EXTRA=()
 if [ "$HID_EVENTS" != "1" ]; then
     EXTRA=(--no-demo)
 fi
-start_server mock_mouse "${EXTRA[@]}" || { report mouse; exit 1; }
+start_device mouse "${EXTRA[@]}" || { report mouse; exit 1; }
 attach_device 1-1
 
 # 等鼠标设备（by-path 定位，避免 eventX 编号错位）
@@ -25,7 +25,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 assert "鼠标设备出现（$MOUSE）" [ -n "$MOUSE" ]
-[ -n "$MOUSE" ] || { stop_server; report mouse; exit 1; }
+[ -n "$MOUSE" ] || { stop_device; report mouse; exit 1; }
 
 if [ "$HID_EVENTS" = "1" ]; then
     EVENTS=$(timeout 3 sudo evtest "$MOUSE" 2>/dev/null | grep -c "EV_REL" || true)
@@ -34,5 +34,5 @@ else
     echo "  [SKIP] HID_EVENTS=0：不注入鼠标移动（只验证枚举；设 HID_EVENTS=1 开启）"
 fi
 
-stop_server
+stop_device
 report mouse

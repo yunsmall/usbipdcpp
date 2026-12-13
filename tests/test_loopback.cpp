@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/transport/loopback/Connection.h"
@@ -29,26 +29,26 @@ struct RecordedSubmission {
 };
 
 /// 最小设备 handler：记录提交，按需同步完成、挂起等待取消或返回致命错误
-class LoopbackTestHandler : public AbstDeviceHandler {
+class LoopbackTestHandler : public UrbExecutor {
 public:
-    using AbstDeviceHandler::AbstDeviceHandler;
+    using UrbExecutor::UrbExecutor;
 
     enum class CancelMode {
         Sync,
         Pending,
     };
 
-    void on_new_connection(TransferResponder &responder, error_code &ec) override {
+    void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) override {
         if (fail_start) {
             ec = make_error_code(ErrorType::INTERNAL_ERROR);
             return;
         }
-        AbstDeviceHandler::on_new_connection(responder, ec);
+        UrbExecutor::start(responder, pacing, ec);
     }
 
-    void on_disconnection(error_code &ec) override {
+    void stop(error_code &ec) override {
         disconnected = true;
-        AbstDeviceHandler::on_disconnection(ec);
+        UrbExecutor::stop(ec);
     }
 
     /// 模拟设备侧请求停止：走真实的 responder 回调路径
@@ -135,7 +135,7 @@ public:
 
     /// 从测试线程异步完成一笔 IN 请求（模拟设备后台线程）
     void complete_in(std::uint32_t id, const TransferRequest &request) {
-        auto *op = get_transfer_operator();
+        auto *op = transfer_operator();
         void *raw = op->alloc_transfer_handle(request);
         TransferHandle transfer(raw, op);
         responder->submit(TransferCompletion::ok_with_transfer(id, 0, std::move(transfer)));

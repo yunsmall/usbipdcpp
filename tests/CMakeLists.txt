@@ -53,10 +53,13 @@ add_test_file(test_fixed_vector)
 if (TARGET usbipdcpp_heap_guard)
     add_test_file(test_zero_heap)
     target_link_libraries(test_zero_heap PRIVATE usbipdcpp_heap_guard)
+    # 设备类 IN 队列的零堆用例需要设备栈
+    if (TARGET usbipdcpp_device)
+        target_link_libraries(test_zero_heap PRIVATE usbipdcpp_device)
+    endif ()
 endif ()
 add_usbip_test_file(test_transfer_handle)
 add_usbip_test_file(test_endpoint_table)
-target_link_libraries(test_endpoint_table PRIVATE usbipdcpp_virtual_device)
 add_test_file(test_transfer_operator_pool)
 if (TARGET usbipdcpp_loopback)
     add_test_file(test_loopback)
@@ -73,19 +76,25 @@ endif ()
 
 # DCD 后端：用 MockDcd 覆盖控制传输、端点开关、ZLP、halt 和总线事件，
 # 不依赖真实硬件
-if (TARGET usbipdcpp_dcd AND TARGET usbipdcpp_virtual_device)
+if (TARGET usbipdcpp_dcd AND TARGET usbipdcpp_device)
     # DCD 相关测试统一放在 dcd/ 子目录：契约测试与各设备集成测试分开登记
     add_subdirectory(dcd)
+endif ()
+
+# ==================== 设备核心 ====================
+# 端点优先设备栈的契约测试，验证端点语义和流控
+if (TARGET usbipdcpp_device)
+    add_subdirectory(device)
 endif ()
 
 # ==================== usbredir ====================
 # usbredir 传输：本机回环 TCP + 协议对端（support/usbredir_client），
 # 覆盖控制/批量往返、配置/alt setting、中断 IN 流和非法端点
-if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_device AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test_file(test_usbredir)
     target_sources(test_usbredir PRIVATE support/usbredir_client.cpp)
     # 测试客户端自己也用 usbredirparser 实现主机侧
-    target_link_libraries(test_usbredir PRIVATE usbipdcpp_usbredir usbipdcpp_virtual_device ${USBREDIRPARSER_LIBRARY})
+    target_link_libraries(test_usbredir PRIVATE usbipdcpp_usbredir usbipdcpp_device ${USBREDIRPARSER_LIBRARY})
     target_include_directories(test_usbredir PRIVATE ${USBREDIR_INCLUDE_DIR})
 endif ()
 # 设备移除通知：handler 标记、会话停止、应用回调、重复通知去重
@@ -104,143 +113,43 @@ add_test_file(test_reuse_map)
 add_test_file(test_reuse_set)
 add_test_file(test_descriptors)
 add_test_file(test_ring_buffer)
+# 设备模型统一容器层：固定/动态两种形态的边界行为
+add_test_file(test_device_queues)
 
 # OUT 请求长度提示的换算规则（DCD 与 raw-gadget 共用，纯函数，跨平台）
 add_test_file(test_out_request_sizing)
 
 # 音频源在虚拟设备库中（FourierSource/SineWaveSource，无第三方依赖；
 # AudioFileSource 已随实现搬入 examples/mock_audio，其测试由 mock_audio 的 CMakeLists 添加）
-if (TARGET usbipdcpp_virtual_device)
+if (TARGET usbipdcpp_device)
     add_test_file(test_audio_sources)
-    target_link_libraries(test_audio_sources PRIVATE usbipdcpp_virtual_device)
-
-    # 虚拟设备处理器的纯逻辑测试，每种设备一个文件
-    add_usbip_test_file(test_hid_handler)
-    target_link_libraries(test_hid_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 键盘 LED 输出报告：描述符声明 LED Output + SET_REPORT 更新 LED 状态
-    add_usbip_test_file(test_keyboard_handler)
-    target_link_libraries(test_keyboard_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 手柄震动输出：中断 OUT 下发马达强度，SET_REPORT 作为回退路径
-    add_usbip_test_file(test_gamepad_handler)
-    target_link_libraries(test_gamepad_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 绝对坐标鼠标：屏幕尺寸设置与中断 IN 报告
-    add_usbip_test_file(test_absolute_mouse_handler)
-    target_link_libraries(test_absolute_mouse_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 相对坐标鼠标：相对位移/按键/滚轮与中断 IN 报告
-    add_usbip_test_file(test_relative_mouse_handler)
-    target_link_libraries(test_relative_mouse_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 单点触摸屏：触摸/抬起状态与中断 IN 报告
-    add_usbip_test_file(test_digitizer_handler)
-    target_link_libraries(test_digitizer_handler PRIVATE usbipdcpp_virtual_device)
-
-    add_test_file(test_cdc_acm_handler)
-    target_link_libraries(test_cdc_acm_handler PRIVATE usbipdcpp_virtual_device)
-
-    # 功能（VirtualFunction）与构建器（VirtualDeviceBuilder）装配专项：
-    # 通用装配/校验与各设备类分开，保持每种设备一个测试文件
-    add_usbip_test_file(test_virtual_device_builder)
-    target_link_libraries(test_virtual_device_builder PRIVATE usbipdcpp_virtual_device)
-
-    add_usbip_test_file(test_cdc_acm_function)
-    target_link_libraries(test_cdc_acm_function PRIVATE usbipdcpp_virtual_device)
-
-    add_test_file(test_ecm_function)
-    target_link_libraries(test_ecm_function PRIVATE usbipdcpp_virtual_device)
-
-    add_test_file(test_rndis_function)
-    target_link_libraries(test_rndis_function PRIVATE usbipdcpp_virtual_device)
-
-    add_usbip_test_file(test_uvc_function)
-    target_link_libraries(test_uvc_function PRIVATE usbipdcpp_virtual_device)
-
-    add_usbip_test_file(test_uac_function)
-    target_link_libraries(test_uac_function PRIVATE usbipdcpp_virtual_device)
-
-    # 走网络的虚拟设备测试（import 后 stop 等）
-    add_usbip_test_file(test_network_vdev)
-    target_link_libraries(test_network_vdev PRIVATE usbipdcpp_virtual_device)
-
-    # 设备被物理移除（is_device_removed()）后的释放语义专项：丢弃语义、
-    # 断开/stop/多客户端争用等场景
-    add_usbip_test_file(test_device_removal)
-    target_link_libraries(test_device_removal PRIVATE usbipdcpp_virtual_device)
-
-    # ServerObserver 通知机制专项：各事件触发时机与入参、多观察者、幂等注册、
-    # 注销、回调异常隔离、回调中查询 Server（锁外通知）、数量上限
-    add_usbip_test_file(test_server_observer)
-    target_link_libraries(test_server_observer PRIVATE usbipdcpp_virtual_device)
-
-    # 连接过滤器（来源准入控制）专项：放行/拒绝语义、被拒连接不建立会话也不发
-    # 通知、按来源（源端口）过滤、抛异常按拒绝处理、跨 start/stop 保留、清除
-    add_usbip_test_file(test_connection_filter)
-    target_link_libraries(test_connection_filter PRIVATE usbipdcpp_virtual_device)
-
-    # 通用管道虚拟设备（PipeDeviceHandler）的端到端测试
-    add_usbip_test_file(test_pipe_device_handler)
-    target_link_libraries(test_pipe_device_handler PRIVATE usbipdcpp_virtual_device)
-
-    # MSC Bulk-Only（U 盘）BOT 状态机数据面测试
-    add_usbip_test_file(test_msc_handler)
-    target_link_libraries(test_msc_handler PRIVATE usbipdcpp_virtual_device)
-
-    # ECM 网卡数据面测试（bulk 收/发帧）
-    add_usbip_test_file(test_ecm_handler)
-    target_link_libraries(test_ecm_handler PRIVATE usbipdcpp_virtual_device)
-
-    # RNDIS 网卡测试（封装命令握手、OID 表、数据封装/解封装）
-    add_usbip_test_file(test_rndis_handler)
-    target_link_libraries(test_rndis_handler PRIVATE usbipdcpp_virtual_device)
-
-    # Microsoft OS 1.0 描述符测试（0xEE 签名串、Compatible ID 特征描述符）
-    add_usbip_test_file(test_ms_os_handler)
-    target_link_libraries(test_ms_os_handler PRIVATE usbipdcpp_virtual_device)
-
-    # UVC 摄像头 iso IN 取帧/帧时钟测试
-    add_usbip_test_file(test_uvc_handler)
-    target_link_libraries(test_uvc_handler PRIVATE usbipdcpp_virtual_device)
-
-    # UAC 扬声器（OUT 收流）iso 数据面测试（调度器延迟消费 + 流状态切换）
-    add_usbip_test_file(test_uac_speaker_stream)
-    target_link_libraries(test_uac_speaker_stream PRIVATE usbipdcpp_virtual_device)
-
-    # UAC 麦克风（IN 送流）每包字节数随 bInterval/速度变化
-    add_usbip_test_file(test_uac_microphone_stream)
-    target_link_libraries(test_uac_microphone_stream PRIVATE usbipdcpp_virtual_device)
-
-    # 传输调度器（vudc 帧调度等价物）测试
-    add_usbip_test_file(test_transfer_scheduler)
-    target_link_libraries(test_transfer_scheduler PRIVATE usbipdcpp_virtual_device)
-
-    # IN 数据通道组件（挂起-应答模式）测试
-    add_test_file(test_in_channel)
-    target_link_libraries(test_in_channel PRIVATE usbipdcpp_virtual_device)
-
-    # OUT 数据通道组件（NAK 背压模式）测试
-    add_test_file(test_out_transfer_channel)
-    target_link_libraries(test_out_transfer_channel PRIVATE usbipdcpp_virtual_device)
-
-    # OUT 完整消息通道（跨传输重组后的排队与背压）测试
-    add_test_file(test_out_message_channel)
-    target_link_libraries(test_out_message_channel PRIVATE usbipdcpp_virtual_device)
-
-    # 音频汇（UAC 扬声器方向）AC/AS 描述符拓扑测试
-    add_usbip_test_file(test_audio_sinks)
-    target_link_libraries(test_audio_sinks PRIVATE usbipdcpp_virtual_device)
+    target_link_libraries(test_audio_sources PRIVATE usbipdcpp_device)
 
     # WavFileSink（库内音频汇）WAV 文件写入测试
     add_test_file(test_wav_file_sink)
-    target_link_libraries(test_wav_file_sink PRIVATE usbipdcpp_virtual_device)
-
-    # 标准请求/描述符语义：端点 halt、设备 remote wakeup、BOS 与
-    # Device_Qualifier 的存在条件、SuperSpeed 的 EP0 编码
-    add_usbip_test_file(test_virtual_device_standard)
-    target_link_libraries(test_virtual_device_standard PRIVATE usbipdcpp_virtual_device)
+    target_link_libraries(test_wav_file_sink PRIVATE usbipdcpp_device)
 endif ()
+
+# ==================== 设备核心之上的服务器级测试 ====================
+# 走网络的虚拟设备测试（import 后 stop 等）
+add_usbip_test_file(test_network_vdev)
+target_link_libraries(test_network_vdev PRIVATE usbipdcpp_device)
+
+# 设备被物理移除（is_device_removed()）后的释放语义专项：丢弃语义、
+# 断开/stop/多客户端争用等场景
+add_usbip_test_file(test_device_removal)
+target_link_libraries(test_device_removal PRIVATE usbipdcpp_device)
+
+# ServerObserver 通知机制专项：各事件触发时机与入参、多观察者、幂等注册、
+# 注销、回调异常隔离、回调中查询 Server（锁外通知）、数量上限
+add_usbip_test_file(test_server_observer)
+target_link_libraries(test_server_observer PRIVATE usbipdcpp_device)
+
+# 连接过滤器（来源准入控制）专项：放行/拒绝语义、被拒连接不建立会话也不发
+# 通知、按来源（源端口）过滤、抛异常按拒绝处理、跨 start/stop 保留、清除
+add_usbip_test_file(test_connection_filter)
+target_link_libraries(test_connection_filter PRIVATE usbipdcpp_device)
+
 
 # ==================== libusb ====================
 # libusb 后端的控制传输方向专项：libusb_fill_control_transfer 把控制传输的
@@ -278,7 +187,7 @@ if (TARGET usbipdcpp_libusb)
         endif ()
         # QEMU usb-redir 等时 e2e（虚拟 ISO 设备 + Alpine guest），手动运行。
         # 设备侧同时用到 usbredir 和虚拟设备，任一组件关闭时没有可链接的目标
-        if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_virtual_device)
+        if (TARGET usbipdcpp_usbredir AND TARGET usbipdcpp_device)
             add_subdirectory(e2e/usbredir)
         endif ()
     endif ()

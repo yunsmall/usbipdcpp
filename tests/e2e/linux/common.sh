@@ -124,7 +124,14 @@ stop_server() {
 device_log() { # device_log <设备名>（不带 mock_/raw_gadget_ 前缀）
     case "$E2E_TRANSPORT" in
     usbip) echo "$LOG_DIR/mock_$1.log" ;;
-    raw-gadget) echo "$LOG_DIR/raw_gadget_$1.log" ;;
+    raw-gadget)
+        # raw 模式可能跑 raw_gadget_<kind> 变体，也可能跑 mock_<kind> --transport
+        if [ -f "$LOG_DIR/raw_gadget_$1.log" ]; then
+            echo "$LOG_DIR/raw_gadget_$1.log"
+        else
+            echo "$LOG_DIR/raw_gadget_mock_$1.log"
+        fi
+        ;;
     *) return 1 ;;
     esac
 }
@@ -142,8 +149,11 @@ start_device() { # start_device <设备名> [参数...]
         elif [ -x "$BUILD_DIR/mock_$kind" ]; then
             # 新示例用 --transport 复用同一二进制；e2e 不再要求 raw_gadget_* 变体
             start_raw_gadget "mock_$kind" --transport raw-gadget "$@"
+        elif [ -x "$BUILD_DIR/$kind" ]; then
+            # 没有 mock_ 前缀的示例（multi_interface_hid 等）
+            start_raw_gadget "$kind" --transport raw-gadget "$@"
         else
-            echo "FAIL: 找不到 $BUILD_DIR/raw_gadget_$kind 或 $BUILD_DIR/mock_$kind"
+            echo "FAIL: 找不到 $BUILD_DIR/raw_gadget_$kind、mock_$kind 或 $kind"
             return 1
         fi
         ;;
@@ -179,8 +189,7 @@ stop_device() {
 start_raw_gadget() { # start_raw_gadget <二进制名> [参数...]
     local bin="$1"
     shift
-    local log
-    log="$(device_log "${bin#raw_gadget_}")"
+    local log="$LOG_DIR/raw_gadget_${bin#raw_gadget_}.log"
 
     if [ "$(id -u)" -ne 0 ]; then
         echo "FAIL: raw-gadget 模式需要 root（/dev/raw-gadget 默认只有 root 能打开）"
@@ -326,11 +335,21 @@ find_new_block_device() { # find_new_block_device <attach前快照>
     comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -E '^sd' | head -1
 }
 
-# 从 attach 后的 dmesg 增量里提取内核枚举的 sd 设备名（与 lsblk 对比互证，
-# 双保险：内核说枚举了哪个盘、lsblk 对比出哪个盘，两者必须一致才认）
-dmesg_find_new_device() { # dmesg_find_new_device <attach前dmesg行数>
-    local before_lines="$1"
-    sudo dmesg | tail -n +$((before_lines + 1)) | grep -oP '\[sd[a-z]+\]' | tail -1 | tr -d '[]'
+# 向内核日志写一个唯一标记，返回该标记。dmesg 是环形缓冲，日志量大时会
+# 回卷丢弃最旧的行，总行数基本不变，所以“记录行数再取增量”在回卷后会得到
+# 空结果；必须用标记定位增量起点。
+dmesg_mark() {
+    local marker="usbip_e2e_mark_$$_$RANDOM$RANDOM"
+    sudo sh -c "echo $marker > /dev/kmsg"
+    echo "$marker"
+}
+
+# 从 attach 后的 dmesg 增量（标记之后的日志）里提取内核枚举的 sd 设备名
+# （与 lsblk 对比互证，双保险：内核说枚举了哪个盘、lsblk 对比出哪个盘，
+# 两者必须一致才认）
+dmesg_find_new_device() { # dmesg_find_new_device <attach前写入的dmesg标记>
+    local marker="$1"
+    sudo dmesg | sed -n "/$marker/,\$p" | grep -oP '\[sd[a-z]+\]' | tail -1 | tr -d '[]'
 }
 
 # 校验块设备大小与预期一致（写操作前必须过这一关：大小不符说明设备身份可疑，

@@ -26,10 +26,10 @@ endforeach()
 
 # iso：dummy_hcd 不支持等时端点，改用项目自己的虚拟设备框架造设备，
 # 链路是“虚拟设备 → vhci → libusb_server → vhci → libusb 客户端”双跳
-if (TARGET usbipdcpp_virtual_device)
+if (TARGET usbipdcpp_device)
     add_executable(e2e_vdev_iso vdev/iso_device.cpp)
     target_include_directories(e2e_vdev_iso PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(e2e_vdev_iso PRIVATE usbipdcpp_virtual_device usbipdcpp)
+    target_link_libraries(e2e_vdev_iso PRIVATE usbipdcpp_device usbipdcpp)
 
     add_executable(e2e_libusb_iso_client clients/iso_client.cpp clients/client_common.cpp)
     target_include_directories(e2e_libusb_iso_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

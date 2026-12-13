@@ -14,7 +14,11 @@ EXTRA=()
 if [ "$HID_EVENTS" != "1" ]; then
     EXTRA=(--no-demo)
 fi
-start_server multi_interface_hid "${EXTRA[@]}" || { report multi_interface_hid; exit 1; }
+if [ "$E2E_TRANSPORT" = "raw-gadget" ]; then
+    start_device multi_interface_hid "${EXTRA[@]}" || { report multi_interface_hid; exit 1; }
+else
+    start_server multi_interface_hid "${EXTRA[@]}" || { report multi_interface_hid; exit 1; }
+fi
 attach_device 1-1
 
 # 等两种输入设备同时出现（by-path 定位，避免 eventX 编号错位）
@@ -28,7 +32,11 @@ for _ in $(seq 1 100); do
 done
 assert "键盘节点出现（$KBD）" [ -n "$KBD" ]
 assert "鼠标节点出现（$MOUSE）" [ -n "$MOUSE" ]
-[ -n "$KBD" ] && [ -n "$MOUSE" ] || { stop_server; report multi_interface_hid; exit 1; }
+[ -n "$KBD" ] && [ -n "$MOUSE" ] || {
+    if [ "$E2E_TRANSPORT" = "raw-gadget" ]; then stop_device; else stop_server; fi
+    report multi_interface_hid
+    exit 1
+}
 
 if [ "$HID_EVENTS" = "1" ]; then
     # 两个接口同时有数据流：并发跑 evtest，各自捕获自己的事件类型
@@ -51,5 +59,5 @@ else
     echo "  [SKIP] HID_EVENTS=0：不注入键鼠事件（只验证枚举；设 HID_EVENTS=1 开启）"
 fi
 
-stop_server
+if [ "$E2E_TRANSPORT" = "raw-gadget" ]; then stop_device; else stop_server; fi
 report multi_interface_hid

@@ -6,7 +6,6 @@
 // 需要真实设备，由 e2e 覆盖；这里用虚拟设备复现同样的语义
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,7 +15,8 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -24,43 +24,15 @@ using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {
-// 可标记"已物理移除"的虚拟键盘：设备级 handler 把 is_device_removed() 接到
-// 共享标记上；"打开失败"放在接口层——真实设备的打开失败（如音频设备打开
-// 失败）就发生在这里，基类 VirtualDeviceHandler::on_new_connection 对接口
-// 建连失败有既有回滚（停调度器、断开已建连的接口、撤 responder），失败的
-// 接口自身没建立状态也就无需回滚
-class RemovableKeyboardInterfaceHandler : public KeyboardHandler {
-public:
-    using KeyboardHandler::KeyboardHandler;
+// 虚拟设备没有真实热插拔事件；测试用桥的 notify_device_removed() 模拟物理拔出
+void mark_device_removed(const std::shared_ptr<UsbDevice> &device) {
+    auto bridge = std::dynamic_pointer_cast<device::VirtualDeviceUrbBridge>(device->handler);
+    ASSERT_NE(bridge, nullptr);
+    bridge->notify_device_removed();
+}
 
-    // 移除标记由测试持有，与设备级 handler 共享（生命周期长于设备）
-    std::shared_ptr<std::atomic_bool> removed_flag;
-
-    void on_new_connection(TransferResponder &responder, error_code &ec) override {
-        if (removed_flag && removed_flag->load()) {
-            // 已拔出的设备打不开：没有建立任何连接状态，无需回滚
-            ec = make_error_code(ErrorType::NO_DEVICE);
-            return;
-        }
-        KeyboardHandler::on_new_connection(responder, ec);
-    }
-};
-
-// 设备级 handler：on_new_connection 不覆盖（连接建立与失败回滚全走基类），
-// 只把 is_device_removed() 接到共享标记
-class RemovableDeviceHandler : public SimpleVirtualDeviceHandler {
-public:
-    using SimpleVirtualDeviceHandler::SimpleVirtualDeviceHandler;
-
-    std::shared_ptr<std::atomic_bool> removed_flag;
-
-    bool is_device_removed() const override {
-        return removed_flag && removed_flag->load();
-    }
-};
-
-// 构造使用上面两个 handler 的虚拟键盘设备（接口定义与 mock_keyboard 相同）
-std::shared_ptr<UsbDevice> make_removable_keyboard(std::shared_ptr<std::atomic_bool> removed_flag) {
+// 构造虚拟键盘设备（接口定义与 mock_keyboard 相同）
+std::shared_ptr<UsbDevice> make_removable_keyboard() {
     std::vector<UsbInterface> interfaces = {
             UsbInterface{
                     .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
@@ -94,11 +66,10 @@ std::shared_ptr<UsbDevice> make_removable_keyboard(std::shared_ptr<std::atomic_b
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto device_handler = mock_keyboard->with_handler<RemovableDeviceHandler>();
-    auto interface_handler = device_handler->bind_interface<RemovableKeyboardInterfaceHandler>(0);
-    interface_handler->removed_flag = removed_flag;
-    device_handler->removed_flag = removed_flag;
+    auto device_handler = std::make_shared<device::DeviceHandler>(*mock_keyboard);
+    device_handler->bind_interface(0, std::make_shared<device::KeyboardHandler>(mock_keyboard->interfaces[0]));
     (void) device_handler->setup_interface_handlers();
+    mock_keyboard->handler = std::make_shared<device::VirtualDeviceUrbBridge>(*mock_keyboard, device_handler);
     return mock_keyboard;
 }
 
@@ -114,8 +85,8 @@ void expect_discarded(Server &server) {
 void expect_removed_device_discarded(bool use_rst) {
     asio::io_context io;
     usbipdcpp::usbip::Server server;
-    auto removed_flag = std::make_shared<std::atomic_bool>(false);
-    server.add_device(make_removable_keyboard(removed_flag));
+    auto device = make_removable_keyboard();
+    server.add_device(device);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
     asio::ip::tcp::socket client(io);
@@ -127,7 +98,7 @@ void expect_removed_device_discarded(bool use_rst) {
         EXPECT_EQ(server.get_using_devices().size(), 1u);
     }
 
-    removed_flag->store(true); // 传输期间设备被物理拔出
+    mark_device_removed(device); // 传输期间设备被物理拔出
 
     if (use_rst) {
         rst_disconnect(client);
@@ -153,8 +124,8 @@ TEST(TestDeviceRemoval, AliveDeviceIsReturnedToAvailable) {
     // 对照组：设备未被移除时断开，照常回可用列表（丢弃逻辑不能误伤正常设备）
     asio::io_context io;
     usbipdcpp::usbip::Server server;
-    auto removed_flag = std::make_shared<std::atomic_bool>(false);
-    server.add_device(make_removable_keyboard(removed_flag));
+    auto device = make_removable_keyboard();
+    server.add_device(device);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
     asio::ip::tcp::socket client(io);
@@ -177,8 +148,9 @@ TEST(TestDeviceRemoval, ImportRemovedDeviceFailsAndIsDiscarded) {
     // 列表里反复被导入——换个连接再导入只会得到"设备不存在"
     asio::io_context io;
     usbipdcpp::usbip::Server server;
-    auto removed_flag = std::make_shared<std::atomic_bool>(true); // 拔出后残留在列表里
-    server.add_device(make_removable_keyboard(removed_flag));
+    auto device = make_removable_keyboard();
+    mark_device_removed(device); // 拔出后残留在列表里
+    server.add_device(device);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
     asio::ip::tcp::socket client(io);
@@ -202,15 +174,15 @@ TEST(TestDeviceRemoval, StopWithRemovedImportedDevice) {
     // 不能在 stop 的收尾路径上被塞回可用列表
     asio::io_context io;
     usbipdcpp::usbip::Server server;
-    auto removed_flag = std::make_shared<std::atomic_bool>(false);
-    server.add_device(make_removable_keyboard(removed_flag));
+    auto device = make_removable_keyboard();
+    server.add_device(device);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
     asio::ip::tcp::socket client(io);
     ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
     ASSERT_EQ(import_device(client, "1-1"), 0u);
 
-    removed_flag->store(true); // 传输期间设备被物理拔出
+    mark_device_removed(device); // 传输期间设备被物理拔出
     server.stop();             // 不关客户端直接 stop，走打断路径
 
     expect_discarded(server);
@@ -222,15 +194,15 @@ TEST(TestDeviceRemoval, SecondClientCannotImportDeviceInUseEvenIfRemoved) {
     // 必须被拒（设备仍在 using），不能因"已移除"而放行；第一个断开后丢弃
     asio::io_context io;
     usbipdcpp::usbip::Server server;
-    auto removed_flag = std::make_shared<std::atomic_bool>(false);
-    server.add_device(make_removable_keyboard(removed_flag));
+    auto device = make_removable_keyboard();
+    server.add_device(device);
     ASSERT_FALSE(server.start(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0)));
 
     asio::ip::tcp::socket client_a(io);
     ASSERT_TRUE(connect_with_retry(client_a, server.endpoint()));
     ASSERT_EQ(import_device(client_a, "1-1"), 0u);
 
-    removed_flag->store(true); // 使用期间设备被物理拔出
+    mark_device_removed(device); // 使用期间设备被物理拔出
 
     asio::ip::tcp::socket client_b(io);
     ASSERT_TRUE(connect_with_retry(client_b, server.endpoint()));

@@ -10,13 +10,12 @@
 #include <vector>
 
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/transport/dcd/DcdGadget.h"
 #include "usbipdcpp/transport/dcd/DcdOps.h"
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
 
 namespace usbipdcpp::test {
 
 using dcd::DcdCapabilities;
-using dcd::DcdGadget;
 using dcd::DcdOps;
 using dcd::DcdXfer;
 using dcd::XferKind;
@@ -130,11 +129,14 @@ public:
             std::memcpy(it->second.buffer, payload.data(), payload.size());
         }
         pending_outs.erase(it);
-        gadget->post_xfer_complete(address, static_cast<std::uint16_t>(payload.size()), status);
+        if (backend == nullptr) {
+            return false;
+        }
+        backend->post_xfer_complete(address, static_cast<std::uint16_t>(payload.size()), status);
         return true;
     }
 
-    DcdGadget *gadget = nullptr;
+    dcd::DcdBackend *backend = nullptr;
     DcdCapabilities caps{};
 
     bool init_ok = true;

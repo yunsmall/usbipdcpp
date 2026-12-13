@@ -6,7 +6,7 @@
 
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "test_utils.h"
 
 using namespace usbipdcpp;
@@ -52,13 +52,13 @@ public:
 
 // ============== Mock DeviceHandler ==============
 
-class MockDeviceHandler : public AbstDeviceHandler {
+class MockDeviceHandler : public UrbExecutor {
 public:
     explicit MockDeviceHandler(UsbDevice &device)
-        : AbstDeviceHandler(device, std::make_unique<MockTransferOperator>()) {}
+        : UrbExecutor(device, std::make_unique<MockTransferOperator>()) {}
 
     MockTransferOperator* mock_op() {
-        return static_cast<MockTransferOperator*>(get_transfer_operator());
+        return static_cast<MockTransferOperator*>(transfer_operator());
     }
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }

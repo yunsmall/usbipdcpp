@@ -8,7 +8,7 @@ source "$(dirname "$0")/common.sh"
 
 setup_workdir gamepad_out
 echo "== gamepad_out: 启动服务器（--no-demo）+ attach"
-start_server mock_gamepad --no-demo || { report gamepad_out; exit 1; }
+start_device gamepad --no-demo || { report gamepad_out; exit 1; }
 attach_device 1-1
 
 # 设备枚举后 hid-generic 会为 HID 接口建 hidraw 节点；按 VID:PID 定位，
@@ -21,7 +21,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 assert "手柄 hidraw 设备出现（$HIDRAW）" [ -n "$HIDRAW" ]
-[ -n "$HIDRAW" ] || { stop_server; report gamepad_out; exit 1; }
+[ -n "$HIDRAW" ] || { stop_device; report gamepad_out; exit 1; }
 
 # hidraw 写输出报告：首字节是报告号（本设备无 Report ID，写 0），后面
 # 才是报告数据 {0x40, 0x80}。内核 usbhid_output_report 会去掉首字节，
@@ -34,7 +34,7 @@ printf '\000\100\200' | sudo tee "/dev/$HIDRAW" > /dev/null
 
 FOUND=0
 for _ in $(seq 1 100); do
-    if grep -q "Rumble changed: left=64 right=128" "$LOG_DIR/mock_gamepad.log" 2>/dev/null; then
+    if grep -q "Rumble changed: left=64 right=128" "$(device_log gamepad)" 2>/dev/null; then
         FOUND=1
         break
     fi
@@ -42,5 +42,5 @@ for _ in $(seq 1 100); do
 done
 assert "中断 OUT 输出报告被设备接收并更新震动状态" [ "$FOUND" = "1" ]
 
-stop_server
+stop_device
 report gamepad_out

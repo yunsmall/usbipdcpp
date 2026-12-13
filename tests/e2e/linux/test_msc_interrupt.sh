@@ -19,22 +19,22 @@ echo "== msc_interrupt: 启动服务器 + attach"
 start_server mock_msc -i "$WORK_DIR/disk.img" || { report msc_interrupt; exit 1; }
 
 BEFORE=$(snapshot_block_devices)
-DMESG_LINES=$(sudo dmesg | wc -l)
+DMESG_MARK=$(dmesg_mark)
 attach_device 1-1
 
 find_confirmed_device() {
-    local before="$1" dmesg_lines="$2" dev=""
+    local before="$1" dmesg_mark="$2" dev=""
     for _ in $(seq 1 100); do
         dev=$(find_new_block_device "$before")
         local kernel_dev
-        kernel_dev=$(dmesg_find_new_device "$dmesg_lines")
+        kernel_dev=$(dmesg_find_new_device "$dmesg_mark")
         [ -n "$dev" ] && [ "$dev" = "$kernel_dev" ] && { echo "$dev"; return 0; }
         sleep 0.1
     done
     return 1
 }
 
-NEW_DEV=$(find_confirmed_device "$BEFORE" "$DMESG_LINES") || true
+NEW_DEV=$(find_confirmed_device "$BEFORE" "$DMESG_MARK") || true
 assert "新块设备双路确认（$NEW_DEV）" [ -n "$NEW_DEV" ]
 [ -n "$NEW_DEV" ] || { stop_server; report msc_interrupt; exit 1; }
 assert "设备大小 == ${EXPECTED_SIZE}（身份校验）" check_block_device_size "$NEW_DEV" "$EXPECTED_SIZE"
@@ -62,15 +62,15 @@ assert "服务器日志无异常终止" bash -c "! grep -qE 'terminate called|Se
 
 echo "== msc_interrupt: 重新 attach，设备应仍可读写"
 BEFORE2=$(snapshot_block_devices)
-DMESG_LINES2=$(sudo dmesg | wc -l)
+DMESG_MARK2=$(dmesg_mark)
 attach_device 1-1
-NEW_DEV2=$(find_confirmed_device "$BEFORE2" "$DMESG_LINES2") || true
-assert "重新 attach 后新块设备出现（$NEW_DEV2）" [ -n "$NEW_DEV2" ]
-if [ -n "$NEW_DEV2" ]; then
-    assert "重新 attach 后大小仍正确" check_block_device_size "$NEW_DEV2" "$EXPECTED_SIZE"
-    if check_block_device_size "$NEW_DEV2" "$EXPECTED_SIZE"; then
+REATTACHED_DEVICE=$(find_confirmed_device "$BEFORE2" "$DMESG_MARK2") || true
+assert "重新 attach 后新块设备出现（$REATTACHED_DEVICE）" [ -n "$REATTACHED_DEVICE" ]
+if [ -n "$REATTACHED_DEVICE" ]; then
+    assert "重新 attach 后大小仍正确" check_block_device_size "$REATTACHED_DEVICE" "$EXPECTED_SIZE"
+    if check_block_device_size "$REATTACHED_DEVICE" "$EXPECTED_SIZE"; then
         # 只读验证：中断写入后设备仍能应答 READ(10)（扇区 0）
-        sudo dd if="/dev/$NEW_DEV2" of="$WORK_DIR/sector0.bin" bs=512 count=1 status=none
+        sudo dd if="/dev/$REATTACHED_DEVICE" of="$WORK_DIR/sector0.bin" bs=512 count=1 status=none
         assert "断开重连后读取扇区 0 成功" [ -s "$WORK_DIR/sector0.bin" ]
     fi
 fi

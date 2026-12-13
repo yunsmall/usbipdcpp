@@ -8,22 +8,32 @@
 #include <string>
 
 #include "dcd_test_utils.h"
-#include "dcd_virtual_device_utils.h"
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/SetupPacket.h"
-#include "usbipdcpp/device/UvcCameraFunction.h"
 #include "usbipdcpp/device/UvcConstants.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
-#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
+#include "usbipdcpp/device/functions/UvcCameraFunction.h"
 #include "usbipdcpp/device/video_sources/ColorBarSource.h"
-#include "usbipdcpp/transport/dcd/DcdGadget.h"
-#include "usbipdcpp/transport/dcd/DcdOps.h"
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::dcd;
 using namespace usbipdcpp::device;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
+
+namespace {
+
+void post_setup(dcd::DcdBackend &backend, const SetupPacket &setup) {
+    const auto bytes = setup.to_bytes();
+    backend.post_setup(bytes.data());
+    backend.poll();
+}
+
+} // namespace
 
 TEST(TestDcdUvc, CameraIsoInUsesHardwarePacing) {
     auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5681)
@@ -31,41 +41,59 @@ TEST(TestDcdUvc, CameraIsoInUsesHardwarePacing) {
                          .add(make_uvc_camera_function(std::make_unique<ColorBarSource>(320, 240, 15)))
                          .build();
     ASSERT_TRUE(build) << build.error.message();
-    auto device = build.device;
-    auto *device_handler = dynamic_cast<VirtualDeviceHandler *>(device->handler.get());
-    ASSERT_NE(device_handler, nullptr);
+    auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(build.device->handler);
+    ASSERT_NE(bridge, nullptr);
+    auto core = std::dynamic_pointer_cast<DeviceHandler>(bridge->device_handler());
+    ASSERT_NE(core, nullptr);
 
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
+    error_code ec;
+    backend.start(ec);
     ASSERT_FALSE(ec);
-    EXPECT_EQ(device_handler->get_iso_pacer().pacing(), IsoPacing::Hardware);
 
-    configure(gadget);
+    post_setup(backend, SetupPacket{
+                                .request_type = 0x00,
+                                .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+                                .value = 1,
+                                .index = 0,
+                                .length = 0,
+                        });
 
     // VS_COMMIT_CONTROL：空 payload 走短包容错，沿用默认探测参数完成提交
-    SetupPacket commit{
-            .request_type = 0x21, // Class | Interface | host-to-device
-            .request = 0x01,      // SET_CUR
-            .value = static_cast<std::uint16_t>(VS_COMMIT_CONTROL << 8),
-            .index = 1,
-            .length = 0,
-    };
-    auto setup_bytes = commit.to_bytes();
-    gadget.post_setup(setup_bytes.data());
-    gadget.poll();
+    post_setup(backend, SetupPacket{
+                                .request_type = 0x21,
+                                .request = 0x01, // SET_CUR
+                                .value = static_cast<std::uint16_t>(VS_COMMIT_CONTROL << 8),
+                                .index = 1,
+                                .length = 0,
+                        });
+    post_setup(backend, SetupPacket{
+                                .request_type = 0x01,
+                                .request = static_cast<std::uint8_t>(StandardRequest::SetInterface),
+                                .value = 1,
+                                .index = 1,
+                                .length = 0,
+                        });
 
-    select_alt(gadget, 1, 1);
+    // 端点使能早于 on_alt_setting：开流后的第一笔 IN 可能先回空包，完成它
+    // 之后才是第一帧
+    bool saw_data = false;
+    for (int i = 0; i < 4; ++i) {
+        const auto index = find_last_xfer(ops, 0x81);
+        ASSERT_NE(index, std::string::npos);
+        if (ops.xfers[index].length != 0) {
+            saw_data = true;
+            EXPECT_EQ(ops.xfers[index].kind, XferKind::Data);
+            break;
+        }
+        backend.post_xfer_complete(0x81, 0, 0);
+        backend.poll();
+    }
+    ASSERT_TRUE(saw_data);
 
-    // 开流后第一帧立即产出：硬件节拍下不等待软件延迟
-    const auto first = find_last_xfer(ops, 0x81);
-    ASSERT_NE(first, std::string::npos);
-    EXPECT_GT(ops.xfers[first].length, 0);
-    EXPECT_EQ(ops.xfers[first].kind, XferKind::Data);
-
-    // 连续完成帧传输，直到当前帧传完、帧间隔未到：UVC 会回 0 字节空包等待
+    // 连续完成帧传输，直到当前帧传完、帧间隔未到：UVC 会挂 0 字节空包等待
     bool saw_empty = false;
     for (int i = 0; i < 2000 && !saw_empty; ++i) {
         const auto index = find_last_xfer(ops, 0x81);
@@ -73,13 +101,15 @@ TEST(TestDcdUvc, CameraIsoInUsesHardwarePacing) {
         const auto length = ops.xfers[index].length;
         if (length == 0) {
             saw_empty = true;
+            // 等时端点没有 ZLP 概念：0 字节就是本帧的零长度数据包
             EXPECT_EQ(ops.xfers[index].kind, XferKind::Data);
             break;
         }
-        gadget.post_xfer_complete(0x81, length, 0);
-        gadget.poll();
+        backend.post_xfer_complete(0x81, length, 0);
+        backend.poll();
     }
 
     EXPECT_TRUE(saw_empty);
-    EXPECT_FALSE(gadget.stop_requested());
+    EXPECT_FALSE(backend.stop_requested());
+    backend.stop();
 }

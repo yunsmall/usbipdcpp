@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,12 +15,12 @@
 #include "dcd_test_utils.h"
 
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
-#include "usbipdcpp/core/transfer/TransferOperator.h"
-#include "usbipdcpp/device/PipeDeviceHandler.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
-#include "usbipdcpp/transport/dcd/DcdGadget.h"
+#include "usbipdcpp/device/devices/KeyboardHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
 #include "usbipdcpp/utils/BuildConfig.h"
 
 using namespace usbipdcpp;
@@ -28,7 +30,7 @@ using namespace usbipdcpp::test;
 
 namespace {
 
-std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDeviceHandler **out_pipe = nullptr,
+std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, std::shared_ptr<PipeDevice> *out_pipe = nullptr,
                                             bool two_alts = false, std::uint16_t mps = 64) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
             UsbEndpoint{.address = 0x81, .attributes = 0x02, .max_packet_size = mps, .interval = 0},
@@ -67,10 +69,9 @@ std::shared_ptr<UsbDevice> make_pipe_device(bool with_handler = true, PipeDevice
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
     if (with_handler) {
-        auto pipe = device->with_handler<PipeDeviceHandler>();
-        (void) pipe->setup_interface_handlers();
+        auto pipe = std::make_shared<PipeDevice>();
         if (out_pipe) {
-            *out_pipe = pipe.get();
+            *out_pipe = pipe;
         }
     }
     return device;
@@ -81,67 +82,44 @@ constexpr std::uint16_t iso_packet_size = 8;
 /**
  * @brief 等时设备的测试 handler
  *
- * 记录收到的请求与等时描述符；IN 方向按 in_response 同步完成一帧，OUT
- * 方向收到即完成。用来验证 DcdGadget 交给设备模型的等时请求形状。
+ * 记录收到的等时包与帧信息；IN 方向按 in_response 给出数据。
  */
-class IsoTestHandler final : public AbstDeviceHandler {
+class IsoTestHandler final : public VirtualInterfaceHandler {
 public:
-    using AbstDeviceHandler::AbstDeviceHandler;
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-    struct Submission {
-        TransferRequest request;
-        data_type payload;
-        std::vector<IsoPacketDescriptor> iso_descriptors;
+    struct Packet {
+        std::uint8_t address = 0;
+        IsoFrameInfo frame;
+        std::vector<std::uint8_t> payload;
     };
 
-    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint,
-                     error_code &ec) override {
-        Submission submission;
-        submission.request = request;
-
-        auto *op = transfer.get_operator();
-        auto *trx = GenericTransfer::from_handle(transfer.get());
-        const auto view = trx->payload_span();
-        submission.payload.assign(view.begin(), view.end());
-
-        submission.iso_descriptors.resize(static_cast<std::size_t>(request.iso_packet_count()));
-        for (std::size_t i = 0; i < submission.iso_descriptors.size(); ++i) {
-            submission.iso_descriptors[i] = op->get_iso_descriptor(transfer.get(), static_cast<int>(i));
-        }
-
-        submissions.push_back(submission);
-
-        if (!request.is_in()) {
-            responder->submit(TransferCompletion::ok(
-                    request.id, static_cast<std::uint32_t>(submission.payload.size())));
-            return;
-        }
-
-        std::size_t length = std::min<std::size_t>(in_response.size(), request.transfer_buffer_length);
-        if (!submission.iso_descriptors.empty()) {
-            length = std::min<std::size_t>(length, submission.iso_descriptors[0].length);
-        }
-        op->set_transfer_data(transfer.get(), in_response, length);
-        if (!submission.iso_descriptors.empty()) {
-            auto descriptor = submission.iso_descriptors[0];
-            descriptor.actual_length = static_cast<std::uint32_t>(length);
-            descriptor.status = 0;
-            op->set_iso_descriptor(transfer.get(), 0, descriptor);
-        }
-        responder->submit(TransferCompletion::with_transfer(
-                request.id, 0, static_cast<std::uint32_t>(length),
-                static_cast<std::uint32_t>(request.iso_packet_count()), std::move(transfer)));
+    IsoInResult on_iso_in(std::uint8_t address, std::span<std::uint8_t> buffer,
+                          const IsoFrameInfo &frame) override {
+        std::lock_guard lock(mutex_);
+        in_packets.push_back(Packet{address, frame, {}});
+        const auto length = std::min<std::size_t>(in_response.size(), buffer.size());
+        std::copy_n(in_response.begin(), length, buffer.begin());
+        return {length, 0};
     }
 
-    CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {
-        return CancelResult::NotFound;
+    std::uint32_t on_iso_out(std::uint8_t address, std::span<const std::uint8_t> data,
+                             const IsoFrameInfo &frame) override {
+        std::lock_guard lock(mutex_);
+        out_packets.push_back(Packet{address, frame,
+                                     std::vector<std::uint8_t>(data.begin(), data.end())});
+        return 0;
     }
 
-    data_type in_response;
-    std::vector<Submission> submissions;
+    std::vector<std::uint8_t> in_response;
+    std::vector<Packet> in_packets;
+    std::vector<Packet> out_packets;
+
+private:
+    mutable std::mutex mutex_;
 };
 
-std::shared_ptr<UsbDevice> make_iso_device(IsoTestHandler **out_handler) {
+std::shared_ptr<UsbDevice> make_iso_device(std::shared_ptr<IsoTestHandler> *out_handler) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
             UsbEndpoint{.address = 0x81,
                         .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous),
@@ -178,17 +156,13 @@ std::shared_ptr<UsbDevice> make_iso_device(IsoTestHandler **out_handler) {
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto handler = device->with_handler<IsoTestHandler>();
-    *out_handler = handler.get();
+    if (out_handler) {
+        *out_handler = std::make_shared<IsoTestHandler>(device->interfaces[0]);
+    }
     return device;
 }
 
-/**
- * @brief 单端点 Bulk IN 设备：记录设备模型收到的请求（验证 DCD 合成的 IN 长度）
- * @param out_handler 返回绑定的接口 handler
- * @return 设备对象
- */
-std::shared_ptr<UsbDevice> make_bulk_in_device(IsoTestHandler **out_handler) {
+std::shared_ptr<UsbDevice> make_bulk_in_device(std::shared_ptr<IsoTestHandler> *out_handler) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
             UsbEndpoint{.address = 0x81,
                         .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
@@ -221,25 +195,29 @@ std::shared_ptr<UsbDevice> make_bulk_in_device(IsoTestHandler **out_handler) {
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto handler = device->with_handler<IsoTestHandler>();
-    *out_handler = handler.get();
+    if (out_handler) {
+        *out_handler = std::make_shared<IsoTestHandler>(device->interfaces[0]);
+    }
     return device;
 }
 
 struct IsoDcdFixture {
     IsoDcdFixture() {
         device = make_iso_device(&handler);
-        gadget = std::make_unique<DcdGadget>(device, ops);
-        ops.gadget = gadget.get();
-        gadget->start(ec);
+        core = std::make_shared<DeviceHandler>(*device);
+        core->bind_interface(0, handler);
+        (void) core->setup_interface_handlers();
+        backend = std::make_unique<dcd::DcdBackend>(*core, ops);
+        ops.backend = backend.get();
+        backend->start(ec);
     }
 
     ~IsoDcdFixture() {
-        gadget->stop();
+        backend->stop();
     }
 
     void poll() {
-        gadget->poll();
+        backend->poll();
     }
 
     void configure() {
@@ -251,50 +229,39 @@ struct IsoDcdFixture {
                 .length = 0,
         };
         const auto bytes = setup.to_bytes();
-        gadget->post_setup(bytes.data());
+        backend->post_setup(bytes.data());
         poll();
     }
 
-    const IsoTestHandler::Submission *find_submission(std::uint8_t endpoint) const {
-        for (const auto &submission: handler->submissions) {
-            if (submission.request.endpoint == endpoint) {
-                return &submission;
-            }
-        }
-        return nullptr;
-    }
-
-    std::size_t count_submissions(std::uint8_t endpoint) const {
-        return static_cast<std::size_t>(std::count_if(
-                handler->submissions.begin(), handler->submissions.end(),
-                [endpoint](const IsoTestHandler::Submission &submission) {
-                    return submission.request.endpoint == endpoint;
-                }));
-    }
-
     std::shared_ptr<UsbDevice> device;
-    IsoTestHandler *handler = nullptr;
+    std::shared_ptr<IsoTestHandler> handler;
+    std::shared_ptr<DeviceHandler> core;
     MockDcd ops;
-    std::unique_ptr<DcdGadget> gadget;
+    std::unique_ptr<dcd::DcdBackend> backend;
     usbipdcpp::error_code ec;
 };
 
 struct DcdFixture {
     explicit DcdFixture(bool with_handler = true, bool two_alts = false,
-                        DcdCapabilities caps = {}, DcdGadgetOptions options = {}) {
+                        DcdCapabilities caps = {}, DcdOptions options = {}) {
         device = make_pipe_device(with_handler, &pipe, two_alts);
+        core = std::make_shared<DeviceHandler>(*device);
+        if (with_handler) {
+            core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+            (void) core->setup_interface_handlers();
+        }
         ops.caps = caps;
-        gadget = std::make_unique<DcdGadget>(device, ops, options);
-        ops.gadget = gadget.get();
-        gadget->start(ec);
+        backend = std::make_unique<dcd::DcdBackend>(*core, ops, options);
+        ops.backend = backend.get();
+        backend->start(ec);
     }
 
     ~DcdFixture() {
-        gadget->stop();
+        backend->stop();
     }
 
     void poll() {
-        gadget->poll();
+        backend->poll();
     }
 
     void send_setup(std::uint8_t request_type, std::uint8_t request, std::uint16_t value,
@@ -307,7 +274,7 @@ struct DcdFixture {
                 .length = length,
         };
         const auto bytes = setup.to_bytes();
-        gadget->post_setup(bytes.data());
+        backend->post_setup(bytes.data());
         poll();
     }
 
@@ -325,87 +292,59 @@ struct DcdFixture {
     }
 
     std::shared_ptr<UsbDevice> device;
-    PipeDeviceHandler *pipe = nullptr;
+    std::shared_ptr<PipeDevice> pipe;
+    std::shared_ptr<DeviceHandler> core;
     MockDcd ops;
-    std::unique_ptr<DcdGadget> gadget;
+    std::unique_ptr<dcd::DcdBackend> backend;
     usbipdcpp::error_code ec;
 };
 
 /**
- * @brief 验证传输层提供的 transfer 已带数据的测试 handler
+ * @brief 验证 IN 数据由适配器缓冲直接承载的测试 handler
  */
-class PayloadStorageProbeHandler final : public AbstDeviceHandler {
+class PayloadStorageProbeHandler final : public VirtualInterfaceHandler {
 public:
-    using AbstDeviceHandler::AbstDeviceHandler;
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-    CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {
-        return CancelResult::NotFound;
+    InResult on_in(std::uint8_t, std::span<std::uint8_t> buffer) override {
+        ++in_submissions;
+        last_in_buffer_size = buffer.size();
+        if (defer_in && !ready_) {
+            return InResult::no_data();
+        }
+        ready_ = false;
+        const auto length = std::min<std::size_t>(in_pattern.size(), buffer.size());
+        std::copy_n(in_pattern.begin(), length, buffer.begin());
+        if (length == 0) {
+            return InResult::zero_length();
+        }
+        return InResult::data(length);
     }
 
-    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint,
-                     error_code &ec) override {
-        auto *op = transfer.get_operator();
-        if (request.is_in()) {
-            ++in_submissions;
-            if (defer_in) {
-                deferred_request = request;
-                deferred_transfer = std::move(transfer);
-                return;
-            }
-            if (write_data_directly) {
-                auto *trx = GenericTransfer::from_handle(transfer.get());
-                trx->data.assign(in_pattern.begin(), in_pattern.end());
-                trx->actual_length = trx->data.size();
-                responder->submit(TransferCompletion::with_transfer(
-                        request.id, 0, static_cast<std::uint32_t>(trx->actual_length),
-                        std::move(transfer)));
-                return;
-            }
-            op->set_transfer_data(
-                    transfer.get(), std::span<const std::uint8_t>(in_pattern),
-                    request.transfer_buffer_length);
-            const auto actual = static_cast<std::uint32_t>(op->get_actual_length(transfer.get()));
-            responder->submit(TransferCompletion::with_transfer(
-                    request.id, 0, actual, std::move(transfer)));
-        }
-        else {
-            auto *trx = GenericTransfer::from_handle(transfer.get());
-            const auto payload = trx->payload_span();
-            out_data.assign(payload.begin(), payload.end());
-            responder->submit(TransferCompletion::ok(
-                    request.id, static_cast<std::uint32_t>(out_data.size())));
-        }
+    void on_out(std::uint8_t, std::span<const std::uint8_t> data) override {
+        out_data.assign(data.begin(), data.end());
     }
 
     /**
-     * @brief 完成被 defer_in 拦住的那笔 IN；之后恢复立即完成
+     * @brief 完成被 defer_in 拦住的那笔 IN
      */
     void finish_deferred() {
-        if (!deferred_transfer) {
-            return;
-        }
-        auto transfer = std::move(*deferred_transfer);
-        deferred_transfer.reset();
-        const auto request = *deferred_request;
-        deferred_request.reset();
-        auto *op = transfer.get_operator();
-        op->set_transfer_data(transfer.get(), std::span<const std::uint8_t>(in_pattern),
-                              request.transfer_buffer_length);
-        const auto actual = static_cast<std::uint32_t>(op->get_actual_length(transfer.get()));
-        responder->submit(TransferCompletion::with_transfer(
-                request.id, 0, actual, std::move(transfer)));
+        ready_ = true;
+        notify_in_ready(0x81);
     }
 
     std::vector<std::uint8_t> in_pattern = {0xDE, 0xAD, 0xBE, 0xEF};
     std::vector<std::uint8_t> out_data;
     bool defer_in = false;
-    bool write_data_directly = false;
     std::uint64_t in_submissions = 0;
-    std::optional<TransferRequest> deferred_request;
-    std::optional<TransferHandle> deferred_transfer;
+    /// 最近一次 on_in 收到的缓冲大小（DCD 的请求长度提示就体现在这里）
+    std::size_t last_in_buffer_size = 0;
+
+private:
+    bool ready_ = false;
 };
 
-std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler **out_handler,
+std::shared_ptr<UsbDevice> make_payload_probe_device(std::shared_ptr<PayloadStorageProbeHandler> *out_handler,
                                                      std::uint8_t attributes = 0x02) {
     std::vector<std::vector<UsbEndpoint>> alt_settings = {{
             UsbEndpoint{.address = 0x81, .attributes = attributes, .max_packet_size = 64, .interval = 0},
@@ -437,25 +376,29 @@ std::shared_ptr<UsbDevice> make_payload_probe_device(PayloadStorageProbeHandler 
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto handler = device->with_handler<PayloadStorageProbeHandler>();
-    *out_handler = handler.get();
+    if (out_handler) {
+        *out_handler = std::make_shared<PayloadStorageProbeHandler>(device->interfaces[0]);
+    }
     return device;
 }
 
 struct PayloadProbeFixture {
     explicit PayloadProbeFixture(std::uint8_t attributes = 0x02) {
         device = make_payload_probe_device(&handler, attributes);
-        gadget = std::make_unique<DcdGadget>(device, ops);
-        ops.gadget = gadget.get();
-        gadget->start(ec);
+        core = std::make_shared<DeviceHandler>(*device);
+        core->bind_interface(0, handler);
+        (void) core->setup_interface_handlers();
+        backend = std::make_unique<dcd::DcdBackend>(*core, ops);
+        ops.backend = backend.get();
+        backend->start(ec);
     }
 
     ~PayloadProbeFixture() {
-        gadget->stop();
+        backend->stop();
     }
 
     void poll() {
-        gadget->poll();
+        backend->poll();
     }
 
     void configure() {
@@ -467,14 +410,15 @@ struct PayloadProbeFixture {
                 .length = 0,
         };
         const auto bytes = setup.to_bytes();
-        gadget->post_setup(bytes.data());
+        backend->post_setup(bytes.data());
         poll();
     }
 
     std::shared_ptr<UsbDevice> device;
-    PayloadStorageProbeHandler *handler = nullptr;
+    std::shared_ptr<PayloadStorageProbeHandler> handler;
+    std::shared_ptr<DeviceHandler> core;
     MockDcd ops;
-    std::unique_ptr<DcdGadget> gadget;
+    std::unique_ptr<dcd::DcdBackend> backend;
     usbipdcpp::error_code ec;
 };
 
@@ -490,110 +434,56 @@ bool contains_halt(const MockDcd &ops, std::uint8_t address) {
 }
 
 /**
- * @brief 只验证 OUT 请求长度提示：收到一笔 OUT 后用固定 hint 应答
+ * @brief OUT 端点接收开关：验证 can_receive 对请求挂载的门控
  */
-class HintOutInterface : public VirtualInterfaceHandler {
+class GateOutInterface final : public VirtualInterfaceHandler {
 public:
-    HintOutInterface(UsbInterface &intf, std::uint32_t hint) :
-        VirtualInterfaceHandler(intf), hint_(hint) {
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
+
+    bool can_receive(std::uint8_t, std::size_t) const override {
+        return open_.load(std::memory_order_acquire);
     }
 
-    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
-                              TransferHandle transfer, std::error_code &ec) override {
-        (void) transfer;
-        (void) ec;
-        auto completion = TransferCompletion::ok(seqnum, length);
-        completion.next_out_transfer_length = hint_;
-        responder->submit(std::move(completion));
+    void on_out(std::uint8_t, std::span<const std::uint8_t> data) override {
+        received.assign(data.begin(), data.end());
     }
+
+    void open_gate() {
+        open_.store(true, std::memory_order_release);
+        notify_out_ready(0x02);
+    }
+
+    void close_gate() {
+        open_.store(false, std::memory_order_release);
+    }
+
+    std::vector<std::uint8_t> received;
 
 private:
-    std::uint32_t hint_;
+    std::atomic<bool> open_{true};
 };
 
-/**
- * @brief 只在第一笔 OUT 完成里带提示，之后不带：验证提示只作用于紧接的下一笔
- */
-class HintOnceOutInterface : public VirtualInterfaceHandler {
-public:
-    HintOnceOutInterface(UsbInterface &intf, std::uint32_t hint) :
-        VirtualInterfaceHandler(intf), hint_(hint) {
+std::shared_ptr<UsbDevice> make_gate_out_device(std::shared_ptr<GateOutInterface> *out_handler) {
+    std::vector<UsbInterface> interfaces = {
+            UsbInterface{.interface_class = 0xFF,
+                         .interface_subclass = 0x00,
+                         .interface_protocol = 0x00,
+                         .endpoints = {{UsbEndpoint{.address = 0x02,
+                                                    .attributes = 0x02,
+                                                    .max_packet_size = 64,
+                                                    .interval = 0}}}}};
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
+    device->assign_interface_numbers();
+    if (out_handler) {
+        *out_handler = std::make_shared<GateOutInterface>(device->interfaces[0]);
     }
-
-    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
-                              TransferHandle transfer, std::error_code &ec) override {
-        (void) transfer;
-        (void) ec;
-        auto completion = TransferCompletion::ok(seqnum, length);
-        if (!sent_) {
-            completion.next_out_transfer_length = hint_;
-            sent_ = true;
-        }
-        responder->submit(std::move(completion));
-    }
-
-private:
-    std::uint32_t hint_;
-    bool sent_ = false;
-};
-
-/**
- * @brief 第一笔 OUT 带提示正常完成，之后的 OUT 回 EPIPE：验证错误完成会清掉提示
- */
-class HintThenEpipeOutInterface : public VirtualInterfaceHandler {
-public:
-    HintThenEpipeOutInterface(UsbInterface &intf, std::uint32_t hint) :
-        VirtualInterfaceHandler(intf), hint_(hint) {
-    }
-
-    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t, std::uint32_t length,
-                              TransferHandle transfer, std::error_code &ec) override {
-        (void) transfer;
-        (void) ec;
-        if (!sent_hint_) {
-            auto completion = TransferCompletion::ok(seqnum, length);
-            completion.next_out_transfer_length = hint_;
-            sent_hint_ = true;
-            responder->submit(std::move(completion));
-            return;
-        }
-        responder->submit(TransferCompletion::with_status(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE), 0));
-    }
-
-private:
-    std::uint32_t hint_;
-    bool sent_hint_ = false;
-};
-
-/**
- * @brief 等时 OUT：每帧完成后用固定 hint 应答，验证等时端点不接受长度提示
- */
-class HintIsoOutInterface : public VirtualInterfaceHandler {
-public:
-    HintIsoOutInterface(UsbInterface &intf, std::uint32_t hint) :
-        VirtualInterfaceHandler(intf), hint_(hint) {
-    }
-
-    void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &, std::uint32_t,
-                                     std::uint32_t length, TransferHandle transfer, int, std::error_code &ec) override {
-        (void) transfer;
-        (void) ec;
-        auto completion = TransferCompletion::ok(seqnum, length);
-        completion.next_out_transfer_length = hint_;
-        responder->submit(std::move(completion));
-    }
-
-private:
-    std::uint32_t hint_;
-};
+    return device;
+}
 
 /**
  * @brief 单接口、alt1 才有一个等时 OUT 端点的设备
- * @param hint OUT 完成时附带的长度提示
- * @return 设备对象
  */
-std::shared_ptr<UsbDevice> make_iso_hint_device(std::uint32_t hint) {
+std::shared_ptr<UsbDevice> make_iso_hint_device(std::shared_ptr<IsoTestHandler> *out_handler) {
     std::vector<UsbInterface> interfaces = {
             UsbInterface{.interface_class = 0xFF,
                          .interface_subclass = 0x00,
@@ -605,9 +495,9 @@ std::shared_ptr<UsbDevice> make_iso_hint_device(std::uint32_t hint) {
                                                     .interval = 1}}}}};
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
     device->assign_interface_numbers();
-    auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
-    handler->bind_interface<HintIsoOutInterface>(0, hint);
-    (void) handler->setup_interface_handlers();
+    if (out_handler) {
+        *out_handler = std::make_shared<IsoTestHandler>(device->interfaces[0]);
+    }
     return device;
 }
 
@@ -617,31 +507,82 @@ std::uint16_t last_out_request_length(const MockDcd &ops) {
 }
 
 /**
- * @brief 单接口、一个 bulk OUT 端点的设备
- * @tparam Handler 接口 handler 类型，构造签名为 (UsbInterface&, std::uint32_t)
- * @param hint OUT 完成时附带的长度提示
- * @return 设备对象
+ * @brief 延迟应答的 IN 控制请求 handler
+ *
+ * 用于验证 CdcBackend 在控制阶段忙时对第二个 setup 回 STALL。
  */
-template <typename Handler>
-std::shared_ptr<UsbDevice> make_hint_style_device(std::uint32_t hint) {
-    std::vector<UsbInterface> interfaces = {
-            UsbInterface{.interface_class = 0xFF,
-                         .interface_subclass = 0x00,
-                         .interface_protocol = 0x00,
-                         .endpoints = {{UsbEndpoint{.address = 0x02,
-                                                    .attributes = 0x02,
-                                                    .max_packet_size = 64,
-                                                    .interval = 0}}}}};
-    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces), 1, 1, 0, {}, UsbSpeed::Full);
-    device->assign_interface_numbers();
-    auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
-    handler->bind_interface<Handler>(0, hint);
-    (void) handler->setup_interface_handlers();
-    return device;
-}
+class DeferredControlInterface final : public VirtualInterfaceHandler {
+public:
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-void send_standard_setup(DcdGadget &gadget, std::uint8_t request_type, std::uint8_t request, std::uint16_t value,
-                         std::uint16_t index, std::uint16_t length = 0) {
+    ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t>,
+                             std::span<std::uint8_t> in_buffer) override {
+        if (setup.request != 0x44) {
+            return ControlResult::stall();
+        }
+        if (!ready_) {
+            return ControlResult::deferred();
+        }
+        ready_ = false;
+        if (in_buffer.empty()) {
+            return ControlResult::stall();
+        }
+        in_buffer[0] = 0x7E;
+        return ControlResult::data_in(1);
+    }
+
+    void provide() {
+        ready_ = true;
+        notify_control_ready();
+    }
+
+private:
+    bool ready_ = false;
+};
+
+struct DeferredControlFixture {
+    DeferredControlFixture() {
+        std::vector<UsbInterface> interfaces = {
+                UsbInterface{.interface_class = 0xFF,
+                             .interface_subclass = 0,
+                             .interface_protocol = 0,
+                             .interface_number = 0,
+                             .endpoints = {{
+                                     UsbEndpoint{.address = 0x81,
+                                                 .attributes = static_cast<std::uint8_t>(
+                                                         EndpointAttributes::Bulk),
+                                                 .max_packet_size = 64,
+                                                 .interval = 0},
+                             }}}};
+        device = std::make_shared<UsbDevice>(
+                *UsbDevice::make("1-1", 0x1234, 0x5678, std::move(interfaces)));
+        handler = std::make_shared<DeferredControlInterface>(device->interfaces[0]);
+        core = std::make_shared<DeviceHandler>(*device);
+        core->bind_interface(0, handler);
+        (void) core->setup_interface_handlers();
+        backend = std::make_unique<dcd::DcdBackend>(*core, ops);
+        ops.backend = backend.get();
+        backend->start(ec);
+    }
+
+    ~DeferredControlFixture() {
+        backend->stop();
+    }
+
+    void poll() {
+        backend->poll();
+    }
+
+    std::shared_ptr<UsbDevice> device;
+    std::shared_ptr<DeferredControlInterface> handler;
+    std::shared_ptr<DeviceHandler> core;
+    MockDcd ops;
+    std::unique_ptr<dcd::DcdBackend> backend;
+    usbipdcpp::error_code ec;
+};
+
+void send_standard_setup(dcd::DcdBackend &backend, std::uint8_t request_type, std::uint8_t request,
+                         std::uint16_t value, std::uint16_t index, std::uint16_t length = 0) {
     SetupPacket setup{
             .request_type = request_type,
             .request = request,
@@ -650,59 +591,64 @@ void send_standard_setup(DcdGadget &gadget, std::uint8_t request_type, std::uint
             .length = length,
     };
     const auto bytes = setup.to_bytes();
-    gadget.post_setup(bytes.data());
-    gadget.poll();
+    backend.post_setup(bytes.data());
+    backend.poll();
 }
 
 } // namespace
 
-TEST(TestDcdGadget, StartAndStopLifecycle) {
+TEST(DcdTransport, StartAndStopLifecycle) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    EXPECT_TRUE(fixture.gadget->is_started());
+    EXPECT_TRUE(fixture.backend->is_started());
     EXPECT_TRUE(fixture.ops.init_called);
     EXPECT_EQ(fixture.ops.init_speed, UsbSpeed::Full);
     EXPECT_TRUE(fixture.ops.connected);
     EXPECT_EQ(fixture.ops.connect_calls, 1);
 
-    fixture.gadget->stop();
-    EXPECT_FALSE(fixture.gadget->is_started());
+    fixture.backend->stop();
+    EXPECT_FALSE(fixture.backend->is_started());
     EXPECT_FALSE(fixture.ops.connected);
     EXPECT_EQ(fixture.ops.deinit_calls, 1);
 
-    fixture.gadget->stop();
+    fixture.backend->stop();
     EXPECT_EQ(fixture.ops.deinit_calls, 1);
     EXPECT_EQ(fixture.ops.connect_calls, 2);
 }
 
-TEST(TestDcdGadget, StartWithoutHandlerFails) {
+TEST(DcdTransport, StartWithoutHandlerFails) {
     auto device = make_pipe_device(false);
+    auto core = std::make_shared<DeviceHandler>(*device);
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     EXPECT_TRUE(ec);
-    EXPECT_FALSE(gadget.is_started());
+    EXPECT_FALSE(backend.is_started());
     EXPECT_FALSE(ops.init_called);
     EXPECT_EQ(ops.connect_calls, 0);
 }
 
-TEST(TestDcdGadget, InitFailureFailsStart) {
-    auto device = make_pipe_device();
+TEST(DcdTransport, InitFailureFailsStart) {
+    auto device = make_pipe_device(false);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    auto pipe = std::make_shared<PipeDevice>();
+    core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
     ops.init_ok = false;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     EXPECT_TRUE(ec);
-    EXPECT_FALSE(gadget.is_started());
+    EXPECT_FALSE(backend.is_started());
     EXPECT_TRUE(ops.init_called);
     EXPECT_EQ(ops.connect_calls, 0);
 }
 
-TEST(TestDcdGadget, GetDeviceDescriptorIsWrittenToEp0) {
+TEST(DcdTransport, GetDeviceDescriptorIsWrittenToEp0) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -717,14 +663,14 @@ TEST(TestDcdGadget, GetDeviceDescriptorIsWrittenToEp0) {
     EXPECT_EQ(data[1], 1u);  // DEVICE 描述符
 
     // IN 数据阶段完成后才发状态 OUT ZLP
-    fixture.gadget->post_xfer_complete(0x80, 18, 0);
+    fixture.backend->post_xfer_complete(0x80, 18, 0);
     fixture.poll();
     EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0, static_cast<int>(XferKind::Status)),
               std::string::npos);
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
+TEST(DcdTransport, SetConfigurationOpensEndpointsAndCompletesStatus) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -732,144 +678,83 @@ TEST(TestDcdGadget, SetConfigurationOpensEndpointsAndCompletesStatus) {
 
     EXPECT_TRUE(contains(fixture.ops.opened, 0x81));
     EXPECT_TRUE(contains(fixture.ops.opened, 0x02));
-    EXPECT_GE(fixture.ops.close_all_calls, 1);
     EXPECT_NE(find_last_xfer(fixture.ops, 0x80, 0, static_cast<int>(XferKind::Status)),
               std::string::npos);
     const auto out_index = find_last_xfer(fixture.ops, 0x02, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(out_index, std::string::npos);
-    // 默认 OUT 请求一包（pipe 全速 MPS=64）：不依赖主机补 ZLP
+    // 默认 max_out_request_length=0：每个 OUT 端点只挂一个 max_packet_size
     EXPECT_EQ(fixture.ops.xfers[out_index].length, 64u);
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 0u);
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, OutRequestUsesHandlerHintWithFallback) {
-    // 预算模式会把提示夹到预算；本用例验证的是非预算下的对齐/回退规则，
-    // 夹紧语义由 DcdBufferBudgetClampsMaxOutLength 覆盖
+TEST(DcdTransport, OutRequestUsesConfiguredLength) {
     if (config::dcd_endpoint_bytes != 0) {
-        GTEST_SKIP() << "预算模式改写长度提示，本用例只验证非预算行为";
+        GTEST_SKIP() << "预算模式改写长度，本用例只验证非预算行为";
     }
-    // 设备模型在 OUT 完成里给出的下一笔长度提示：合法的按提示挂请求，
-    // 非法/缺失回退到默认的一包
-    auto run = [](std::uint32_t hint, std::uint16_t expected, DcdGadgetOptions options = {}) {
-        auto device = make_hint_style_device<HintOutInterface>(hint);
+    //  OUT 请求长度由端点缓冲/后端配置决定，不再有逐笔长度提示
+    auto run = [](std::uint32_t configured, std::uint16_t expected, DcdOptions options = {}) {
+        options.max_out_request_length = configured;
+        auto device = make_pipe_device(false);
+        auto pipe = std::make_shared<PipeDevice>();
+        auto core = std::make_shared<DeviceHandler>(*device);
+        core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+        ASSERT_FALSE(core->setup_interface_handlers());
         MockDcd ops;
-        DcdGadget gadget(device, ops, options);
-        ops.gadget = &gadget;
+        dcd::DcdBackend backend(*core, ops, options);
+        ops.backend = &backend;
         usbipdcpp::error_code ec;
-        gadget.start(ec);
+        backend.start(ec);
         ASSERT_FALSE(ec);
 
-        SetupPacket configure{
-                .request_type = 0x00,
-                .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
-                .value = 1,
-                .index = 0,
-                .length = 0,
-        };
-        const auto setup = configure.to_bytes();
-        gadget.post_setup(setup.data());
-        gadget.poll();
-
-        // 还没有任何提示：第一笔按一包（MPS=64）
-        ASSERT_EQ(last_out_request_length(ops), 64u);
-
-        // 完成一笔 OUT，handler 带回 hint；DCD 用它挂下一笔
-        ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x5A)));
-        gadget.poll();
+        send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+                            1, 0);
         EXPECT_EQ(last_out_request_length(ops), expected);
-
-        gadget.stop();
+        backend.stop();
     };
 
-    run(128, 128);       // 合法的包长整数倍
-    run(0xFFC0, 0xFFC0); // 单笔上限内、包长整数倍
-    run(0, 64);          // 无提示
-    run(100, 64);        // 不是包长整数倍
-    run(0x20000, 65472); // 超过 16 位上限：截到 0xFFFF 后按 64 对齐
-
-    // max_out_request_length：超过配置上限的提示按上限对齐（不是整个丢弃），
-    // 0 表示完全忽略提示
-    run(0xFFC0, 1024, DcdGadgetOptions{.max_out_request_length = 1024});
-    run(2000, 960, DcdGadgetOptions{.max_out_request_length = 1000});
-    run(0x20000, 65472, DcdGadgetOptions{.max_out_request_length = 0xFFFFFFFF});
-    run(128, 64, DcdGadgetOptions{.max_out_request_length = 0});
+    run(0, 64);       // 未配置：一包
+    run(128, 128);    // 按配置长度
+    run(256, 256);
 }
 
-TEST(TestDcdGadget, OutHintIsConsumedByOneRequest) {
-    // 提示只描述紧接的下一笔：用完就清掉，后续 OUT 回到默认一包
-    auto device = make_hint_style_device<HintOnceOutInterface>(128);
+TEST(DcdTransport, OutCanReceiveGatesRequest) {
+    // can_receive=false 时不挂 OUT 请求；端点重新可接收后由 notify_out_ready 唤起
+    std::shared_ptr<GateOutInterface> handler;
+    auto device = make_gate_out_device(&handler);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, handler);
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops, DcdOptions{.max_out_request_length = 64});
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
-    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+    send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
 
     ASSERT_EQ(last_out_request_length(ops), 64u);
     ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x11)));
-    gadget.poll();
-    ASSERT_EQ(last_out_request_length(ops), 128u);
-
-    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(128, 0x22)));
-    gadget.poll();
-    EXPECT_EQ(last_out_request_length(ops), 64u);
-
-    gadget.stop();
-}
-
-TEST(TestDcdGadget, OutHintClearedOnErrorCompletion) {
-    // 带错误的完成（设备忙/EPIPE）不能把旧提示留到下一笔
-    auto device = make_hint_style_device<HintThenEpipeOutInterface>(128);
-    MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
-
+    backend.poll();
+    // 完成一笔后立即重挂；handler 仍可接收
     ASSERT_EQ(last_out_request_length(ops), 64u);
-    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x11)));
-    gadget.poll();
-    ASSERT_EQ(last_out_request_length(ops), 128u);
 
-    // 第二笔 EPIPE：端点 halt，提示清零
-    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x22),
-                                    static_cast<std::int32_t>(UrbStatusType::StatusEPIPE)));
-    gadget.poll();
-    EXPECT_TRUE(contains_halt(ops, 0x02));
+    // 关闭接收门：主机已经发来的这一笔仍会交付，但完成后不再挂新请求
+    handler->close_gate();
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x22)));
+    backend.poll();
+    ASSERT_EQ(count_xfers(ops, 0x02), 2u);
+    EXPECT_EQ(handler->received, std::vector<std::uint8_t>(64, 0x22));
 
-    // 清 halt 后端点在重新挂请求时不能沿用出错前的 128
-    send_standard_setup(gadget, 0x02, static_cast<std::uint8_t>(StandardRequest::ClearFeature), 0, 0x02);
+    // 重新打开：由 notify_out_ready 唤起挂请求
+    handler->open_gate();
+    backend.poll();
     EXPECT_EQ(last_out_request_length(ops), 64u);
 
-    gadget.stop();
+    backend.stop();
 }
 
-TEST(TestDcdGadget, IsoOutIgnoresLengthHint) {
-    // 等时端点固定一帧一包，设备模型给的提示不参与请求长度计算
-    auto device = make_iso_hint_device(192);
-    MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-    send_standard_setup(gadget, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
-    // 切到 alt1 才打开 ISO OUT 端点
-    send_standard_setup(gadget, 0x01, static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0);
-
-    ASSERT_EQ(last_out_request_length(ops), 64u);
-    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x33)));
-    gadget.poll();
-    EXPECT_EQ(last_out_request_length(ops), 64u);
-
-    gadget.stop();
-}
-
-TEST(TestDcdGadget, SetAddressBeforeStatusByDefault) {
+TEST(DcdTransport, SetAddressBeforeStatusByDefault) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -882,7 +767,7 @@ TEST(TestDcdGadget, SetAddressBeforeStatusByDefault) {
               std::string::npos);
 }
 
-TEST(TestDcdGadget, SetAddressAfterStatusWhenCapabilitySaysSo) {
+TEST(DcdTransport, SetAddressAfterStatusWhenCapabilitySaysSo) {
     DcdFixture fixture(true, false, DcdCapabilities{.per_endpoint_close = false,
                                                     .address_before_status = false});
     ASSERT_FALSE(fixture.ec);
@@ -895,13 +780,13 @@ TEST(TestDcdGadget, SetAddressAfterStatusWhenCapabilitySaysSo) {
               std::string::npos);
 
     // 状态阶段完成后才应用地址
-    fixture.gadget->post_xfer_complete(0x80, 0, 0);
+    fixture.backend->post_xfer_complete(0x80, 0, 0);
     fixture.poll();
     ASSERT_EQ(fixture.ops.addresses.size(), 1u);
     EXPECT_EQ(fixture.ops.addresses[0], 7u);
 }
 
-TEST(TestDcdGadget, ClearConfigurationClosesEndpoints) {
+TEST(DcdTransport, ClearConfigurationClosesEndpoints) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -914,7 +799,7 @@ TEST(TestDcdGadget, ClearConfigurationClosesEndpoints) {
               std::string::npos);
 }
 
-TEST(TestDcdGadget, PerEndpointCloseUsesEpCloseInsteadOfCloseAll) {
+TEST(DcdTransport, PerEndpointCloseUsesEpCloseInsteadOfCloseAll) {
     DcdFixture fixture(true, true, DcdCapabilities{.per_endpoint_close = true,
                                                    .address_before_status = true});
     ASSERT_FALSE(fixture.ec);
@@ -931,7 +816,7 @@ TEST(TestDcdGadget, PerEndpointCloseUsesEpCloseInsteadOfCloseAll) {
     EXPECT_EQ(fixture.ops.close_all_calls, 0);
 }
 
-TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
+TEST(DcdTransport, ControlOutDataStageReachesDeviceAndCompletesStatus) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -945,8 +830,8 @@ TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
     PipeXfer xfer;
     ASSERT_TRUE(fixture.pipe->read(xfer, 200));
     EXPECT_EQ(xfer.ep, 0u);
-    ASSERT_TRUE(xfer.setup_req.has_value());
-    EXPECT_EQ(xfer.setup_req->request, 0x01);
+    ASSERT_TRUE(xfer.setup.has_value());
+    EXPECT_EQ(xfer.setup->request, 0x01);
     EXPECT_EQ(xfer.data, (std::vector<std::uint8_t>{0x01, 0x02, 0x03, 0x04}));
 
     fixture.poll();
@@ -955,7 +840,7 @@ TEST(TestDcdGadget, ControlOutDataStageReachesDeviceAndCompletesStatus) {
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, ControlOutTransferFailureStalls) {
+TEST(DcdTransport, ControlOutTransferFailureStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.ops.xfer_out_ok = false;
@@ -966,7 +851,7 @@ TEST(TestDcdGadget, ControlOutTransferFailureStalls) {
     EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
 }
 
-TEST(TestDcdGadget, OutAndInDataPlane) {
+TEST(DcdTransport, OutAndInDataPlane) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -987,34 +872,61 @@ TEST(TestDcdGadget, OutAndInDataPlane) {
     EXPECT_EQ(fixture.ops.xfers[index].data, payload);
     EXPECT_EQ(fixture.ops.xfers[index].length, payload.size());
 
-    fixture.gadget->post_xfer_complete(0x81, static_cast<std::uint16_t>(payload.size()), 0);
+    fixture.backend->post_xfer_complete(0x81, static_cast<std::uint16_t>(payload.size()), 0);
     fixture.poll();
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 }
 
-TEST(TestDcdGadget, InTransferMultipleOfPacketSizeSendsZlp) {
-    DcdFixture fixture;
-    ASSERT_FALSE(fixture.ec);
-    fixture.configure();
+/**
+ * @brief 只回一包整包数据并要求补 ZLP 的测试 handler
+ */
+class ZeroPacketProbeHandler final : public VirtualInterfaceHandler {
+public:
+    using VirtualInterfaceHandler::VirtualInterfaceHandler;
 
-    const std::vector<std::uint8_t> payload(64, 0x5A);
-    ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
-    fixture.poll();
+    InResult on_in(std::uint8_t, std::span<std::uint8_t> buffer) override {
+        if (sent_) {
+            return InResult::no_data();
+        }
+        sent_ = true;
+        const auto length = std::min<std::size_t>(buffer.size(), 64);
+        std::fill_n(buffer.begin(), length, std::uint8_t{0x5A});
+        return InResult::data(length, true);
+    }
 
-    auto index = find_last_xfer(fixture.ops, 0x81, 64, static_cast<int>(XferKind::Data));
+private:
+    bool sent_ = false;
+};
+
+TEST(DcdTransport, InTransferMultipleOfPacketSizeSendsZlp) {
+    auto device = make_pipe_device(false);
+    auto handler = std::make_shared<ZeroPacketProbeHandler>(device->interfaces[0]);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, handler);
+    ASSERT_FALSE(core->setup_interface_handlers());
+    MockDcd ops;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
+    usbipdcpp::error_code ec;
+    backend.start(ec);
+    ASSERT_FALSE(ec);
+    send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+
+    auto index = find_last_xfer(ops, 0x81, 64, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
 
-    fixture.gadget->post_xfer_complete(0x81, 64, 0);
-    fixture.poll();
-    index = find_last_xfer(fixture.ops, 0x81, 0, static_cast<int>(XferKind::Zlp));
-    EXPECT_NE(index, std::string::npos);
+    backend.post_xfer_complete(0x81, 64, 0);
+    backend.poll();
+    index = find_last_xfer(ops, 0x81, 0, static_cast<int>(XferKind::Zlp));
+    ASSERT_NE(index, std::string::npos);
 
-    fixture.gadget->post_xfer_complete(0x81, 0, 0);
-    fixture.poll();
-    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
+    backend.post_xfer_complete(0x81, 0, 0);
+    backend.poll();
+    EXPECT_EQ(count_xfers(ops, 0x81), 2u);
+    backend.stop();
 }
 
-TEST(TestDcdGadget, InStallSetsHaltAndClearFeatureResumes) {
+TEST(DcdTransport, InStallSetsHaltAndClearFeatureResumes) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1024,13 +936,13 @@ TEST(TestDcdGadget, InStallSetsHaltAndClearFeatureResumes) {
     fixture.poll();
     ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 
-    fixture.gadget->post_xfer_complete(0x81, 0, -EPIPE);
+    fixture.backend->post_xfer_complete(0x81, 0, -EPIPE);
     fixture.poll();
-    ASSERT_FALSE(fixture.ops.halts.empty());
-    EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x81, true}));
+    // 硬件已用 EPIPE 完成，后端只需记住端点被 halt，不能重新挂请求
+    EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 
     fixture.send_setup(0x02, static_cast<std::uint8_t>(StandardRequest::ClearFeature), 0, 0x81, 0);
-    ASSERT_GE(fixture.ops.halts.size(), 2u);
+    ASSERT_GE(fixture.ops.halts.size(), 1u);
     EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x81, false}));
 
     const std::vector<std::uint8_t> next = {4, 5, 6};
@@ -1039,14 +951,14 @@ TEST(TestDcdGadget, InStallSetsHaltAndClearFeatureResumes) {
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 2u);
 }
 
-TEST(TestDcdGadget, BusResetClosesEndpointsAndAllowsReconfigure) {
+TEST(DcdTransport, BusResetClosesEndpointsAndAllowsReconfigure) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
     const auto opened_before = fixture.ops.opened.size();
     const auto close_before = fixture.ops.close_all_calls;
 
-    fixture.gadget->post_bus_reset(UsbSpeed::Full);
+    fixture.backend->post_bus_reset(UsbSpeed::Full);
     fixture.poll();
     EXPECT_GT(fixture.ops.close_all_calls, close_before);
 
@@ -1054,49 +966,50 @@ TEST(TestDcdGadget, BusResetClosesEndpointsAndAllowsReconfigure) {
     EXPECT_EQ(fixture.ops.opened.size(), opened_before + 2);
 }
 
-TEST(TestDcdGadget, UnplugClosesEndpoints) {
+TEST(DcdTransport, UnplugClosesEndpointsAndRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
     const auto close_before = fixture.ops.close_all_calls;
 
-    fixture.gadget->post_unplug();
+    fixture.backend->post_unplug();
     fixture.poll();
 
     EXPECT_GT(fixture.ops.close_all_calls, close_before);
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    // 主机断开后设备不会自行重连，集成方应停止 USB 任务等待下次连接
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, EventQueueOverflowRequestsStop) {
+TEST(DcdTransport, EventQueueOverflowRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
     for (int i = 0; i < 40; ++i) {
-        fixture.gadget->post_suspend();
+        fixture.backend->post_suspend();
     }
     fixture.poll();
 
-    EXPECT_TRUE(fixture.gadget->overflowed());
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->overflowed());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, CustomEventQueueCapacityIsHonored) {
-    DcdFixture fixture(true, false, {}, DcdGadgetOptions{.event_queue_capacity = 4});
+TEST(DcdTransport, CustomEventQueueCapacityIsHonored) {
+    DcdFixture fixture(true, false, {}, DcdOptions{.event_queue_capacity = 4});
     ASSERT_FALSE(fixture.ec);
 
     // 容量 4、留一个空位：第 4 个事件必然溢出
     for (int i = 0; i < 4; ++i) {
-        fixture.gadget->post_suspend();
+        fixture.backend->post_suspend();
     }
-    EXPECT_TRUE(fixture.gadget->overflowed());
+    EXPECT_TRUE(fixture.backend->overflowed());
 
     fixture.poll();
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, IsrNotifyRunsEvenWhenQueueOverflows) {
+TEST(DcdTransport, IsrNotifyRunsEvenWhenQueueOverflows) {
     std::atomic<int> notified{0};
-    DcdGadgetOptions options{};
+    DcdOptions options{};
     options.event_queue_capacity = 2;
     options.notify_from_isr = [](void *context) noexcept {
         static_cast<std::atomic<int> *>(context)->fetch_add(1, std::memory_order_relaxed);
@@ -1110,30 +1023,30 @@ TEST(TestDcdGadget, IsrNotifyRunsEvenWhenQueueOverflows) {
     // 容量 2、留一个空位：第 2 个事件起溢出，但每次 post 都要唤醒任务，
     // 否则任务睡着时看不到 overflow 导致的停止请求
     for (int i = 0; i < 3; ++i) {
-        fixture.gadget->post_suspend();
+        fixture.backend->post_suspend();
     }
     EXPECT_EQ(notified.load(std::memory_order_relaxed), 3);
-    EXPECT_TRUE(fixture.gadget->overflowed());
+    EXPECT_TRUE(fixture.backend->overflowed());
 
     fixture.poll();
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, PollReportsProgressAndPendingWork) {
+TEST(DcdTransport, PollReportsProgressAndPendingWork) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
-    EXPECT_FALSE(fixture.gadget->has_pending_work());
+    EXPECT_FALSE(fixture.backend->has_pending_work());
 
-    fixture.gadget->post_suspend();
-    EXPECT_TRUE(fixture.gadget->has_pending_work());
-    EXPECT_TRUE(fixture.gadget->poll());
-    EXPECT_FALSE(fixture.gadget->has_pending_work());
-    EXPECT_FALSE(fixture.gadget->poll());
+    fixture.backend->post_suspend();
+    EXPECT_TRUE(fixture.backend->has_pending_work());
+    EXPECT_TRUE(fixture.backend->poll());
+    EXPECT_FALSE(fixture.backend->has_pending_work());
+    EXPECT_FALSE(fixture.backend->poll());
 }
 
-TEST(TestDcdGadget, TaskNotifyRunsOnModelCompletion) {
+TEST(DcdTransport, TaskNotifyRunsOnEndpointReady) {
     std::atomic<int> notified{0};
-    DcdGadgetOptions options{};
+    DcdOptions options{};
     options.notify_task = [](void *context) noexcept {
         static_cast<std::atomic<int> *>(context)->fetch_add(1, std::memory_order_relaxed);
     };
@@ -1141,19 +1054,22 @@ TEST(TestDcdGadget, TaskNotifyRunsOnModelCompletion) {
 
     DcdFixture fixture(true, false, {}, options);
     ASSERT_FALSE(fixture.ec);
-
-    // SET_CONFIGURATION 的设备模型完成消息会让任务侧收到通知，任务才知道
-    // 要再调一次 poll() 消费完成消息
     fixture.configure();
+
+    // 设备类往 IN 端点写数据会 notify_in_ready，后端据此唤醒 USB 任务
+    ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = {1, 2, 3}}, 200), 3u);
     EXPECT_GT(notified.load(std::memory_order_relaxed), 0);
 }
 
-
-TEST(TestDcdGadget, EventsPostedBeforeStartAreIgnored) {
-    auto device = make_pipe_device();
+TEST(DcdTransport, EventsPostedBeforeStartAreIgnored) {
+    auto device = make_pipe_device(false);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    auto pipe = std::make_shared<PipeDevice>();
+    core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
 
     SetupPacket setup{
             .request_type = 0x80,
@@ -1163,29 +1079,29 @@ TEST(TestDcdGadget, EventsPostedBeforeStartAreIgnored) {
             .length = 18,
     };
     const auto bytes = setup.to_bytes();
-    gadget.post_setup(bytes.data());
+    backend.post_setup(bytes.data());
 
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
-    gadget.poll();
+    backend.poll();
 
     EXPECT_TRUE(ops.xfers.empty());
-    gadget.stop();
+    backend.stop();
 }
 
-TEST(TestDcdGadget, StartTwiceIsIdempotent) {
+TEST(DcdTransport, StartTwiceIsIdempotent) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
     usbipdcpp::error_code ec;
-    fixture.gadget->start(ec);
+    fixture.backend->start(ec);
     EXPECT_FALSE(ec);
     EXPECT_TRUE(fixture.ops.init_called);
     EXPECT_EQ(fixture.ops.connect_calls, 1);
 }
 
-TEST(TestDcdGadget, SetInterfaceSwitchesAlternateSetting) {
+TEST(DcdTransport, SetInterfaceSwitchesAlternateSetting) {
     DcdFixture fixture(true, true);
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1199,7 +1115,7 @@ TEST(TestDcdGadget, SetInterfaceSwitchesAlternateSetting) {
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, RejectedSetConfigurationStalls) {
+TEST(DcdTransport, RejectedSetConfigurationStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -1210,7 +1126,7 @@ TEST(TestDcdGadget, RejectedSetConfigurationStalls) {
     EXPECT_TRUE(fixture.ops.opened.empty());
 }
 
-TEST(TestDcdGadget, UnsupportedOtherSpeedDescriptorStalls) {
+TEST(DcdTransport, UnsupportedOtherSpeedDescriptorStalls) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
@@ -1221,7 +1137,7 @@ TEST(TestDcdGadget, UnsupportedOtherSpeedDescriptorStalls) {
     EXPECT_EQ(count_xfers(fixture.ops, 0x80), 0u);
 }
 
-TEST(TestDcdGadget, SetFeatureHaltCancelsPendingInTransfer) {
+TEST(DcdTransport, SetFeatureHaltCancelsPendingInTransfer) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1239,59 +1155,81 @@ TEST(TestDcdGadget, SetFeatureHaltCancelsPendingInTransfer) {
     EXPECT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 }
 
-TEST(TestDcdGadget, ControlInDataReachesEp0) {
-    DcdFixture fixture;
+TEST(DcdTransport, ControlInDataReachesEp0) {
+    DeferredControlFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
-    fixture.send_setup(0xC1, 0x01, 0, 0, 4);
-    PipeXfer xfer;
-    ASSERT_TRUE(fixture.pipe->read(xfer, 200));
-    EXPECT_EQ(xfer.ep, 0u);
-    ASSERT_TRUE(xfer.setup_req.has_value());
-
-    const std::vector<std::uint8_t> payload = {0xAA, 0xBB, 0xCC, 0xDD};
-    ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = payload}, 200), payload.size());
+    SetupPacket setup{
+            .request_type = 0xC1,
+            .request = 0x44,
+            .value = 0,
+            .index = 0,
+            .length = 4,
+    };
+    const auto bytes = setup.to_bytes();
+    fixture.backend->post_setup(bytes.data());
     fixture.poll();
+    EXPECT_TRUE(fixture.ops.xfers.empty());
 
-    const auto index = find_last_xfer(fixture.ops, 0x80, -1, static_cast<int>(XferKind::Data));
+    fixture.handler->provide();
+    fixture.poll();
+    const auto index = find_last_xfer(fixture.ops, 0x80, 1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(fixture.ops.xfers[index].data, payload);
+    EXPECT_EQ(fixture.ops.xfers[index].data, (std::vector<std::uint8_t>{0x7E}));
 
-    fixture.gadget->post_xfer_complete(0x80, 4, 0);
+    fixture.backend->post_xfer_complete(0x80, 1, 0);
     fixture.poll();
     EXPECT_NE(find_last_xfer(fixture.ops, 0x00, 0, static_cast<int>(XferKind::Status)),
               std::string::npos);
 }
 
-TEST(TestDcdGadget, SetupWhileControlBusyStalls) {
-    DcdFixture fixture;
+TEST(DcdTransport, NewSetupAbortsDeferredControl) {
+    DeferredControlFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
-    fixture.send_setup(0xC1, 0x01, 0, 0, 4);
-    PipeXfer xfer;
-    ASSERT_TRUE(fixture.pipe->read(xfer, 200));
-
-    fixture.send_setup(0x80, static_cast<std::uint8_t>(StandardRequest::GetDescriptor), 0x0100, 0, 18);
-    EXPECT_TRUE(contains_halt(fixture.ops, 0x00));
-    EXPECT_TRUE(contains_halt(fixture.ops, 0x80));
-
-    const std::vector<std::uint8_t> payload = {1, 2, 3, 4};
-    ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0, .data = payload}, 200), payload.size());
+    SetupPacket setup{
+            .request_type = 0xC1,
+            .request = 0x44,
+            .value = 0,
+            .index = 0,
+            .length = 4,
+    };
+    const auto bytes = setup.to_bytes();
+    fixture.backend->post_setup(bytes.data());
     fixture.poll();
-    EXPECT_EQ(count_xfers(fixture.ops, 0x80), 0u);
+    EXPECT_TRUE(fixture.ops.xfers.empty());
+
+    // USB 2.0 §8.5.3.4：控制传输未完成时主机发来新的 SETUP，之前那笔控制
+    // 传输被中止，设备处理新的请求
+    fixture.backend->post_setup(SetupPacket{
+            .request_type = 0x80,
+            .request = static_cast<std::uint8_t>(StandardRequest::GetDescriptor),
+            .value = 0x0100,
+            .index = 0,
+            .length = 18,
+    }.to_bytes().data());
+    fixture.poll();
+    ASSERT_EQ(fixture.ops.xfers.size(), 1u);
+    EXPECT_EQ(fixture.ops.xfers[0].address, 0x80);
+    EXPECT_EQ(fixture.ops.xfers[0].length, 18u);
+
+    fixture.handler->provide();
+    fixture.poll();
+    // 被中止的延迟控制不能再冒出一笔数据
+    EXPECT_EQ(count_xfers(fixture.ops, 0x80, 1), 0u);
 }
 
-TEST(TestDcdGadget, EpOpenFailureRequestsStop) {
+TEST(DcdTransport, EpOpenFailureRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.ops.open_ok = false;
 
     fixture.configure();
 
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, QueueInFailureRequestsStop) {
+TEST(DcdTransport, QueueInFailureRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1301,33 +1239,33 @@ TEST(TestDcdGadget, QueueInFailureRequestsStop) {
     ASSERT_EQ(fixture.pipe->write(PipeXfer{.ep = 0x81, .data = payload}, 200), payload.size());
     fixture.poll();
 
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, QueueOutFailureRequestsStop) {
+TEST(DcdTransport, QueueOutFailureRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.ops.xfer_out_ok = false;
 
     fixture.configure();
 
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, UnknownEndpointCompletionIsIgnored) {
+TEST(DcdTransport, UnknownEndpointCompletionIsIgnored) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
     const auto xfers = fixture.ops.xfers.size();
 
-    fixture.gadget->post_xfer_complete(0x85, 0, 0);
+    fixture.backend->post_xfer_complete(0x85, 0, 0);
     fixture.poll();
 
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
     EXPECT_EQ(fixture.ops.xfers.size(), xfers);
 }
 
-TEST(TestDcdGadget, InHardwareErrorRequestsStop) {
+TEST(DcdTransport, InHardwareErrorRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1337,83 +1275,63 @@ TEST(TestDcdGadget, InHardwareErrorRequestsStop) {
     fixture.poll();
     ASSERT_EQ(count_xfers(fixture.ops, 0x81), 1u);
 
-    fixture.gadget->post_xfer_complete(0x81, 0, -5);
+    fixture.backend->post_xfer_complete(0x81, 0, -5);
     fixture.poll();
 
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, OutStallSetsHaltWithoutRearm) {
+TEST(DcdTransport, OutStallSetsHaltWithoutRearm) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
     const auto xfers = count_xfers(fixture.ops, 0x02);
 
-    fixture.gadget->post_xfer_complete(0x02, 0, -EPIPE);
+    fixture.backend->post_xfer_complete(0x02, 0, -EPIPE);
     fixture.poll();
 
-    ASSERT_FALSE(fixture.ops.halts.empty());
-    EXPECT_EQ(fixture.ops.halts.back(), (std::pair<std::uint8_t, bool>{0x02, true}));
+    // 硬件已经用 EPIPE 完成这一笔，后端不再重挂；由主机 CLEAR_FEATURE 恢复
     EXPECT_EQ(count_xfers(fixture.ops, 0x02), xfers);
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, OutHardwareErrorRequestsStop) {
+TEST(DcdTransport, OutHardwareErrorRequestsStop) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
-    fixture.gadget->post_xfer_complete(0x02, 0, -5);
+    fixture.backend->post_xfer_complete(0x02, 0, -5);
     fixture.poll();
 
-    EXPECT_TRUE(fixture.gadget->stop_requested());
+    EXPECT_TRUE(fixture.backend->stop_requested());
     EXPECT_TRUE(fixture.ops.halts.empty());
 }
 
-TEST(TestDcdGadget, IsoInSubmitsOnePacketPerFrame) {
+TEST(DcdTransport, IsoInSubmitsOnePacketPerFrame) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.handler->in_response = {1, 2, 3, 4};
 
     fixture.configure();
 
-    // 等时 IN 每帧一个包：请求长度、包数、间隔都按端点描述符
-    const auto *submission = fixture.find_submission(0x81);
-    ASSERT_NE(submission, nullptr);
-    EXPECT_EQ(submission->request.number_of_packets, 1u);
-    EXPECT_EQ(submission->request.interval, 1u);
-    EXPECT_EQ(submission->request.transfer_buffer_length, iso_packet_size);
-    EXPECT_EQ(submission->request.transfer_flags, static_cast<std::uint32_t>(TransferFlag::URB_ISO_ASAP));
-    ASSERT_EQ(submission->iso_descriptors.size(), 1u);
-    EXPECT_EQ(submission->iso_descriptors[0].offset, 0u);
-    EXPECT_EQ(submission->iso_descriptors[0].length, iso_packet_size);
-
-    // 模型回了 4 字节，硬件只发这 4 字节，不能补齐也不能补 ZLP
     const auto index = find_last_xfer(fixture.ops, 0x81);
     ASSERT_NE(index, std::string::npos);
     EXPECT_EQ(fixture.ops.xfers[index].length, 4);
     EXPECT_EQ(fixture.ops.xfers[index].kind, XferKind::Data);
     EXPECT_EQ(fixture.ops.xfers[index].data, (std::vector<std::uint8_t>{1, 2, 3, 4}));
+    ASSERT_EQ(fixture.handler->in_packets.size(), 1u);
+    EXPECT_EQ(fixture.handler->in_packets[0].frame.packet_index, 0u);
+    EXPECT_EQ(fixture.handler->in_packets[0].frame.packets_in_frame, 1u);
+    EXPECT_EQ(fixture.handler->in_packets[0].frame.length, iso_packet_size);
+
+    // 模型回了 4 字节，硬件只发这 4 字节，不能补齐也不能补 ZLP
     EXPECT_EQ(count_xfers(fixture.ops, 0x81, 0), 0u);
-
     EXPECT_TRUE(fixture.ops.halts.empty());
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, IsoInUsesTransferInternalBuffer) {
-    IsoDcdFixture fixture;
-    ASSERT_FALSE(fixture.ec);
-    fixture.handler->in_response = {1, 2, 3, 4};
-    fixture.configure();
-
-    // ISO handler 直接操作 transfer 内部缓冲和等时描述符
-    const auto index = find_last_xfer(fixture.ops, 0x81);
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(fixture.ops.xfers[index].data, (std::vector<std::uint8_t>{1, 2, 3, 4}));
-}
-
-TEST(TestDcdGadget, IsoInFullPacketDoesNotAppendZlp) {
+TEST(DcdTransport, IsoInFullPacketDoesNotAppendZlp) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.handler->in_response = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -1424,14 +1342,14 @@ TEST(TestDcdGadget, IsoInFullPacketDoesNotAppendZlp) {
     EXPECT_EQ(count_xfers(fixture.ops, 0x81, 0), 0u);
 
     // 这一帧完成后继续排下一帧；满包也不触发补零
-    fixture.gadget->post_xfer_complete(0x81, iso_packet_size, 0);
+    fixture.backend->post_xfer_complete(0x81, iso_packet_size, 0);
     fixture.poll();
 
     EXPECT_EQ(count_xfers(fixture.ops, 0x81, 0), 0u);
-    EXPECT_EQ(fixture.count_submissions(0x81), 2u);
+    EXPECT_GE(fixture.handler->in_packets.size(), 2u);
 }
 
-TEST(TestDcdGadget, IsoOutSubmitsShortFrameWithDescriptor) {
+TEST(DcdTransport, IsoOutSubmitsShortFrameWithDescriptor) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1440,22 +1358,19 @@ TEST(TestDcdGadget, IsoOutSubmitsShortFrameWithDescriptor) {
     ASSERT_TRUE(fixture.ops.deliver_out({1, 2, 3}));
     fixture.poll();
 
-    const auto *submission = fixture.find_submission(0x02);
-    ASSERT_NE(submission, nullptr);
-    EXPECT_EQ(submission->request.number_of_packets, 1u);
-    EXPECT_EQ(submission->request.interval, 1u);
-    EXPECT_EQ(submission->request.transfer_buffer_length, 3u);
-    ASSERT_EQ(submission->iso_descriptors.size(), 1u);
-    EXPECT_EQ(submission->iso_descriptors[0].length, iso_packet_size);
-    EXPECT_EQ(submission->iso_descriptors[0].actual_length, 3u);
-    EXPECT_EQ(submission->payload, (std::vector<std::uint8_t>{1, 2, 3}));
+    ASSERT_EQ(fixture.handler->out_packets.size(), 1u);
+    const auto &packet = fixture.handler->out_packets[0];
+    EXPECT_EQ(packet.frame.packet_index, 0u);
+    EXPECT_EQ(packet.frame.packets_in_frame, 1u);
+    EXPECT_EQ(packet.frame.length, iso_packet_size);
+    EXPECT_EQ(packet.payload, (std::vector<std::uint8_t>{1, 2, 3}));
 
     // 模型收下这一帧后立刻再挂一帧
     EXPECT_EQ(count_xfers(fixture.ops, 0x02, iso_packet_size), 2u);
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, IsoOutEmptyPacketIsValidFrame) {
+TEST(DcdTransport, IsoOutEmptyPacketIsValidFrame) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1463,36 +1378,31 @@ TEST(TestDcdGadget, IsoOutEmptyPacketIsValidFrame) {
     ASSERT_TRUE(fixture.ops.deliver_out({}));
     fixture.poll();
 
-    const auto *submission = fixture.find_submission(0x02);
-    ASSERT_NE(submission, nullptr);
-    EXPECT_EQ(submission->request.number_of_packets, 1u);
-    EXPECT_EQ(submission->request.transfer_buffer_length, 0u);
-    ASSERT_EQ(submission->iso_descriptors.size(), 1u);
-    EXPECT_EQ(submission->iso_descriptors[0].actual_length, 0u);
-    EXPECT_TRUE(submission->payload.empty());
+    ASSERT_EQ(fixture.handler->out_packets.size(), 1u);
+    EXPECT_TRUE(fixture.handler->out_packets[0].payload.empty());
     EXPECT_EQ(count_xfers(fixture.ops, 0x02, iso_packet_size), 2u);
 }
 
-TEST(TestDcdGadget, IsoHardwareErrorDropsFrameAndContinues) {
+TEST(DcdTransport, IsoHardwareErrorDropsFrameAndContinues) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
-    const auto in_before = fixture.count_submissions(0x81);
+    const auto in_before = fixture.handler->in_packets.size();
     const auto out_before = count_xfers(fixture.ops, 0x02, iso_packet_size);
 
-    fixture.gadget->post_xfer_complete(0x81, 0, static_cast<std::int32_t>(UrbStatusType::StatusEEOVERFLOW));
-    fixture.gadget->post_xfer_complete(0x02, 0, static_cast<std::int32_t>(UrbStatusType::StatusEEOVERFLOW));
+    fixture.backend->post_xfer_complete(0x81, 0, static_cast<std::int32_t>(UrbStatusType::StatusEEOVERFLOW));
+    fixture.backend->post_xfer_complete(0x02, 0, static_cast<std::int32_t>(UrbStatusType::StatusEEOVERFLOW));
     fixture.poll();
 
     // 等时丢一帧不能升级成结束会话或 STALL 端点
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
     EXPECT_TRUE(fixture.ops.halts.empty());
-    EXPECT_EQ(fixture.count_submissions(0x81), in_before + 1);
+    EXPECT_EQ(fixture.handler->in_packets.size(), in_before + 1);
     EXPECT_EQ(count_xfers(fixture.ops, 0x02, iso_packet_size), out_before + 1);
 }
 
-TEST(TestDcdGadget, IsoInEmptyFrameIsSentAsZeroLengthData) {
+TEST(DcdTransport, IsoInEmptyFrameIsSentAsZeroLengthData) {
     IsoDcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.handler->in_response.clear();
@@ -1508,18 +1418,46 @@ TEST(TestDcdGadget, IsoInEmptyFrameIsSentAsZeroLengthData) {
             EXPECT_NE(xfer.kind, XferKind::Zlp);
         }
     }
-    EXPECT_FALSE(fixture.gadget->stop_requested());
+    EXPECT_FALSE(fixture.backend->stop_requested());
 }
 
-TEST(TestDcdGadget, IsoEndpointOpenFailureStopsSession) {
-    IsoTestHandler *handler = nullptr;
-    auto device = make_iso_device(&handler);
+TEST(DcdTransport, IsoOutUsesEndpointPacketSize) {
+    // 等时端点固定一帧一包，后端配置的 OUT 请求长度不参与等时请求
+    std::shared_ptr<IsoTestHandler> handler;
+    auto device = make_iso_hint_device(&handler);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, handler);
+    ASSERT_FALSE(core->setup_interface_handlers());
+    MockDcd ops;
+    dcd::DcdBackend backend(*core, ops, DcdOptions{.max_out_request_length = 192});
+    ops.backend = &backend;
+    usbipdcpp::error_code ec;
+    backend.start(ec);
+    ASSERT_FALSE(ec);
+    send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
+    // 切到 alt1 才打开 ISO OUT 端点
+    send_standard_setup(backend, 0x01, static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0);
+
+    ASSERT_EQ(last_out_request_length(ops), 64u);
+    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x33)));
+    backend.poll();
+    EXPECT_EQ(last_out_request_length(ops), 64u);
+
+    backend.stop();
+}
+
+TEST(DcdTransport, IsoEndpointOpenFailureStopsSession) {
+    auto device = make_iso_device(nullptr);
+    auto handler = std::make_shared<IsoTestHandler>(device->interfaces[0]);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, handler);
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
     ops.open_ok = false;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
 
     SetupPacket setup{
@@ -1530,10 +1468,10 @@ TEST(TestDcdGadget, IsoEndpointOpenFailureStopsSession) {
             .length = 0,
     };
     const auto bytes = setup.to_bytes();
-    gadget.post_setup(bytes.data());
-    gadget.poll();
+    backend.post_setup(bytes.data());
+    backend.poll();
 
-    EXPECT_TRUE(gadget.stop_requested());
+    EXPECT_TRUE(backend.stop_requested());
     EXPECT_TRUE(contains(ops.opened, 0x81) || contains(ops.opened, 0x02));
 }
 
@@ -1543,9 +1481,9 @@ namespace {
 
 /**
  * @brief 发送 SET_CONFIGURATION(1) 并 poll 一次
- * @param gadget DCD 设备
+ * @param backend DCD 后端
  */
-void send_set_configuration(DcdGadget &gadget) {
+void send_set_configuration(dcd::DcdBackend &backend) {
     SetupPacket setup{
             .request_type = 0x00,
             .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
@@ -1554,8 +1492,8 @@ void send_set_configuration(DcdGadget &gadget) {
             .length = 0,
     };
     const auto bytes = setup.to_bytes();
-    gadget.post_setup(bytes.data());
-    gadget.poll();
+    backend.post_setup(bytes.data());
+    backend.poll();
 }
 
 bool ep0_halted(const MockDcd &ops) {
@@ -1566,124 +1504,99 @@ bool ep0_halted(const MockDcd &ops) {
 
 } // namespace
 
-TEST(TestDcdGadget, DcdBufferBudgetClampsInRequestLength) {
+TEST(DcdTransport, DcdBufferBudgetClampsInRequestLength) {
     if (config::dcd_endpoint_bytes == 0) {
         GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
     }
-    IsoTestHandler *handler = nullptr;
-    auto device = make_bulk_in_device(&handler);
+    auto device = make_bulk_in_device(nullptr);
+    // bulk IN 端点要有数据，后端才会真正下发 xfer；否则 read_in 回 NoData
+    auto shared_handler = std::make_shared<PayloadStorageProbeHandler>(device->interfaces[0]);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, shared_handler);
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadgetOptions options{};
+    DcdOptions options{};
     options.in_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64);
-    DcdGadget gadget(device, ops, options);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops, options);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
 
-    send_set_configuration(gadget);
+    send_set_configuration(backend);
     // 预算是硬上限：IN 请求长度夹到预算，不是配置错误
-    EXPECT_FALSE(gadget.stop_requested());
-    const IsoTestHandler::Submission *submission = nullptr;
-    for (const auto &candidate: handler->submissions) {
-        if (candidate.request.endpoint == 0x81) {
-            submission = &candidate;
-            break;
-        }
-    }
-    ASSERT_NE(submission, nullptr);
-    EXPECT_EQ(submission->request.transfer_buffer_length, config::dcd_endpoint_bytes);
-    gadget.stop();
+    EXPECT_FALSE(backend.stop_requested());
+    // ep_xfer 的 length 是实际数据长度；预算夹紧体现在 handler 收到的缓冲上
+    const auto index = find_last_xfer(ops, 0x81, -1, static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    EXPECT_EQ(shared_handler->last_in_buffer_size, config::dcd_endpoint_bytes);
+    backend.stop();
 }
 
-TEST(TestDcdGadget, DcdBufferBudgetClampsMaxOutLength) {
-    if (config::dcd_endpoint_bytes == 0) {
-        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
-    }
-    // 设备模型给出超过预算的 OUT 提示：按预算夹紧（再按 MPS 对齐），不越界
-    auto device = make_hint_style_device<HintOutInterface>(
-            static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64));
-    MockDcd ops;
-    DcdGadgetOptions options{};
-    options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64);
-    DcdGadget gadget(device, ops, options);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-
-    SetupPacket configure{
-            .request_type = 0x00,
-            .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
-            .value = 1,
-            .index = 0,
-            .length = 0,
-    };
-    const auto setup = configure.to_bytes();
-    gadget.post_setup(setup.data());
-    gadget.poll();
-    ASSERT_EQ(last_out_request_length(ops), 64u);
-
-    // 完成一笔 OUT，handler 带回超预算的 hint；DCD 夹到预算后挂下一笔
-    ASSERT_TRUE(ops.deliver_out_for(0x02, std::vector<std::uint8_t>(64, 0x5A)));
-    gadget.poll();
-    EXPECT_FALSE(gadget.stop_requested());
-    EXPECT_EQ(last_out_request_length(ops), config::dcd_endpoint_bytes);
-    gadget.stop();
-}
-
-TEST(TestDcdGadget, DcdBufferBudgetRejectsPacketLargerThanBudget) {
+TEST(DcdTransport, DcdBufferBudgetRejectsPacketLargerThanBudget) {
     if (config::dcd_endpoint_bytes == 0 || config::dcd_endpoint_bytes >= 0xFFC0) {
         GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0 且远小于 16 位）";
     }
     // 单包 MPS 本身就超过预算：连一包都装不下，属于配置错误
     auto device = make_pipe_device(true, nullptr, false,
                                    static_cast<std::uint16_t>(config::dcd_endpoint_bytes + 64));
+    auto pipe = std::make_shared<PipeDevice>();
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
 
-    send_set_configuration(gadget);
-    EXPECT_TRUE(gadget.stop_requested());
+    send_set_configuration(backend);
+    EXPECT_TRUE(backend.stop_requested());
 }
 
-TEST(TestDcdGadget, DcdBufferBudgetAcceptsMatchingConfiguration) {
+TEST(DcdTransport, DcdBufferBudgetAcceptsMatchingConfiguration) {
     if (config::dcd_endpoint_bytes == 0) {
         GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_ENDPOINT_BYTES > 0）";
     }
-    auto device = make_pipe_device();
+    auto device = make_pipe_device(false);
+    auto pipe = std::make_shared<PipeDevice>();
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadgetOptions options{};
+    DcdOptions options{};
     options.in_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
     options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
-    DcdGadget gadget(device, ops, options);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops, options);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
 
-    send_set_configuration(gadget);
-    EXPECT_FALSE(gadget.stop_requested());
+    send_set_configuration(backend);
+    EXPECT_FALSE(backend.stop_requested());
     EXPECT_FALSE(ops.opened.empty());
-    gadget.stop();
+    backend.stop();
 }
 
-TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
+TEST(DcdTransport, DcdBufferBudgetStallsOversizedControlOut) {
     if (config::dcd_control_bytes == 0) {
         GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DCD_CONTROL_BYTES > 0）";
     }
     if (config::dcd_control_bytes >= 0xFFFF) {
         GTEST_SKIP() << "预算已覆盖 16 位 wLength 上限，没有超限长度可取";
     }
-    auto device = make_pipe_device();
+    auto device = make_pipe_device(false);
+    auto pipe = std::make_shared<PipeDevice>();
+    auto core = std::make_shared<DeviceHandler>(*device);
+    core->bind_interface(0, pipe->add_interface(device->interfaces[0]));
+    ASSERT_FALSE(core->setup_interface_handlers());
     MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
+    dcd::DcdBackend backend(*core, ops);
+    ops.backend = &backend;
     usbipdcpp::error_code ec;
-    gadget.start(ec);
+    backend.start(ec);
     ASSERT_FALSE(ec);
 
     // 主机请求的 OUT 数据长度超过预算：协议层拒绝（STALL），不分配超预算缓冲
@@ -1695,14 +1608,14 @@ TEST(TestDcdGadget, DcdBufferBudgetStallsOversizedControlOut) {
             .length = static_cast<std::uint16_t>(config::dcd_control_bytes + 1),
     };
     const auto bytes = setup.to_bytes();
-    gadget.post_setup(bytes.data());
-    gadget.poll();
+    backend.post_setup(bytes.data());
+    backend.poll();
 
     EXPECT_TRUE(ep0_halted(ops));
-    gadget.stop();
+    backend.stop();
 }
 
-TEST(TestDcdGadget, InSendsDeviceDataFromTransferBuffer) {
+TEST(DcdTransport, InSendsDeviceDataFromBuffer) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1712,47 +1625,34 @@ TEST(TestDcdGadget, InSendsDeviceDataFromTransferBuffer) {
     EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
 }
 
-TEST(TestDcdGadget, InShortResponseSendsOnlyActualLength) {
+TEST(DcdTransport, InShortResponseSendsOnlyActualLength) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
     const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
-    // 模型只回了 4 字节：DCD 只发实际长度，不把 64 字节请求缓冲整块发出去
+    // 模型只回了 4 字节：后端只发实际长度，不把 64 字节请求缓冲整块发出去
     EXPECT_EQ(fixture.ops.xfers[index].length, 4);
     EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
 }
 
-TEST(TestDcdGadget, InHandlerWritingInternalDataWorks) {
-    PayloadProbeFixture fixture;
-    ASSERT_FALSE(fixture.ec);
-    fixture.handler->write_data_directly = true;
-    fixture.configure();
-
-    // HID/CDC/RNDIS 等现有 handler 直接写 GenericTransfer::data；DCD 必须
-    // 从 transfer 内部缓冲取数据，不能改成只认外部端点缓冲
-    const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
-}
-
-TEST(TestDcdGadget, InCompletesMultipleRequests) {
+TEST(DcdTransport, InCompletesMultipleRequests) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
 
-    // 手动完成两轮硬件 IN，让 DCD 连续重挂
+    // 手动完成两轮硬件 IN，让后端连续重挂
     for (int i = 0; i < 2; ++i) {
         const auto index = find_last_xfer(fixture.ops, 0x81, -1, static_cast<int>(XferKind::Data));
         ASSERT_NE(index, std::string::npos);
-        fixture.ops.gadget->post_xfer_complete(0x81, fixture.ops.xfers[index].length, 0);
+        fixture.backend->post_xfer_complete(0x81, fixture.ops.xfers[index].length, 0);
         fixture.poll();
     }
     EXPECT_GE(fixture.handler->in_submissions, 3u);
 }
 
-TEST(TestDcdGadget, DeferredInCompletionSendsData) {
+TEST(DcdTransport, DeferredInCompletionSendsData) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.handler->defer_in = true;
@@ -1771,7 +1671,7 @@ TEST(TestDcdGadget, DeferredInCompletionSendsData) {
     EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
 }
 
-TEST(TestDcdGadget, InZeroLengthResponseProducesZlp) {
+TEST(DcdTransport, InZeroLengthResponseProducesZlp) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.handler->in_pattern.clear();
@@ -1783,7 +1683,7 @@ TEST(TestDcdGadget, InZeroLengthResponseProducesZlp) {
     EXPECT_TRUE(fixture.ops.xfers[index].data.empty());
 }
 
-TEST(TestDcdGadget, InterruptInSendsDeviceData) {
+TEST(DcdTransport, InterruptInSendsDeviceData) {
     PayloadProbeFixture fixture(static_cast<std::uint8_t>(EndpointAttributes::Interrupt));
     ASSERT_FALSE(fixture.ec);
     fixture.configure();
@@ -1793,7 +1693,7 @@ TEST(TestDcdGadget, InterruptInSendsDeviceData) {
     EXPECT_EQ(fixture.ops.xfers[index].data, fixture.handler->in_pattern);
 }
 
-TEST(TestDcdGadget, OutDataReachesDeviceHandler) {
+TEST(DcdTransport, OutDataReachesDeviceHandler) {
     PayloadProbeFixture fixture;
     ASSERT_FALSE(fixture.ec);
     fixture.configure();

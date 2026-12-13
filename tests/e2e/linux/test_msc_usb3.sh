@@ -21,9 +21,9 @@ dd if=/dev/zero of="$WORK_DIR/disk.img" bs=512 count=4096 status=none
 echo "== msc_usb3: 启动 SuperSpeed 服务器"
 start_server mock_msc -i "$WORK_DIR/disk.img" --super || { report msc_usb3; exit 1; }
 
-echo "== msc_usb3: 记录 attach 前块设备快照与 dmesg 行数，attach"
+echo "== msc_usb3: 记录 attach 前块设备快照与 dmesg 标记，attach"
 BEFORE=$(snapshot_block_devices)
-DMESG_LINES=$(sudo dmesg | wc -l)
+DMESG_MARK=$(dmesg_mark)
 attach_device 1-1
 
 # 分步 1（只查不改）：lsblk 对比 + 内核 dmesg 双路互证新增设备
@@ -31,12 +31,12 @@ NEW_DEV=""
 DMESG_DEV=""
 for _ in $(seq 1 100); do
     NEW_DEV=$(find_new_block_device "$BEFORE")
-    DMESG_DEV=$(dmesg_find_new_device "$DMESG_LINES")
+    DMESG_DEV=$(dmesg_find_new_device "$DMESG_MARK")
     [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] && break
     sleep 0.1
 done
 assert "新块设备出现（lsblk=$NEW_DEV，dmesg=$DMESG_DEV，两路一致）" \
-    [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ]
+    bash -c "[ -n '$NEW_DEV' ] && [ '$NEW_DEV' = '$DMESG_DEV' ]"
 [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_server; report msc_usb3; exit 1; }
 
 # 分步 2（只查不改）：从块设备反查 USB 设备，确认枚举速度和 bcdUSB。

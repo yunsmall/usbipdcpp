@@ -20,7 +20,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -103,8 +103,8 @@ std::shared_ptr<UsbDevice> make_keyboard() {
             .ep0_in = UsbEndpoint::get_ep0_in(UsbSpeed::Full),
             .ep0_out = UsbEndpoint::get_ep0_out(UsbSpeed::Full),
     });
-    auto device_handler = mock_keyboard->with_handler<SimpleVirtualDeviceHandler>();
-    device_handler->bind_interface<KeyboardHandler>(0);
+    auto device_handler = mock_keyboard->with_device_handler<device::DeviceHandler>();
+    device_handler->bind_interface(0, std::make_shared<device::KeyboardHandler>(mock_keyboard->interfaces[0]));
     (void) device_handler->setup_interface_handlers();
     return mock_keyboard;
 }

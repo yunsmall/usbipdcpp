@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/transport/raw_gadget/EndpointInfo.h"
 #include "usbipdcpp/transport/raw_gadget/Gadget.h"
@@ -46,9 +46,9 @@ EndpointInfo assignable_endpoint(const std::string &name, EndpointCaps caps, std
     return info;
 }
 
-class NullHandler final : public AbstDeviceHandler {
+class NullHandler final : public UrbExecutor {
 public:
-    using AbstDeviceHandler::AbstDeviceHandler;
+    using UrbExecutor::UrbExecutor;
 
     void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint, usbipdcpp::error_code &) override {
     }

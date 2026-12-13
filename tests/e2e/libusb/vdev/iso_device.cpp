@@ -1,22 +1,27 @@
 /**
  * @file iso_device.cpp
- * @brief libusb e2e 的等时传输虚拟设备（项目虚拟设备框架实现）
+ * @brief libusb e2e 的等时传输虚拟设备（设备栈实现）
  *
  * 链路：本进程（USB/IP 服务器）→ vhci 导入 → libusb_server 再导出 →
  * 第二个 vhci 导入 → e2e_libusb_iso_client。设备不经 UDC/gadget，
  * 直接在 USB/IP 协议层响应等时 URB。
+ *
+ * 每个 ISO 包单独回调 on_iso_in/on_iso_out；延迟与 UNLINK 由
+ * VirtualDeviceUrbBridge 的软件节拍器处理，设备类只声明服务时长。
  */
 
 #include "iso_pattern.hpp"
 #include "protocol.hpp"
 
-#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/core/IsoPacing.h"
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/usbipdcpp_usbip.h"
-#include "usbipdcpp/utils/utils.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
+#include "usbipdcpp/transport/usbip/Server.h"
+#include "usbipdcpp/utils/utils.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -25,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,56 +70,56 @@ public:
         VirtualInterfaceHandler(handle_interface) {
     }
 
-    void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
-                                     std::uint32_t transfer_buffer_length, TransferHandle transfer,
-                                     int num_iso_packets, std::error_code &ec) override {
-        auto *trx = GenericTransfer::from_handle(transfer.get());
-        if (trx->iso_descriptors.empty()) {
-            // 等时端点必须带包描述符；num_iso_packets 为 0 的 URB 在真实
-            // 主机控制器上会被拒绝，这里按 EPIPE 应答
-            responder->submit(
-                    TransferCompletion::stalled(seqnum, 0));
-            return;
+    IsoInResult on_iso_in(std::uint8_t, std::span<std::uint8_t> buffer,
+                          const IsoFrameInfo &frame) override {
+        const auto packet = static_cast<std::uint32_t>(frame.packet_index);
+        if (packet < 32 && ((fail_mask.load(std::memory_order_relaxed) >> packet) & 1u) != 0) {
+            // 让指定槽位失败：必须如实返回该包状态和 0 长度
+            return {0, static_cast<std::uint32_t>(-EPIPE)};
         }
-
-        // 延迟用于验证 UNLINK：IN 方向按 vendor 请求设置的值推迟服务，
-        // 客户端在这段时间内取消传输就能稳定命中挂起中的 URB
-        {
-            std::uint32_t length_sum = 0;
-            for (const auto &iso: trx->iso_descriptors) {
-                length_sum += iso.length;
-            }
-            SPDLOG_INFO("iso {} seq={} 端点=0x{:02x} 包数={} 缓冲={} 槽位和={} 首槽 offset={} length={}",
-                        ep.is_in() ? "IN" : "OUT", seqnum, ep.address, num_iso_packets, transfer_buffer_length,
-                        length_sum, trx->iso_descriptors.front().offset, trx->iso_descriptors.front().length);
+        if (buffer.empty()) {
+            return {0, 0};
         }
-        const auto delay = ep.is_in() ? std::chrono::microseconds(in_delay_us.load(std::memory_order_relaxed))
-                                      : std::chrono::microseconds(0);
-        const bool is_in = ep.is_in();
-        const int packet_count = num_iso_packets;
-
-        device_handler->get_iso_pacer().submit(
-                *responder, ep, EndpointAttributes::Isochronous, delay, seqnum, std::move(transfer),
-                [this, is_in, packet_count](TransferResponder &current_responder, const UsbEndpoint &endpoint,
-                                            std::uint32_t urb_seqnum, TransferHandle &&handle) {
-                    if (is_in) {
-                        process_in(current_responder, endpoint, urb_seqnum, packet_count, std::move(handle));
-                    }
-                    else {
-                        process_out(current_responder, endpoint, urb_seqnum, packet_count, std::move(handle));
-                    }
-                });
+        const auto sequence = next_in_packet.fetch_add(1, std::memory_order_relaxed);
+        e2e::iso::fill_packet(buffer.data(), buffer.size(), sequence);
+        in_packets.fetch_add(1, std::memory_order_relaxed);
+        SPDLOG_INFO("iso IN 包={} 长度={}", sequence, buffer.size());
+        return {buffer.size(), 0};
     }
 
-    void handle_non_standard_request_type_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                      std::uint32_t transfer_flags,
-                                                      std::uint32_t transfer_buffer_length,
-                                                      const SetupPacket &setup_packet, TransferHandle transfer,
-                                                      std::error_code &ec) override {
-        const auto request = static_cast<e2e::proto::IsoRequest>(setup_packet.request);
+    std::uint32_t on_iso_out(std::uint8_t, std::span<const std::uint8_t> data,
+                             const IsoFrameInfo &frame) override {
+        const auto packet = static_cast<std::uint32_t>(frame.packet_index);
+        out_packets.fetch_add(1, std::memory_order_relaxed);
+        // 与 IN 共用 fail_mask：OUT 包的错误只能通过逐包状态上报（等时没有
+        // STALL）；失败包不计入字节数，只计入错误数
+        if (packet < 32 && ((fail_mask.load(std::memory_order_relaxed) >> packet) & 1u) != 0) {
+            out_errors.fetch_add(1, std::memory_order_relaxed);
+            return static_cast<std::uint32_t>(-EPIPE);
+        }
+        std::uint32_t bad = 0;
+        if (!data.empty() && !e2e::iso::verify_packet(data.data(), data.size())) {
+            ++bad;
+        }
+        out_bytes.fetch_add(static_cast<std::uint32_t>(data.size()), std::memory_order_relaxed);
+        out_errors.fetch_add(bad, std::memory_order_relaxed);
+        return 0;
+    }
 
-        if (setup_packet.request_type == e2e::proto::iso_request_type_in && !setup_packet.is_out()) {
-            data_type result;
+    std::chrono::microseconds iso_service_duration(std::uint8_t address, std::size_t) const override {
+        // 只对 IN 方向注入延迟，用于验证主机取消挂起中的 ISO URB
+        if ((address & 0x80) == 0) {
+            return {};
+        }
+        return std::chrono::microseconds(in_delay_us.load(std::memory_order_relaxed));
+    }
+
+    ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t>,
+                             std::span<std::uint8_t> in_buffer) override {
+        const auto request = static_cast<e2e::proto::IsoRequest>(setup.request);
+
+        if (setup.request_type == e2e::proto::iso_request_type_in && !setup.is_out()) {
+            std::vector<std::uint8_t> result;
             switch (request) {
                 case e2e::proto::IsoRequest::get_info:
                     vector_append_to_le(result, e2e::proto::version);
@@ -125,25 +131,14 @@ public:
                                         in_packets.load(std::memory_order_relaxed));
                     break;
                 default:
-                    responder->submit(
-                            TransferCompletion::stalled(seqnum, 0));
-                    return;
+                    return ControlResult::stall();
             }
-            if (result.size() > setup_packet.length) {
-                result.resize(setup_packet.length);
-            }
-            auto *trx = GenericTransfer::from_handle(transfer.get());
-            trx->data = std::move(result);
-            trx->actual_length = trx->data.size();
-            trx->data_offset = 0;
-            responder->submit(TransferCompletion::with_transfer(
-                    seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK),
-                    static_cast<std::uint32_t>(trx->actual_length), std::move(transfer)));
-            return;
+            const auto length = std::min(in_buffer.size(), result.size());
+            std::copy_n(result.begin(), length, in_buffer.begin());
+            return ControlResult::data_in(length);
         }
 
-        if (setup_packet.request_type == e2e::proto::iso_request_type_out && setup_packet.is_out()) {
-            std::uint32_t status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
+        if (setup.request_type == e2e::proto::iso_request_type_out && setup.is_out()) {
             switch (request) {
                 case e2e::proto::IsoRequest::reset_iso_stats:
                     out_packets.store(0, std::memory_order_relaxed);
@@ -151,108 +146,24 @@ public:
                     out_errors.store(0, std::memory_order_relaxed);
                     in_packets.store(0, std::memory_order_relaxed);
                     next_in_packet.store(0, std::memory_order_relaxed);
-                    break;
+                    return ControlResult::handled();
                 case e2e::proto::IsoRequest::set_in_delay:
-                    in_delay_us.store(static_cast<std::uint32_t>(setup_packet.value) * 1000u,
+                    in_delay_us.store(static_cast<std::uint32_t>(setup.value) * 1000u,
                                       std::memory_order_relaxed);
-                    break;
+                    return ControlResult::handled();
                 case e2e::proto::IsoRequest::set_fail_mask:
-                    fail_mask.store(setup_packet.value, std::memory_order_relaxed);
-                    break;
+                    fail_mask.store(setup.value, std::memory_order_relaxed);
+                    return ControlResult::handled();
                 default:
-                    status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-                    break;
+                    return ControlResult::stall();
             }
-            responder->submit(
-                    TransferCompletion::with_status(seqnum, status, 0));
-            return;
         }
 
         // 非本设备定义的厂商请求：STALL，客户端用它验证错误路径
-        responder->submit(
-                TransferCompletion::stalled(seqnum, 0));
+        return ControlResult::stall();
     }
 
 private:
-    void process_in(TransferResponder &current_responder, const UsbEndpoint &ep, std::uint32_t seqnum,
-                    int packet_count, TransferHandle transfer) {
-        auto *trx = GenericTransfer::from_handle(transfer.get());
-        std::uint32_t total = 0;
-        const std::uint32_t base = next_in_packet.load(std::memory_order_relaxed);
-        const std::uint32_t mask = fail_mask.load(std::memory_order_relaxed);
-        for (int i = 0; i < packet_count; ++i) {
-            auto &iso = trx->iso_descriptors[static_cast<std::size_t>(i)];
-            // 内核 usb_submit_urb 把 iso_frame_desc 的 status 初始化为 -EXDEV，
-            // 不清零的话主机侧音频等驱动会跳过所有包
-            iso.status = 0;
-            if (i < 32 && ((mask >> i) & 1u) != 0) {
-                // 让指定槽位失败：服务端必须如实把该包状态和 0 长度回给客户端，
-                // 同时 header actual_length 仍等于各包 actual_length 之和
-                iso.status = static_cast<std::uint32_t>(-EPIPE);
-                iso.actual_length = 0;
-                continue;
-            }
-            if (iso.offset > trx->data.size() || iso.length > trx->data.size() - iso.offset) {
-                // 主机给出的槽位越界：按空包应答，不能越界写
-                iso.actual_length = 0;
-                continue;
-            }
-            e2e::iso::fill_packet(trx->data.data() + iso.offset, iso.length,
-                                  base + static_cast<std::uint32_t>(i));
-            iso.actual_length = iso.length;
-            total += iso.length;
-        }
-        next_in_packet.store(base + static_cast<std::uint32_t>(packet_count), std::memory_order_relaxed);
-        in_packets.fetch_add(static_cast<std::uint32_t>(packet_count), std::memory_order_relaxed);
-
-        SPDLOG_INFO("iso IN seq={} 完成 actual={}", seqnum, total);
-        trx->actual_length = total;
-        current_responder.submit(TransferCompletion::with_transfer(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
-                static_cast<std::uint32_t>(packet_count), std::move(transfer)));
-        device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
-    }
-
-    void process_out(TransferResponder &current_responder, const UsbEndpoint &ep, std::uint32_t seqnum,
-                     int packet_count, TransferHandle transfer) {
-        auto *trx = GenericTransfer::from_handle(transfer.get());
-        std::uint32_t total = 0;
-        std::uint32_t bad = 0;
-        const std::uint32_t mask = fail_mask.load(std::memory_order_relaxed);
-        for (int i = 0; i < packet_count; ++i) {
-            auto &iso = trx->iso_descriptors[static_cast<std::size_t>(i)];
-            iso.status = 0;
-            if (i < 32 && ((mask >> i) & 1u) != 0) {
-                iso.status = static_cast<std::uint32_t>(-EPIPE);
-                iso.actual_length = 0;
-                ++bad;
-                continue;
-            }
-            if (iso.length > 0) {
-                if (iso.offset > trx->data.size() || iso.length > trx->data.size() - iso.offset) {
-                    iso.actual_length = 0;
-                    ++bad;
-                    continue;
-                }
-                if (!e2e::iso::verify_packet(trx->data.data() + iso.offset, iso.length)) {
-                    ++bad;
-                }
-            }
-            iso.actual_length = iso.length;
-            total += iso.length;
-        }
-        out_packets.fetch_add(static_cast<std::uint32_t>(packet_count), std::memory_order_relaxed);
-        out_bytes.fetch_add(total, std::memory_order_relaxed);
-        out_errors.fetch_add(bad, std::memory_order_relaxed);
-
-        SPDLOG_INFO("iso OUT seq={} 完成 actual={} 校验错误={}", seqnum, total, bad);
-        trx->actual_length = total;
-        current_responder.submit(TransferCompletion::with_transfer(
-                seqnum, static_cast<std::uint32_t>(UrbStatusType::StatusOK), total,
-                static_cast<std::uint32_t>(packet_count), std::move(transfer)));
-        device_handler->get_iso_pacer().on_urb_done(ep.address, seqnum);
-    }
-
     std::atomic<std::uint32_t> in_delay_us{0};
     std::atomic<std::uint32_t> out_packets{0};
     std::atomic<std::uint32_t> out_bytes{0};
@@ -314,14 +225,13 @@ int main(int argc, char **argv) {
     auto device = UsbDevice::make(busid, e2e::proto::vid, e2e::proto::pid_iso, std::move(interfaces), 1, 1, 0,
                                   "/usbipdcpp/e2e_vdev_iso", UsbSpeed::High);
     device->assign_interface_numbers();
-    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
-    device_handler->bind_interface<IsoInterfaceHandler>(0);
-    // 等时响应（含可取消的延迟）交给设备级调度器，与 vudc 的帧服务语义一致
-    device_handler->set_use_transfer_scheduler(true);
-    if (auto ec = device_handler->setup_interface_handlers(); ec) {
+    auto core = device->with_device_handler<DeviceHandler>();
+    core->bind_interface(0, std::make_shared<IsoInterfaceHandler>(device->interfaces[0]));
+    if (auto ec = core->setup_interface_handlers(); ec) {
         SPDLOG_ERROR("setup_interface_handlers failed: {}", ec.message());
         return 1;
     }
+    // USB/IP 会话建立时通过 UrbExecutor::start 声明软件节拍，与 vudc 的帧服务语义一致
 
     Server server;
     if (server.add_device(std::move(device)) != AddDeviceStatus::Added) {

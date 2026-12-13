@@ -2,7 +2,7 @@
 
 #include "usbipdcpp/transport/usbip/protocol.h"
 #include "test_utils.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 
 #include <thread>
 
@@ -12,12 +12,9 @@ using namespace usbipdcpp;
 using namespace usbipdcpp::test;
 
 // 用于测试的 mock DeviceHandler
-class MockDeviceHandlerForTest : public AbstDeviceHandler {
+class MockDeviceHandlerForTest : public UrbExecutor {
 public:
-    explicit MockDeviceHandlerForTest(UsbDevice &device) : AbstDeviceHandler(device) {}
-
-    void on_new_connection(TransferResponder &current_session, error_code &ec) override {}
-    void on_disconnection(error_code &ec) override {}
+    explicit MockDeviceHandlerForTest(UsbDevice &device) : UrbExecutor(device) {}
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 

@@ -6,12 +6,12 @@ source "$(dirname "$0")/common.sh"
 
 setup_workdir rndis
 echo "== rndis: 启动服务器 + attach"
-start_server mock_rndis || { report rndis; exit 1; }
+start_device rndis || { report rndis; exit 1; }
 attach_device 1-1
 
 NETDEV=$(wait_netdev 10) || true
 assert "网卡出现（$NETDEV）" [ -n "$NETDEV" ]
-[ -n "$NETDEV" ] || { stop_server; report rndis; exit 1; }
+[ -n "$NETDEV" ] || { stop_device; report rndis; exit 1; }
 
 # 配 IP 并启用（ping 目标 192.168.53.1 是设备侧地址，echo 后端应答）
 sudo ip addr add 192.168.53.2/24 dev "$NETDEV"
@@ -32,5 +32,5 @@ fi
 
 # 清理：恢复网卡 IP（避免影响下次测试的 enx 状态）
 sudo ip addr flush dev "$NETDEV" 2>/dev/null || true
-stop_server
+stop_device
 report rndis

@@ -10,12 +10,12 @@ using namespace usbipdcpp;
 TEST(ReuseMap, InsertAndFind) {
     ReuseMap<int, std::string> map;
 
-    auto *v1 = map.insert(1, "one");
-    ASSERT_NE(v1, nullptr);
-    EXPECT_EQ(*v1, "one");
+    auto *first = map.insert(1, "one");
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(*first, "one");
 
-    auto *v2 = map.insert(2, "two");
-    EXPECT_EQ(*v2, "two");
+    auto *second = map.insert(2, "two");
+    EXPECT_EQ(*second, "two");
     EXPECT_EQ(map.size(), 2u);
 }
 

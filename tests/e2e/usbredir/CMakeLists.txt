@@ -9,5 +9,5 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 add_executable(e2e_qemu_iso_device qemu_iso_device.cpp)
 target_link_libraries(e2e_qemu_iso_device PRIVATE
         usbipdcpp_usbredir
-        usbipdcpp_virtual_device
+        usbipdcpp_device
         usbipdcpp)

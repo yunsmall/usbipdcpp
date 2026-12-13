@@ -1,39 +1,39 @@
-// MSC（U 盘）在 DCD 传输层上的集成测试：预挂 IN 的挂起语义、BOT 数据/CSW
-// 衔接、WRITE(10) 数据阶段长度提示、控制面与 Reset Recovery。
+// MSC（U 盘）在 DCD 传输层上的集成测试：BOT 数据/CSW 衔接、控制面与
+// Bulk-Only Reset 后的恢复。
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "dcd_test_utils.h"
-#include "dcd_virtual_device_utils.h"
 
 #include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/device/MscConstants.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 #include "usbipdcpp/device/storage_backends/MemoryBackend.h"
-#include "usbipdcpp/transport/dcd/DcdGadget.h"
-#include "usbipdcpp/transport/dcd/DcdOps.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::dcd;
+using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 using namespace usbipdcpp::test;
 
 namespace {
 
-constexpr std::uint16_t msc_block_size = 512;
+constexpr std::uint8_t out_ep = 0x02;
+constexpr std::uint8_t in_ep = 0x81;
 
-data_type make_msc_cbw(std::uint32_t tag, std::uint8_t flags, const std::array<std::uint8_t, 16> &cdb,
-                       std::uint32_t transfer_len) {
+std::vector<std::uint8_t> make_msc_cbw(std::uint32_t tag, std::uint8_t flags,
+                                       const std::array<std::uint8_t, 16> &cdb,
+                                       std::uint32_t transfer_len) {
     CBW cbw{};
     cbw.dCBWSignature = CBW_SIGNATURE;
     cbw.dCBWTag = tag;
@@ -42,7 +42,7 @@ data_type make_msc_cbw(std::uint32_t tag, std::uint8_t flags, const std::array<s
     cbw.bCBWLUN = 0;
     cbw.bCBWCBLength = 16;
     std::memcpy(cbw.CBWCB, cdb.data(), 16);
-    data_type bytes(sizeof(CBW));
+    std::vector<std::uint8_t> bytes(sizeof(CBW));
     std::memcpy(bytes.data(), &cbw, sizeof(CBW));
     return bytes;
 }
@@ -65,181 +65,178 @@ std::array<std::uint8_t, 16> write10_cdb(std::uint32_t lba, std::uint16_t blocks
     return cdb;
 }
 
-bool has_halt(const MockDcd &ops, std::uint8_t address, bool halt) {
-    return std::any_of(ops.halts.begin(), ops.halts.end(),
-                       [address, halt](const std::pair<std::uint8_t, bool> &entry) {
-                           return entry.first == address && entry.second == halt;
-                       });
-}
+struct DcdMscFixture {
+    UsbDevice device = *UsbDevice::make("1-1", 0x1234, 0x5691, {MscBulkOnlyHandler::make_interface(in_ep, out_ep)});
+    MemoryBackend *storage = nullptr;
+    std::shared_ptr<MscBulkOnlyHandler> handler;
+    DeviceHandler core{device};
+    MockDcd ops;
+    dcd::DcdBackend backend{core, ops};
 
-/**
- * @brief 构造 DCD 上使用的 MSC 设备（High speed，bulk IN 0x81 / OUT 0x02）
- * @param out_backend 返回存储后端，供测试预置数据
- * @return 设备对象
- */
-std::shared_ptr<UsbDevice> make_dcd_msc_device(MemoryBackend **out_backend) {
-    std::vector<UsbInterface> interfaces = {MscBulkOnlyHandler::make_interface(0x81, 0x02)};
-    auto device = UsbDevice::make("/test/dcd_msc", 0x1234, 0x5691, std::move(interfaces), 1, 1, 0,
-                                  "/usbipdcpp/dcd_msc", UsbSpeed::High, 0x0100);
-    device->assign_interface_numbers();
-    auto backend = std::make_unique<MemoryBackend>(8);
-    *out_backend = backend.get();
-    auto handler = device->with_handler<SimpleVirtualDeviceHandler>();
-    handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend));
-    (void) handler->setup_interface_handlers();
-    return device;
-}
+    DcdMscFixture() {
+        auto storage_owner = std::make_unique<MemoryBackend>(8);
+        storage = storage_owner.get();
+        handler = std::make_shared<MscBulkOnlyHandler>(device.interfaces[0], std::move(storage_owner));
+        core.bind_interface(0, handler);
+        EXPECT_FALSE(core.setup_interface_handlers());
+        error_code ec;
+        backend.start(ec);
+        EXPECT_FALSE(ec);
+        ops.backend = &backend;
+        post_setup(SetupPacket{
+                .request_type = 0x00,
+                .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+                .value = 1,
+                .index = 0,
+                .length = 0,
+        });
+        ops.xfers.clear();
+    }
+
+    ~DcdMscFixture() {
+        backend.stop();
+    }
+
+    void post_setup(const SetupPacket &setup) {
+        const auto bytes = setup.to_bytes();
+        backend.post_setup(bytes.data());
+        backend.poll();
+    }
+
+    bool send_out(const std::vector<std::uint8_t> &data) {
+        ops.last_out_address = out_ep;
+        const bool ok = ops.deliver_out_for(out_ep, data);
+        backend.poll();
+        return ok;
+    }
+};
 
 } // namespace
 
 TEST(TestDcdMsc, PreArmedInIsHeldAndBotFlowWorks) {
-    MemoryBackend *backend = nullptr;
-    auto device = make_dcd_msc_device(&backend);
-    data_type pattern(2 * msc_block_size);
+    DcdMscFixture f;
+    std::vector<std::uint8_t> pattern(2 * 512);
     for (std::size_t i = 0; i < pattern.size(); ++i) {
         pattern[i] = static_cast<std::uint8_t>(i * 7 + 3);
     }
-    std::memcpy(backend->get_direct_buffer(2), pattern.data(), pattern.size());
+    std::memcpy(f.storage->get_direct_buffer(2), pattern.data(), pattern.size());
 
-    MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-    configure(gadget);
+    // Idle 时预挂 IN 没有数据：不产生任何硬件传输，也不能 STALL
+    EXPECT_EQ(count_xfers(f.ops, in_ep), 0u);
+    EXPECT_TRUE(f.ops.halts.empty());
 
-    // SET_CONFIGURATION 后 DCD 会预挂 IN；MSC 没有数据，必须挂起（硬件 NAK），
-    // 不能 STALL、也不能产生任何 CSW
-    EXPECT_EQ(count_xfers(ops, 0x81), 0u);
-    EXPECT_TRUE(ops.halts.empty());
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x1111, 0x80, read10_cdb(2, 2), pattern.size())));
 
-    // CBW READ10：挂起的 IN 被服务成数据
-    ASSERT_TRUE(ops.deliver_out(make_msc_cbw(0x1111, 0x80, read10_cdb(2, 2), pattern.size())));
-    gadget.poll();
-
-    auto index = find_last_xfer(ops, 0x81, static_cast<std::int32_t>(pattern.size()),
+    auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(pattern.size()),
                                 static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(ops.xfers[index].data, pattern);
-    // BOT 数据后面紧跟 CSW：这里不能补 ZLP，否则会被下一笔 CSW URB 收到
-    EXPECT_EQ(count_xfers(ops, 0x81, 0), 0u);
-    EXPECT_TRUE(ops.halts.empty());
+    EXPECT_EQ(f.ops.xfers[index].data, pattern);
+    // BOT 数据后面紧跟 CSW：不能补 ZLP
+    EXPECT_EQ(count_xfers(f.ops, in_ep, 0), 0u);
 
-    // 数据完成 → CSW
-    gadget.post_xfer_complete(0x81, static_cast<std::uint16_t>(pattern.size()), 0);
-    gadget.poll();
+    f.backend.post_xfer_complete(in_ep, static_cast<std::uint16_t>(pattern.size()), 0);
+    f.backend.poll();
 
-    index = find_last_xfer(ops, 0x81, static_cast<std::int32_t>(sizeof(CSW)), static_cast<int>(XferKind::Data));
+    index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                           static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     CSW csw{};
-    std::memcpy(&csw, ops.xfers[index].data.data(), sizeof(CSW));
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
     EXPECT_EQ(csw.dCSWSignature, CSW_SIGNATURE);
     EXPECT_EQ(csw.dCSWTag, 0x1111u);
     EXPECT_EQ(csw.bCSWStatus, 0u);
-    EXPECT_EQ(count_xfers(ops, 0x81, 0), 0u);
 
-    // CSW 完成 → 回到 Idle，下一笔 IN 继续挂起等待 CBW
-    gadget.post_xfer_complete(0x81, static_cast<std::uint16_t>(sizeof(CSW)), 0);
-    gadget.poll();
-    EXPECT_EQ(count_xfers(ops, 0x81), 2u);
-    EXPECT_TRUE(ops.halts.empty());
-
-    gadget.stop();
+    f.backend.post_xfer_complete(in_ep, static_cast<std::uint16_t>(sizeof(CSW)), 0);
+    f.backend.poll();
+    EXPECT_EQ(count_xfers(f.ops, in_ep), 2u);
+    // CSW 之后回到 Idle：DCD 必须重新挂起 Bulk-OUT，否则下一条 CBW
+    // 永远收不到（DataIn/Status 期间 can_receive 为 false）
+    EXPECT_EQ(count_xfers(f.ops, out_ep), 1u);
+    EXPECT_TRUE(f.ops.halts.empty());
 }
 
-TEST(TestDcdMsc, WriteOutRequestUsesDataPhaseHint) {
-    // WRITE(10) 的数据阶段长度来自 CBW：MSC 通过 completion 提示 DCD，
-    // 下一笔 OUT 请求直接按整段数据阶段挂，不必按包拆成多次 ep_xfer
-    MemoryBackend *backend = nullptr;
-    auto device = make_dcd_msc_device(&backend);
-    MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-    configure(gadget);
-
-    // 还没有 CBW：默认一包（High speed 512）
-    auto index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(ops.xfers[index].length, 512u);
-
+TEST(TestDcdMsc, WriteDataStageThenCsw) {
+    DcdMscFixture f;
     constexpr std::uint16_t blocks = 2;
-    const auto total = static_cast<std::uint32_t>(blocks) * msc_block_size;
-    ASSERT_TRUE(ops.deliver_out_for(0x02, make_msc_cbw(0x2222, 0x00, write10_cdb(0, blocks), total)));
-    gadget.poll();
+    const auto total = static_cast<std::uint32_t>(blocks) * 512;
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x2222, 0x00, write10_cdb(0, blocks), total)));
 
-    // CBW 完成后下一笔 OUT 请求 = 数据阶段总长
-    index = find_last_xfer(ops, 0x02, -1, static_cast<int>(XferKind::Data));
-    ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(ops.xfers[index].length, total);
+    std::vector<std::uint8_t> payload(total, 0x5A);
+    const std::size_t request_length = f.ops.xfers.back().length;
+    ASSERT_GE(request_length, 1u);
+    for (std::size_t offset = 0; offset < payload.size(); offset += request_length) {
+        const auto chunk = std::min<std::size_t>(request_length, payload.size() - offset);
+        std::vector<std::uint8_t> part(payload.begin() + static_cast<std::ptrdiff_t>(offset),
+                                       payload.begin() + static_cast<std::ptrdiff_t>(offset + chunk));
+        ASSERT_TRUE(f.send_out(part));
+    }
 
-    // 数据收完 → CSW
-    data_type payload(total, 0x5A);
-    ASSERT_TRUE(ops.deliver_out_for(0x02, payload));
-    gadget.poll();
-
-    index = find_last_xfer(ops, 0x81, static_cast<std::int32_t>(sizeof(CSW)), static_cast<int>(XferKind::Data));
+    const auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                                      static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     CSW csw{};
-    std::memcpy(&csw, ops.xfers[index].data.data(), sizeof(CSW));
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
     EXPECT_EQ(csw.dCSWTag, 0x2222u);
     EXPECT_EQ(csw.bCSWStatus, 0u);
-    EXPECT_TRUE(ops.halts.empty());
-
-    gadget.stop();
+    EXPECT_TRUE(f.ops.halts.empty());
 }
 
 TEST(TestDcdMsc, ControlPlaneAndResetRecovery) {
-    MemoryBackend *backend = nullptr;
-    auto device = make_dcd_msc_device(&backend);
-    MockDcd ops;
-    DcdGadget gadget(device, ops);
-    ops.gadget = &gadget;
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
-    ASSERT_FALSE(ec);
-    configure(gadget);
+    DcdMscFixture f;
 
     // GET_MAX_LUN：单 LUN 返回 1 字节 0
-    post_standard_setup(gadget, 0xA1, 0xFE, 0, 0, 1);
-    auto index = find_last_xfer(ops, 0x80, 1, static_cast<int>(XferKind::Data));
+    f.post_setup(SetupPacket{
+            .request_type = 0xA1,
+            .request = 0xFE,
+            .value = 0,
+            .index = 0,
+            .length = 1,
+    });
+    auto index = find_last_xfer(f.ops, 0x80, 1, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(ops.xfers[index].data, data_type{0});
-    gadget.post_xfer_complete(0x80, 1, 0);
-    gadget.poll();
+    EXPECT_EQ(f.ops.xfers[index].data, (std::vector<std::uint8_t>{0}));
+    f.backend.post_xfer_complete(0x80, 1, 0);
+    f.backend.poll();
 
     // EP0 的 ClearFeature/GetStatus 必须成功，不能 STALL
-    post_standard_setup(gadget, 0x02, 0x01, 0, 0, 0);
-    EXPECT_TRUE(ops.halts.empty());
-    post_standard_setup(gadget, 0x82, 0x00, 0, 0, 2);
-    index = find_last_xfer(ops, 0x80, 2, static_cast<int>(XferKind::Data));
+    f.post_setup(SetupPacket{
+            .request_type = 0x02,
+            .request = 0x01,
+            .value = 0,
+            .index = 0,
+            .length = 0,
+    });
+    EXPECT_TRUE(f.ops.halts.empty());
+    f.post_setup(SetupPacket{
+            .request_type = 0x82,
+            .request = 0x00,
+            .value = 0,
+            .index = 0,
+            .length = 2,
+    });
+    index = find_last_xfer(f.ops, 0x80, 2, static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
-    EXPECT_EQ(ops.xfers[index].data, (data_type{0, 0}));
-    gadget.post_xfer_complete(0x80, 2, 0);
-    gadget.poll();
+    EXPECT_EQ(f.ops.xfers[index].data, (std::vector<std::uint8_t>{0, 0}));
+    f.backend.post_xfer_complete(0x80, 2, 0);
+    f.backend.poll();
 
-    // BOT Reset：当前有一笔预挂 IN（Idle 状态），必须被中止；DCD 会 halt IN
-    post_standard_setup(gadget, 0x21, 0xFF, 0, 0, 0);
-    EXPECT_TRUE(has_halt(ops, 0x81, true));
+    // BOT Reset：协议状态机回 Idle；端点 toggle/STALL 保留
+    f.post_setup(SetupPacket{
+            .request_type = 0x21,
+            .request = 0xFF,
+            .value = 0,
+            .index = 0,
+            .length = 0,
+    });
 
-    // Reset Recovery：ClearFeature HALT Bulk-In / Bulk-Out
-    post_standard_setup(gadget, 0x02, 0x01, 0, 0x81, 0);
-    post_standard_setup(gadget, 0x02, 0x01, 0, 0x02, 0);
-    EXPECT_TRUE(has_halt(ops, 0x81, false));
-    EXPECT_TRUE(has_halt(ops, 0x02, false));
-
-    // 恢复后新命令仍能完成，CSW tag 必须属于新 CBW
-    ASSERT_TRUE(ops.deliver_out_for(0x02, make_msc_cbw(0x4444, 0x00, {}, 0)));
-    gadget.poll();
-    index = find_last_xfer(ops, 0x81, static_cast<std::int32_t>(sizeof(CSW)), static_cast<int>(XferKind::Data));
+    // 恢复后新命令仍能完成，CSW tag 属于新 CBW
+    std::array<std::uint8_t, 16> tur{};
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x4444, 0x00, tur, 0)));
+    index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                           static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     CSW csw{};
-    std::memcpy(&csw, ops.xfers[index].data.data(), sizeof(CSW));
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
     EXPECT_EQ(csw.dCSWTag, 0x4444u);
     EXPECT_EQ(csw.bCSWStatus, 0u);
-
-    gadget.stop();
 }

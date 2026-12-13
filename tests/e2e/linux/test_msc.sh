@@ -14,9 +14,9 @@ EXPECTED_SIZE=$((4096 * 512)) # mock_msc 默认 disk.img：4096 块 × 512 字�
 # 准备磁盘镜像（虚拟盘文件；写它不碰任何真实盘）
 dd if=/dev/zero of="$WORK_DIR/disk.img" bs=512 count=4096 status=none
 
-echo "== msc: 记录启动前块设备快照与 dmesg 行数"
+echo "== msc: 记录启动前块设备快照与 dmesg 标记"
 BEFORE=$(snapshot_block_devices)
-DMESG_LINES=$(sudo dmesg | wc -l)
+DMESG_MARK=$(dmesg_mark)
 
 echo "== msc: 启动设备（传输 $E2E_TRANSPORT，镜像 $WORK_DIR/disk.img）"
 start_device msc -i "$WORK_DIR/disk.img" || { report msc; exit 1; }
@@ -28,12 +28,12 @@ attach_device 1-1
 NEW_DEV=""
 for _ in $(seq 1 100); do
     NEW_DEV=$(find_new_block_device "$BEFORE")
-    DMESG_DEV=$(dmesg_find_new_device "$DMESG_LINES")
+    DMESG_DEV=$(dmesg_find_new_device "$DMESG_MARK")
     [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] && break
     sleep 0.1
 done
 assert "新块设备出现（lsblk=$NEW_DEV，dmesg=$DMESG_DEV，两路一致）" \
-    [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ]
+    bash -c "[ -n '$NEW_DEV' ] && [ '$NEW_DEV' = '$DMESG_DEV' ]"
 [ -n "$NEW_DEV" ] && [ "$NEW_DEV" = "$DMESG_DEV" ] || { stop_device; report msc; exit 1; }
 
 # 分步 2（只查不改）：身份校验——大小必须等于 mock 镜像，不符说明设备可疑

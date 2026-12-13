@@ -14,7 +14,7 @@ EXTRA=()
 if [ "$HID_EVENTS" != "1" ]; then
     EXTRA=(--no-demo)
 fi
-start_server mock_gamepad "${EXTRA[@]}" || { report gamepad; exit 1; }
+start_device gamepad "${EXTRA[@]}" || { report gamepad; exit 1; }
 attach_device 1-1
 
 # 等手柄设备（by-path 定位）
@@ -25,7 +25,7 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 assert "手柄设备出现（$PAD）" [ -n "$PAD" ]
-[ -n "$PAD" ] || { stop_server; report gamepad; exit 1; }
+[ -n "$PAD" ] || { stop_device; report gamepad; exit 1; }
 
 if [ "$HID_EVENTS" = "1" ]; then
     EVENTS=$(timeout 3 sudo evtest "$PAD" 2>/dev/null | grep -c "EV_ABS\|EV_KEY" || true)
@@ -34,5 +34,5 @@ else
     echo "  [SKIP] HID_EVENTS=0：不注入手柄事件（只验证枚举；设 HID_EVENTS=1 开启）"
 fi
 
-stop_server
+stop_device
 report gamepad
