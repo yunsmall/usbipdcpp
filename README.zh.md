@@ -17,7 +17,7 @@
 - ✅ **物理 USB 设备转发**: 通过 libusb 把本机设备以 USB/IP 或 usbredir 导出，导出端不需要 root，也不需要 USB/IP 内核模块（安卓/Termux 可用）
 - ✅ **四种 USB 传输类型**（控制、批量、中断、同步）均通过 libusb 后端在 USB/IP 上测试
 - ✅ **虚拟设备**: HID（鼠标、键盘、手柄、触摸屏）、MSC（U盘）、CDC ACM（串口）、CDC ECM/RNDIS（网卡）、UVC（摄像头）、UAC（麦克风、扬声器）、webcam（UVC 摄像头 + UAC 麦克风复合设备）—— 无需 libusb
-- 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`mock_msc`、`mock_cdc_acm`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`，以及传输示例 `raw_gadget_keyboard`、`raw_gadget_pipe`、`loopback_keyboard`、`usbredir_pipe`（详见[例子](#例子)）
+- 📦 **开箱即用的示例**: 每个内置设备在 [`examples/`](examples) 下都有完整可运行的程序——`mock_keyboard`、`mock_mouse`、`absolute_mouse`、`mock_gamepad`、`mock_msc`、`mock_cdc_acm`、`mock_cdc_throttle`、`mock_ecm`、`mock_rndis`、`mock_uvc`、`mock_audio`、`mock_speaker`、`mock_webcam`、`mock_pipe`、`mock_pipe_hid`，以及传输示例 `raw_gadget_keyboard`、`raw_gadget_pipe`、`loopback_keyboard`、`usbredir_pipe`（详见[例子](#例子)）
 - 🔌 **热插拔支持**: 自动检测设备插入/拔出（`usbip::LibusbServer`、`usbredir::LibusbServer`）
 - 🧩 **可扩展设计**: 提供完善的抽象接口供开发者扩展
 
@@ -48,7 +48,7 @@
 #include <vector>
 
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -63,7 +63,7 @@ int main() {
     //    （speed=Full、EP0 按它自动生成等）；先创建设备级 handler 再绑定接口 handler
     auto device = UsbDevice::make("1-1", 0x1234, 0x5679,
                                   {KeyboardHandler::make_interface(0x81)});
-    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    auto device_handler = device->with_device_handler<DeviceHandler>();
     device_handler->bind_interface<KeyboardHandler>(0);
     if (auto ec = device_handler->setup_interface_handlers(); ec) {
         std::cerr << "接口初始化失败: " << ec.message() << std::endl;
@@ -130,10 +130,11 @@ int main() {
 | `USBIPDCPP_BUILD_DCD` | ON | 编译 MCU 设备控制器（DCD）传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 开启时构建 `usbip_libusb`，usbredir 可用时构建 `usbredir_libusb`） |
-| `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | 编译虚拟设备组件 |
+| `USBIPDCPP_BUILD_DEVICE` | ON | 编译端点优先设备栈 |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | 编译为动态库（符合 LGPL 合规要求，推荐）；设为 OFF 编译静态库 |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (顶级项目) | 编译所有示例程序 |
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |
+| `USBIPDCPP_BUILD_BENCHMARKS` | OFF | 编译 DCD/设备模型吞吐基准（需要 cxxopts） |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | 改用 pkgconf 查找 asio，而非 CMake 的 `find_package`。asio 只提供 `asio.pc`、没有 CMake config 时必须开启（apt 装的 `libasio-dev`、Termux 的 `libasio` 都是这样）；vcpkg 的 asio 自带 CMake config，无需此项 |
 
 `asio` 只在编译 USB/IP 或 usbredir 时需要。这些关掉后，core、loopback、
@@ -142,9 +143,13 @@ raw-gadget、DCD、虚拟设备组件（等时调度器用普通 `std::thread` �
 
 #### 资源受限 / MCU 构建
 
-一行 `-DUSBIPDCPP_RUNTIME_NO_HEAP=ON` 启用运行期零堆配置档：设备装配、
-连接建立阶段仍允许分配，主机流量处理阶段不分配堆内存；传输缓冲、IN 通道
-队列、DCD 端点缓冲全部收敛到固定预算。各预算项的默认值、单独覆盖方式
+一行 `-DUSBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON` 启用设备模型运行期零堆配置档：
+设备装配、连接建立阶段仍允许分配；主机流量开始后，DCD 驱动的
+`DeviceHandler`、各设备类和传输池不再分配堆内存，IN/OUT 队列与 DCD 端点缓冲
+全部收敛到固定预算。USB/IP、usbredir、raw-gadget、loopback 及其 URB 桥不在
+承诺范围内：raw-gadget 通过 `VirtualDeviceUrbBridge` 到达同一批设备类，桥的
+挂起 URB 队列和 raw-gadget 自己的 pending 表/ioctl 缓冲仍使用堆。该配置档面向
+MCU/DCD 构建，这些构建不使用上述传输。各预算项的默认值、单独覆盖方式
 （CMake 与 ESP-IDF 等非 CMake 构建）以及堆守卫验收方法见
 [docs/zero-heap.md](docs/zero-heap.md)。
 
@@ -156,11 +161,17 @@ raw-gadget、DCD、虚拟设备组件（等时调度器用普通 `std::thread` �
 | `USBIPDCPP_MAX_CACHED_TRANSFER_BYTES` | 65536 | 每个槽位保留的最大 payload 容量；更大的缓冲归还时释放 |
 
 常用的运行期配置：`HidVirtualInterfaceHandler::set_max_pending_input_reports`、
-`PipeDeviceHandler::set_in_fifo_capacity`、`CdcAcmDataInterfaceHandler::set_capacity`、
+`PipeDevice::set_in_fifo_capacity`、`CdcAcmDataInterfaceHandler::set_tx_buffer_capacity`、
 `EcmDataInterfaceHandler::set_rx_max_pending`、`RndisDataInterfaceHandler::set_rx_max_buffer`，
-以及 `DcdGadgetOptions::{in_request_length, max_out_request_length}`。用
-`VirtualDeviceHandler::set_iso_scheduler_driver` 注入 RTOS 定时器驱动后，
+以及 `DcdOptions::{in_request_length, max_out_request_length}`。用
+`VirtualDeviceUrbBridge::set_iso_scheduler_driver` 注入 RTOS 定时器驱动后，
 等时调度器不需要 `std::thread`。
+
+`DcdOptions::max_out_request_length` 默认是 **0**：每个 OUT 端点只挂一个
+`max_packet_size` 的请求（最省内存，与 TinyUSB 的保守模式一致）。大帧协议
+必须在装配时显式调大：RNDIS/ECM 取 MTU 量级（如 2048），MSC 取块大小或
+几 KB。每个非等时 OUT 端点都会占用这么多缓冲，ESP32-S3 这类应用可用堆只有
+约 200KB 的平台禁止使用 64KB 级别的默认值。
 
 预编译发布包使用 `USBIPDCPP_BUILD_USBREDIR=OFF` 构建，避免携带未打包的
 `libusbredirparser` 运行时依赖；需要 usbredir 时请从源码构建（或安装系统的
@@ -210,7 +221,7 @@ cmake --install build
 - `-DUSBIPDCPP_BUILD_EXAMPLES=OFF` → 可不装 `libcxxopts-dev`
 - `-DUSBIPDCPP_BUILD_TESTS=OFF` → 可不装 `libgtest-dev`
 - `-DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF` → 可不装 `libusb-1.0-0-dev`
-- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF` → 可不装 `libasio-dev`
+- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_DEVICE=OFF` → 可不装 `libasio-dev`
 
 如果你的软件源里没有 `libminiaudio-dev`，可以从 [miniaudio](https://miniaudio.app/) 官网
 下载 `miniaudio.h` 放到 include 路径——找不到 miniaudio 头文件时
@@ -329,6 +340,35 @@ loopback 与 raw-gadget 传输、usbredir 设备侧以及 libusb 后端。USB/IP
 - 客户端在各个协议阶段的断连：空闲期（未发数据）、请求收到一半、垃圾数据、import 后立即断连、URB 传输中断连——优雅断开（FIN）和异常断开（RST）两种方式
 - 设备生命周期：反复 import/释放、多客户端抢占同一设备、import 不存在的设备
 
+### 性能基准
+
+编译设备端吞吐基准（需要 cxxopts）：
+
+```bash
+cmake -B build -DUSBIPDCPP_BUILD_BENCHMARKS=ON
+cmake --build build --target bench_transfer bench_pipe bench_cdc bench_ecm bench_rndis \
+    bench_msc bench_hid bench_uac bench_uvc
+```
+
+所有基准都在进程内用 `MockDcd` 模拟设备控制器，由 `DcdBackend` 直接驱动
+`DeviceHandler` 和设备类，不经过 USB/IP、libusb 或内核 vhci；测的是 MCU 上
+设备端数据路径（DCD → DeviceHandler → 设备类）的处理吞吐。
+
+- `bench_transfer`：专门的 benchmark handler，提供 control/bulk/interrupt/iso
+  四种传输，用 `--transfer bulk|interrupt|iso|control|all` 选择
+- `bench_pipe` / `bench_cdc` / `bench_ecm` / `bench_rndis` / `bench_msc` /
+  `bench_hid` / `bench_uac` / `bench_uvc`：具体设备类（MSC/UAC/UVC 用内存
+  后端或测试源，不落盘）
+
+示例：
+
+```bash
+./build/bench_transfer --transfer bulk --both --chunk 16384 --seconds 3
+./build/bench_cdc --in --chunk 4096 --seconds 3
+```
+
+零堆构建（`USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON`）下测的是固定容量分支。
+
 ### Python 绑定
 
 Python 绑定使用 pybind11，需要先安装 `pybind11`（vcpkg 或 pip 均可）。
@@ -355,7 +395,9 @@ python examples/python/test_absolute_mouse.py
 - 可选，用于生成 `.pyi` 存根文件：`pip install pybind11-stubgen`
 
 **注意事项：**
-- `send_input_report()` 接收 `bytes`：`handler.send_input_report(b'\x01\x00\x00\x00')`
+- 绑定的是 设备栈：`device.set_device_handler(handler)` 把 `DeviceHandler` 接到 URB 桥
+- HID 处理器继承时实现 `fill_report(max_length) -> bytes` 生成输入报告，状态变化后调用 `mark_dirty()` 唤醒中断 IN
+- `on_control()` 返回 `None` 表示 STALL、`True` 表示 ACK、`bytes` 表示 IN 数据；需要延迟应答时返回 `ControlResult.deferred()` 并稍后调用 `notify_control_ready()`
 - Python 可继承 `HidVirtualInterfaceHandler` 实现自定义 HID 设备（参考 `examples/python/flip_left_button.py`）
 - `start()` 和 `stop()` 会释放 Python GIL，可在主线程安全调用
 - Python 可调用 `Session.immediately_stop()`；正常情况下该接口仅供服务器停止流程内部使用
@@ -387,8 +429,8 @@ Python 绑定正在**积极开发中**，可能存在 bug 或崩溃问题。
 ## 🧩 使用
 
 ```cmake
-find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
-target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS device)
+target_link_libraries(main PRIVATE usbipdcpp::device usbipdcpp::usbipdcpp)
 
 # 物理设备走 USB/IP（LibusbServer）
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
@@ -400,9 +442,9 @@ target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 ```
 
 库按依赖方向拆分：`usbipdcpp::core`（设备模型与传输契约，不依赖 asio）、
-`usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::virtual_device`
+`usbipdcpp::usbipdcpp`（USB/IP 传输，依赖 core）、`usbipdcpp::device`
 （纯软件设备，只依赖 core）、`usbipdcpp::libusb`（传输无关的 libusb 执行器：
-`LibusbDeviceHandler` 和物理设备工厂 `make_host_device`，
+`LibusbUrbExecutor` 和物理设备工厂 `make_host_device`，
 只依赖 core + libusb）、`usbipdcpp::usbip_libusb`（USB/IP 自带的
 `LibusbServer`，依赖 USB/IP + 执行器）和 `usbipdcpp::usbredir_libusb`
 （usbredir 自带的 `LibusbServer`，依赖 usbredir + 执行器）。另有可选传输：
@@ -410,12 +452,12 @@ target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 UDC）、`usbipdcpp::dcd`（MCU 设备控制器，硬件访问由集成方实现
 `dcd::DcdOps`）和 `usbipdcpp::usbredir`（SPICE / QEMU usb-redir 的设备侧，依赖系统
 `usbredirparser`，找不到时默认不构建）。虚拟设备程序链接
-`usbipdcpp::virtual_device` 和实际用到的传输。
+`usbipdcpp::device` 和实际用到的传输。
 
 头文件按同样的方式拆分：`usbipdcpp/usbipdcpp_core.h` 传输无关，
-`usbipdcpp/usbipdcpp_device.h` 增加虚拟设备模型，`usbipdcpp/usbipdcpp_usbip.h`
+`usbipdcpp/usbipdcpp_device.h` 增加端点优先设备栈，`usbipdcpp/usbipdcpp_usbip.h`
 增加 USB/IP 服务器，`usbipdcpp/usbipdcpp_libusb.h` 增加传输无关的 libusb
-执行器（`make_host_device`、`LibusbDeviceHandler`）。`transport/usbip/LibusbServer.h`
+执行器（`make_host_device`、`LibusbUrbExecutor`）。`transport/usbip/LibusbServer.h`
 属于 `usbip_libusb`，`transport/usbredir/LibusbServer.h` 属于
 `usbredir_libusb`。各传输的头文件位于 `usbipdcpp/transport/<传输>/`。
 
@@ -426,7 +468,7 @@ UDC）、`usbipdcpp::dcd`（MCU 设备控制器，硬件访问由集成方实现
 | USB/IP | 远端主机通过 `vhci_hcd` / usbip-win2 导入 | 全部 | `usbip::Server`（虚拟）/ `usbip::LibusbServer`（物理） | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE 里的 guest | 全部 | `usbredir::Server`（虚拟）/ `usbredir::LibusbServer`（物理） | asio + usbredirparser |
 | raw-gadget | 本机总线，作为一个物理 USB 设备 | Linux | `raw_gadget::Gadget`（配合 `query_endpoints()`） | Linux 内核 UAPI 头（`linux/usb/raw_gadget.h`） |
-| DCD | 本机总线，作为一个物理 USB 设备 | MCU | `dcd::DcdGadget` + 自己实现的 `dcd::DcdOps` | 无（厂商 DCD SDK） |
+| DCD | 本机总线，作为一个物理 USB 设备 | MCU | `dcd::DcdBackend` + 自己实现的 `dcd::DcdOps` | 无（厂商 DCD SDK） |
 | loopback | 不出现——URB 在进程内直接提交 | 全部 | `loopback::Connection` | 无 |
 
 设备代码在五种传输下完全相同，只有会话/生命周期 API 不同。raw-gadget 要求
@@ -437,13 +479,13 @@ DCD 每帧提交一个包，节拍由控制器 SOF 驱动；USB/IP、usbredir �
 设备栈的软件节拍器模拟帧节奏（传输层会自动声明，同一个设备可以直接换后端）。
 软件节拍器本身是被动调度：由 `IsoSchedulerDriver` 决定何时调用 `poll()`。
 PC 上默认用内置的 `std::thread` 驱动；RTOS 应用可以调用
-`VirtualDeviceHandler::set_iso_scheduler_driver` 传入自己的定时器/任务驱动，
+`VirtualDeviceUrbBridge::set_iso_scheduler_driver` 传入自己的定时器/任务驱动，
 完全不用 `std::thread`。
 
 #### DCD 中断 → USB 任务唤醒
 
-`dcd::DcdGadget` 不含线程：`start()`/`stop()`/`poll()` 必须在同一个 USB 任务里
-串行调用，控制器中断只调用 `post_*`。`DcdGadgetOptions` 里的两个可选钩子负责
+`dcd::DcdBackend` 不含线程：`start()`/`stop()`/`poll()` 必须在同一个 USB 任务里
+串行调用，控制器中断只调用 `post_*`。`DcdOptions` 里的两个可选钩子负责
 把任务从睡眠中叫醒：
 
 - `notify_from_isr(context)`：`post_*` 把事件写进队列后调用（队列溢出也会调用），
@@ -478,7 +520,8 @@ MCU / DCD 的运行期零堆分配配置与验收方法见 [docs/zero-heap.md](d
 实现自定义 USB 设备：
 
 1. 使用 `usbipdcpp::UsbDevice` 定义设备描述符
-2. 继承 `AbstDeviceHandler` 实现设备逻辑
+2. 创建设备级 `DeviceHandler`（标准请求、描述符、配置状态），并把接口
+   handler 绑定到它
 3. 使用 `VirtualInterfaceHandler` 处理接口操作，同时实现接口内的端点的逻辑
 
 接口定义建议用各 handler 的 `make_interface` 工厂——它创建的接口与 handler 内部
@@ -488,16 +531,20 @@ handler 创建后（接口入 `device->interfaces`、地址稳定）用
 `device_handler->bind_interface<T>(index, ...)` 绑定。
 `UsbDevice` 本身则完全可以手动构造，方便更灵活的配置。
 
-简单设备可直接使用 `SimpleVirtualDeviceHandler`，它为标准请求提供了空实现
+`DeviceHandler` 已经实现标准请求，简单设备只需要写接口 handler，没有单独的
+“简单设备”类。
 
-> ⚠️ **重要提示**：重写 `VirtualInterfaceHandler::on_new_connection()` 和 `on_disconnection()` 时，**必须**调用父类实现。父类会设置/清除 `session` 指针，该指针用于提交响应数据。
+> **注意**：`VirtualInterfaceHandler::on_connection()` / `on_disconnection()`
+> 是会话级钩子。前者启动 worker/定时器，后者停止它们；`on_disconnection()`
+> 返回后接口不得再调用 `notify_in_ready()` / `notify_out_ready()`，也不得
+> 访问适配器提供的缓冲。
 
 ### 🔤 自定义 USB 字符串
 
 在把设备导出给服务器**之前**（`setup_interface_handlers()` 之前）调用 `change_string_*`
 修改设备字符串；接口名没有 `change_string_*`，重写 `interface_string_to_register()` 即可：
 
-**设备级字符串**（通过 `VirtualDeviceHandler`）：
+**设备级字符串**（通过 `DeviceHandler`）：
 ```cpp
 device_handler->change_string_manufacturer(L"我的公司");
 device_handler->change_string_product(L"我的 USB 设备");
@@ -587,7 +634,7 @@ int main() {
   `stop()` 对所有已绑定设备做同样的事，把设备还给主机。
 - **移除**：`try_remove_dead_device(busid)` 清理已经消失的设备（使用中则先停止
   会话）；系统通知设备拔出时可用 `notify_device_removed(busid)`。
-  `AbstDeviceHandler::is_device_removed()` 会把设备标记为永久移除。
+  `UrbExecutor::is_device_removed()` 会把设备标记为永久移除。
 
 ### 🔀 物理设备与虚拟设备混用
 
@@ -704,14 +751,15 @@ raw-gadget、loopback、usbredir 传输。
    需给虚拟设备另行指定不冲突的 busid
 **10. mock_msc**
 
-   虚拟 USB 大容量存储（U盘）设备，用磁盘镜像文件作为存储介质。
+   虚拟 USB 大容量存储（U盘）设备，可用磁盘镜像文件或纯内存作为存储介质。
    支持 BOT (Bulk-Only Transport) 协议和常见 SCSI 命令（INQUIRY、READ CAPACITY、
    READ(10)、WRITE(10)、MODE SENSE 等）。通过 `StorageBackend` 抽象接口可替换底层存储
-   —— 示例使用 `RawImageBackend` 以内存映射文件实现，也可通过多态接入 qcow2 等自定义后端。
+   —— 示例默认使用 `RawImageBackend` 以内存映射文件实现，`--memory-mb` 时使用
+   `MemoryBackend`，也可通过多态接入 qcow2 等自定义后端。
 
-   使用：`mock_msc [-i disk.img] [--super] [--transport usbip|raw-gadget]`
-   （默认 `disk.img`，4096 块 × 512 字节 = 2 MiB）。`--transport raw-gadget`
-   时同一个二进制把设备枚举到本机 UDC（`--udc`/`--driver`，默认
+   使用：`mock_msc [-i disk.img] [--memory-mb N] [--super] [--transport usbip|raw-gadget]`
+   （默认 `disk.img`，4096 块 × 512 字节 = 2 MiB；`--memory-mb` 选择 N MiB 的纯内存
+   设备并忽略 `--image`）。`--transport raw-gadget`
    `dummy_udc.0`/`dummy_udc`），不经过 USB/IP；`--super` 只对 USB/IP 生效。
 
    **启用 discard/TRIM（打洞）**：
@@ -790,28 +838,32 @@ raw-gadget、loopback、usbredir 传输。
 **16. multi_interface_hid**
 
    复合 USB 设备示例，在单个设备上同时实现**两个 HID 接口**（鼠标 + 键盘）。
-   展示如何使用 `SimpleVirtualDeviceHandler` 创建多接口虚拟设备。
+   展示如何使用 `DeviceHandler` + `bind_interface` 创建多接口虚拟设备。
 
 **17. mock_pipe**
 
-   通用虚拟管道设备（vendor 类接口，bulk IN + bulk OUT）。展示 `PipeDeviceHandler` 的
+   通用虚拟管道设备（vendor 类接口，bulk IN + bulk OUT）。展示 `PipeDevice` 的
    read()/write() 接口：像读写文件一样操作虚拟设备的端点数据流（FunctionFS 风格的
    FIFO 阻塞语义；非标准控制请求也通过 read() 以带 setup_req 的 PipeXfer 返回）。
 
 **18. mock_pipe_hid**
 
-   用通用 `PipeDeviceHandler` 实现的 **HID 键盘**（无需 `KeyboardHandler`）——"任意
+   用通用 `PipeDevice` 实现的 **HID 键盘**（无需 `KeyboardHandler`）——"任意
    bulk/interrupt 设备只需 read/write 就能实现"的教程示例。HID 设备的关键步骤：
 
    ```cpp
-   // 1. 构造 HID 接口描述符（Boot 键盘，中断 IN 端点）
-   auto pipe = device->with_handler<PipeDeviceHandler>();
+   // 1. 创建管道接口并绑定到设备级 handler
+   PipeDevice pipe;
+   auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+   auto device_handler = device->with_device_handler<DeviceHandler>();
+   device_handler->bind_interface(0, pipe_interface);
+   device_handler->setup_interface_handlers();
    // 2. 设置 HID 描述符（0x21）：追加在接口描述符后，驱动加载必需
-   pipe->set_class_specific_descriptor({0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3F, 0x00});
+   pipe.set_class_specific_descriptor({0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3F, 0x00});
    // 3. 设置报告描述符（0x22）：GET_DESCRIPTOR 时返回
-   pipe->set_custom_descriptor(0x22, keyboard_report_descriptor);
+   pipe.set_custom_descriptor(0x22, keyboard_report_descriptor);
    // 4. 数据面就是阻塞 read/write
-   pipe->write(PipeXfer{.ep = 0x81, .data = {0x00, 0x00, 0x04, 0, 0, 0, 0, 0}}); // 按下 A 键
+   pipe.write(PipeXfer{.ep = 0x81, .data = {0x00, 0x00, 0x04, 0, 0, 0, 0, 0}}); // 按下 A 键
    ```
 
    控制请求（GET_REPORT / SET_REPORT 等 class 请求）经 read() 以带 setup_req 的
@@ -1002,18 +1054,21 @@ usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
 | `usbip::Session` | USB/IP 客户端连接，处理 USB/IP 协议 |
 | `loopback::Connection` | 进程内传输：把 URB 直接提交给设备 |
 | `raw_gadget::Gadget` | Linux raw-gadget 传输：把设备枚举到本机 UDC |
-| `dcd::DcdGadget` | MCU 设备控制器传输：把设备呈现在 MCU 的 USB 设备口 |
+| `dcd::DcdBackend` | MCU 设备控制器后端：把设备呈现在 MCU 的 USB 设备口 |
 | `dcd::DcdOps` | 集成方实现的硬件接口（EP0/端点读写、halt、set_address 等） |
 | `usbredir::Server` | QEMU / SPICE 的 usbredir 设备侧 |
 | `UsbDevice` | USB设备描述符和配置 |
-| `AbstDeviceHandler` | 所有设备处理器的抽象基类 |
+| `UrbExecutor` | 每个被导出设备的传输侧合同（`start`/`stop`、URB 提交、取消） |
+| `DeviceHandler` | 设备级模型：标准请求、描述符、配置状态、端点路由 |
+| `VirtualDeviceUrbBridge` | 把 URB 翻译成 `DeviceHandler` 端点调用的 `UrbExecutor` 实现 |
+| `LibusbUrbExecutor` | 通过 libusb 驱动物理设备的 `UrbExecutor` 实现 |
 | `usbip::LibusbServer` | 物理 USB 设备转发服务器封装（USB/IP） |
 | `usbredir::LibusbServer` | 物理 USB 设备转发服务器封装（usbredir） |
 | `StringPool` | 每台虚拟设备内部的 USB 字符串描述符表（由设备 handler 自己持有） |
 
 ### 🗑️ 设备被移除后的释放语义（USB/IP）
 
-设备被物理移除（`AbstDeviceHandler::is_device_removed()` 返回 true；后端收到系统拔出通知后通过 `on_device_removed()` 等途径告知 handler，何时置位由 handler 自行决定）后：
+设备被物理移除（`UrbExecutor::is_device_removed()` 返回 true；后端收到系统拔出通知后调用 `notify_device_removed()`）后：
 
 - **释放时丢弃**：会话断开 / `stop()` 时设备直接从"使用中"列表丢弃，不再放回可用列表——后端只在设备消失那一刻扫过一遍列表，放回去就是没人再清得掉的僵尸（下次导入时白跑一次打开失败）
 - **导入必然失败**：仍残留在列表里的已移除设备被导入时打不开，失败后同样被丢弃
@@ -1033,8 +1088,8 @@ usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
 
 | 类 | 说明 |
 |----|------|
-| `VirtualDeviceHandler` | 虚拟USB设备的基类 |
-| `SimpleVirtualDeviceHandler` | 简单设备处理器，提供标准请求的空实现 |
+| `DeviceHandler` | 设备级处理器：标准请求、描述符、配置状态、端点路由 |
+| `VirtualDeviceBuilder` | 多功能设备装配：接口编号、设备类仲裁、IAD 登记 |
 | `VirtualInterfaceHandler` | 实现虚拟USB接口的基类 |
 | `HidVirtualInterfaceHandler` | HID设备基类（鼠标、键盘等） |
 | `AbsoluteMouseHandler` | 绝对坐标鼠标，支持屏幕坐标映射和人性化移动 |
@@ -1071,10 +1126,12 @@ usbredir 还需要平台提供 `usbredirparser` 开发包（Termux 上是
 ### 🧭 类继承关系
 
 ```
-AbstDeviceHandler
-├── LibusbDeviceHandler    (通过libusb的物理设备)
-└── VirtualDeviceHandler   (虚拟设备)
-    └── SimpleVirtualDeviceHandler
+UrbExecutor                      (传输侧合同)
+├── VirtualDeviceUrbBridge       (虚拟设备：URB -> 端点调用)
+└── LibusbUrbExecutor            (通过 libusb 的物理设备)
+
+DeviceHandler                    (设备级模型)
+└── VirtualInterfaceHandler      (每个接口的 HID/CDC/MSC/UAC/UVC ...)
 ```
 
 ### 🧵 USB/IP 传输的线程模型
@@ -1103,15 +1160,18 @@ AbstDeviceHandler
 
 开发虚拟设备时需注意：
 
-- 避免阻塞传输线程
-- 无法同步完成的请求放到工作线程处理
-- 通过 `on_new_connection()` 收到的 `TransferResponder` 提交响应
+- 避免阻塞传输线程（`on_in` / `on_out` / `on_control` 在适配器的服务上下文执行）
+- 无法同步完成的请求放到工作线程处理，完成后调用 `notify_in_ready()` /
+  `notify_out_ready()`
+- 不要自己提交响应——`TransferResponder` 和 URB 句柄归执行器（USB/IP 的桥、
+  DCD 后端等）所有
 
-#### 为什么需要请求队列
+#### 为什么 IN URB 会被挂起
 
-客户端只负责发送 URB，服务端负责接收。在原版 USBIP 中，服务端收到 URB 后会存储起来，然后由 USB 控制器按顺序发送给真实设备，这保证了同时只有一个 URB 在传输。
-
-虚拟设备需要模拟这个"按顺序存储 URB"的行为，因此使用请求队列（`std::deque`）来存储收到的请求，按顺序逐个处理。
+客户端会发送 URB，同一端点可能同时有多笔在途。虚拟设备暂时没有数据时，
+`on_in` 返回 `InResult::no_data()`，适配器把这笔 URB 放进按端点的 FIFO；
+设备调用 `notify_in_ready()` 后，挂起的 URB 按顺序重试。这样复现了真实控制器
+“按顺序保存 URB”的行为，同时不把队列暴露给设备类。
 
 #### USB 3.0（SuperSpeed）支持范围
 

@@ -106,7 +106,7 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
-            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
+            -DUSBIPDCPP_DEVICE_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
             -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} \
             -S ${{ github.workspace }}
 
@@ -125,7 +125,7 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} `
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} `
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} `
-            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} `
+            -DUSBIPDCPP_DEVICE_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} `
             -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} `
             -S ${{ github.workspace }}
 
@@ -144,7 +144,7 @@ jobs:
             -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=${{ matrix.vdev }} \
             -DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=${{ matrix.libusb }} \
             -DUSBIPDCPP_BUILD_SHARED_LIBS=${{ matrix.shared }} \
-            -DUSBIPDCPP_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
+            -DUSBIPDCPP_DEVICE_RUNTIME_NO_HEAP=${{ matrix.noheap || 'OFF' }} \
             -DUSBIPDCPP_BUILD_HEAP_GUARD=${{ matrix.noheap || 'OFF' }} \
             -S ${{ github.workspace }}
 

@@ -16,9 +16,9 @@ flowchart TD
     end
 
     subgraph device["device：虚拟设备栈"]
-        VDH["VirtualDeviceHandler"]
+        Bridge["VirtualDeviceUrbBridge"]
+        Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
-        Ch["In/OutTransferChannel"]
         Sch["TransferScheduler"]
     end
 
@@ -27,10 +27,11 @@ flowchart TD
         Redir["usbredir（已实现）"]
         Loop["loopback（已实现）"]
         Raw["raw-gadget（已实现，Linux）"]
+        Dcd["DCD（已实现，MCU）"]
     end
 
     subgraph host["host：主机侧执行器"]
-        LibUsb["libusb DeviceHandler"]
+        LibUsb["LibusbUrbExecutor"]
     end
 
     UsbIp --> Req
@@ -41,14 +42,13 @@ flowchart TD
     Redir -.-> TH
     Loop -.-> TH
     Raw -.-> TH
-    Req --> VDH
-    VDH --> VIH
-    VIH --> Ch
-    VIH --> Sch
+    Dcd -.-> Core
+    Req --> Bridge
+    Bridge --> Core
+    Core --> VIH
+    Bridge --> Sch
     LibUsb --> Comp
-    Ch --> Comp
-    Sch --> Comp
-    VDH --> Comp
+    Bridge --> Comp
     Comp --> Resp
     Resp --> UsbIp
     Resp --> Redir
@@ -56,7 +56,7 @@ flowchart TD
     Resp --> Raw
 
     TH -.-> Comp
-    Dev -.-> VDH
+    Dev -.-> Core
 ```
 
 依赖方向严格单向：
@@ -88,30 +88,34 @@ sequenceDiagram
     autonumber
     participant Client
     participant Session
-    participant Handler
+    participant Bridge as UrbExecutor
     participant Op
-    participant Chan
+    participant Core as DeviceHandler
+    participant Iface as VirtualInterfaceHandler
     participant Resp
     participant Sock
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: 解析固定头，构造 TransferRequest
-    Session->>Handler: get_transfer_operator()
-    Handler-->>Session: 所属端点的 TransferOperator
+    Session->>Bridge: transfer_operator()
+    Bridge-->>Session: 所属端点的 TransferOperator
     Session->>Op: alloc_transfer_handle(request, storage?)
     Note right of Op: 缓冲区由执行器决定<br/>Generic / libusb_transfer / 端点缓冲
     Session->>Op: OUT 读 socket 到 transfer_buffer / receive_direct
-    Session->>Handler: receive_urb(request, std::move(transfer), ep, ec)
+    Session->>Bridge: receive_urb(request, std::move(transfer), ep, ec)
     alt 数据可立即完成
-        Handler->>Chan: 分发到控制/bulk/interrupt/iso 处理
-        Chan->>Resp: submit(TransferCompletion)
+        Bridge->>Core: control / on_in / on_out / on_iso_*
+        Core->>Iface: 接口回调
+        Iface-->>Core: InResult / ControlResult
+        Core-->>Bridge: 端点结果
+        Bridge->>Resp: submit(TransferCompletion)
         Resp->>Resp: 转成 RET_SUBMIT（被取消则 RET_UNLINK）
         Resp->>Sock: 入队，sender 线程写出
         Sock->>Op: send_direct 或从 transfer_buffer 写包数据
         Op->>Sock: writev(包数据 + iso 描述符)
     else 需要等待
-        Chan-->>Handler: 挂起，稍后由通道或调度线程完成
-        Note right of Chan: 完成时同样走 submit → RET_SUBMIT
+        Bridge-->>Session: 挂起（NoData / 背压），等 notify_in_ready / notify_out_ready
+        Note right of Bridge: 通知到达后重试；完成同样走 submit -> RET_SUBMIT
     end
 ```
 
@@ -119,9 +123,10 @@ sequenceDiagram
 
 - **请求只有一份表示**：`TransferRequest` 只包含 id、端点、方向、标志、长度、
   setup 和等时包数；`devid`、`busid` 等只属于 USB/IP 的字段留在适配器里。
-- **传输层自己创建 URB**：适配器先向设备 handler 的 `TransferOperator` 申请一笔
-  传输，自己决定 payload 怎么进去（socket 直接读、memcpy、DMA/端点缓冲），准备
-  好后再把 `TransferHandle` 交给 `receive_urb`。设备模型不再反向读传输层。
+- **传输层自己创建 URB**：适配器先向执行器（桥或主机执行器）的
+  `TransferOperator` 申请一笔传输，自己决定 payload 怎么进去（socket 直接读、
+  memcpy、DMA/端点缓冲），准备好后再把 `TransferHandle` 交给 `receive_urb`。
+  设备模型不再反向读传输层。
 - **数据所有权在 `TransferOperator`**：`TransferCompletion` 只携带
   `TransferHandle`；适配器通过 `transfer_buffer`/`payload_offset` 或
   `send_direct` 把数据按自己的布局写到线上，不额外复制。
@@ -197,20 +202,21 @@ transfer 直接使用该内存，省掉一次拷贝。
 |---|---|---|
 | Session receiver | 解析命令、调用 `receive_urb`、处理取消 | 同一连接串行；设备侧状态由各 handler 自己的锁保护 |
 | Session sender | 从响应队列取 RET_SUBMIT/RET_UNLINK 写 socket | 队列加锁；写入失败打断 receiver |
-| 设备发送线程（HID/UAC 等） | 业务侧产生数据、塞入通道 | 通道内部加锁，可从任意线程提交 |
+| 设备业务线程（HID/UAC 等） | 业务侧产生数据、调用 `notify_in_ready` / `notify_out_ready` | 通知可从任意线程调用；桥在服务线程重试挂起的 URB |
 | TransferScheduler | 模拟帧节奏，服务挂起的 URB | 纯排队/到期判断（无 asio、无线程），由 `IsoSchedulerDriver` 到点调用 `poll()`；PC 默认线程驱动，RTOS 可注入定时器驱动；回调要求快速返回 |
 | libusb 事件线程 | libusb 完成回调 | 在途表用 `shared_mutex`；完成入队后唤醒 sender |
 
-`TransferResponder::submit` 是任意线程安全的（实现负责入队/唤醒）；设备侧在
-`on_disconnection` 返回后不得再提交。
+`TransferResponder::submit` 是任意线程安全的（实现负责入队/唤醒）；接口在
+`on_disconnection` 返回后不得再调用 `notify_in_ready` / `notify_out_ready`，
+桥的 `stop` 会清空挂起 URB 并拒绝新请求。
 
 ## 6. 新增一种传输需要做什么
 
 1. 实现 `TransferResponder`：把 `TransferCompletion` 翻译成自己的线上应答，
    把完成消息里的 `cancel_token` 翻译成自己的取消应答（USB/IP 是 RET_UNLINK）；
-2. 连接建立时调用 `handler->on_new_connection(responder, ec)`，断开时调用
-   `on_disconnection`；
-3. 收到请求时构造 `TransferRequest`，用 `handler->get_transfer_operator()` 找到
+2. 连接建立时调用 `handler->start(responder, pacing, ec)`，断开时调用
+   `handler->stop(ec)`；`start`/`stop` 必须能成对反复调用；
+3. 收到请求时构造 `TransferRequest`，用 `handler->transfer_operator()` 找到
    端点对应的 operator，`alloc_transfer_handle(request, storage?)` 分配传输，
    自己把 payload 填进去（socket 读、memcpy 或直接绑定外部缓冲），再调用
    `handler->receive_urb(request, std::move(transfer), ep, ec)`；
@@ -228,6 +234,10 @@ transfer 直接使用该内存，省掉一次拷贝。
 | loopback | 进程内驱动设备，单测/嵌入式，不再起 Server | 已实现 |
 | usbredir | QEMU usb-redir、spice 等虚拟化场景 | 已实现（设备侧；依赖系统 `usbredirparser`） |
 | raw-gadget | Linux 用户态 UDC，把虚拟设备直接枚举到本机总线 | 已实现（Linux） |
+| DCD | MCU 设备控制器（实现 `dcd::DcdOps` 即可），端点事件直接驱动 `DeviceHandler`，不经过 URB | 已实现 |
+
+DCD 是刻意保留的第二条路径：不实现 `UrbExecutor`，硬件事件直接调用
+`DeviceHandler` 的端点接口，只有 MCU 构建使用它。
 
 raw-gadget 的调用方必须先 `query_endpoints()` 查 UDC 端点，用返回的地址
 创建设备（固定编号的 UDC 如 dummy_hcd 只接受自己的编号），再交给

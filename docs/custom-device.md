@@ -4,7 +4,7 @@
 
 | 方法 | 需要了解的 USB 知识 | 适用场景 |
 |---|---|---|
-| [方法一：PipeDeviceHandler](#方法一pipedevicehandler通用管道) | 几乎为零 | 只要一个「数据流」设备：主机写进来、设备读走；设备写出去、主机读走 |
+| [方法一：PipeDevice（通用管道）](#方法一pipedevice通用管道) | 几乎为零 | 只要一个「数据流」设备：主机写进来、设备读走；设备写出去、主机读走 |
 | [方法二：继承 VirtualInterfaceHandler](#方法二继承virtualinterfacehandler完全自定义) | 需要了解端点、传输类型、控制请求 | 需要实现特定 USB 类协议（HID/UAC/UVC/MSC），或对控制请求有特殊处理 |
 
 两种方法的共同骨架是一样的（定义设备模型 → 绑定 handler → 启动服务器），区别只在「handler 怎么实现」。
@@ -18,7 +18,7 @@ UsbDevice（设备描述符 + 接口列表）
  ├── UsbInterface[0] ──── VirtualInterfaceHandler（接口级 handler）
  ├── UsbInterface[1] ──── VirtualInterfaceHandler
  └── ...
- + 设备级 handler：VirtualDeviceHandler / SimpleVirtualDeviceHandler
+ + 设备级 handler：DeviceHandler
 ```
 
 **数据流**（客户端 `usbip attach` 之后）：
@@ -26,19 +26,23 @@ UsbDevice（设备描述符 + 接口列表）
 ```
 主机发 CMD_SUBMIT（一次 USB 传输）
   → Session::receiver 线程读取
-  → 设备级 handler 的 receive_urb()
-  → 按端点类型分发：
-     控制传输 → 设备级 handle_control_urb（标准请求内部消化，非标准转接口 handler）
-     Bulk/Interrupt/Iso → 对应接口的 handler
-  → handler 通过 session->submit_ret_submit() 提交应答
+  → UrbExecutor（USB/IP 下是 VirtualDeviceUrbBridge）接收 URB
+  → DeviceHandler 按端点路由：
+     控制传输 → 标准请求由 DeviceHandler 处理，类/厂商请求转 VirtualInterfaceHandler::on_control
+     Bulk/Interrupt/Iso → VirtualInterfaceHandler::on_in / on_out / on_iso_*
+  → 有结果时立刻通过 TransferResponder 提交 RET_SUBMIT；
+     设备暂时没数据时返回 NoData，URB 挂在桥里等 notify_in_ready
   → Session::sender 线程把 RET_SUBMIT 发回主机
 ```
+
+设备类只实现端点回调，不接触 `TransferHandle`、`TransferResponder` 或
+USB/IP 线格式；传输层由 `DeviceHandler` / 桥自动适配。
 
 **描述符是自动生成的**：设备级 handler 根据你定义的 `UsbDevice` / `UsbInterface` / `UsbEndpoint` 结构自动拼出设备描述符、配置描述符、字符串描述符，主机枚举时直接使用，无需手工构造字节流。
 
 ## 第一步：定义设备模型
 
-> **库内置 handler 的接口不要手写**：每个内置 InterfaceHandler 都提供同名静态工厂
+> **库内置 handler 的接口不要手写**：每个内置 VirtualInterfaceHandler 都提供同名静态工厂
 > `make_interface(<每个端点一个地址参数>...)`，返回与本 handler 描述符一致的
 > `UsbInterface`（如 `KeyboardHandler::make_interface(0x81)`）。接口 handler
 > 内部可能对接口结构有硬编码假设（如构造函数里记录端点地址、假定端点数量/属性），
@@ -91,12 +95,12 @@ public:
 
 ### 改设备名和接口名
 
-**设备级字符串**（制造商、产品名、序列号、配置名）由 `VirtualDeviceHandler` 的
+**设备级字符串**（制造商、产品名、序列号、配置名）由 `DeviceHandler` 的
 `change_string_manufacturer()` / `change_string_product()` / `change_string_serial()` /
 `change_string_configuration()` 修改。要在把设备导出给 Server 之前改完：
 
 ```cpp
-auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+auto device_handler = device->with_device_handler<DeviceHandler>();
 device_handler->change_string_manufacturer(L"我的公司");
 device_handler->change_string_product(L"我的设备");
 device_handler->change_string_serial(L"0001");     // 默认没有序列号，设置时新分配一个索引
@@ -187,8 +191,8 @@ auto device = std::make_shared<UsbDevice>(UsbDevice{
 两种方法共用的骨架（方法一/二各自替换 `bind_interface` 那一行）：
 
 ```cpp
-// 1. 创建/绑定设备级 handler，并把各接口的 handler 绑到它上面（关键一步）
-auto handler = device->with_handler<XXXDeviceHandler>();
+// 1. 创建设备级 handler，并把各接口的 handler 绑到它上面（关键一步）
+auto handler = device->with_device_handler<DeviceHandler>();
 handler->bind_interface<XXXInterfaceHandler>(0 /* 接口下标 */);
 // 把所有接口 handler 的端点注册进设备级路由表；失败在导出前中止
 if (auto ec = handler->setup_interface_handlers(); ec) {
@@ -209,16 +213,16 @@ if (auto ec = server.start(endpoint); ec) {
 
 ---
 
-## 方法一：PipeDeviceHandler（通用管道）
+## 方法一：PipeDevice（通用管道）
 
-`PipeDeviceHandler` 把设备实现成一组 FIFO：**不需要实现任何 USB 协议细节**，所有端点自动管道化，标准控制请求自动处理。业务代码只面对两个阻塞函数：
+`PipeDevice` 把设备实现成一组 FIFO：**不需要实现任何 USB 协议细节**，所有端点自动管道化，标准控制请求自动处理。业务代码只面对两个阻塞函数：
 
 ```cpp
-#include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
 
 struct PipeXfer {
     std::uint8_t ep;                  // 端点地址（含方向位）；控制请求时为 0
-    std::optional<SetupPacket> setup_req; // 仅控制请求（ep==0）时有效
+    std::optional<SetupPacket> setup; // 仅控制请求（ep==0）时有效
     data_type data;                   // OUT 数据或控制请求数据
 };
 
@@ -226,7 +230,7 @@ bool read(PipeXfer &xfer, std::uint32_t timeout_ms = 0);       // 等一个 OUT 
 std::size_t write(const PipeXfer &xfer, std::uint32_t timeout_ms = 0); // 发数据到 IN 端点（FIFO 满则阻塞）
 ```
 
-- `read()`：阻塞等待主机发来的 OUT 数据（或 class/vendor 控制请求，此时 `setup_req` 有值）。`timeout_ms = 0` 无限等；断连返回 false
+- `read()`：阻塞等待主机发来的 OUT 数据（或 class/vendor 控制请求，此时 `setup` 有值）。`timeout_ms = 0` 无限等；断连返回 false
 - `write()`：把数据写入指定 IN 端点的 FIFO。**FIFO 满时阻塞**（等主机把数据读走），`timeout_ms = 0` 无限等；断连返回 0
 - 退出语义：断连时 `read` 返回 false、`write` 返回 0；`read` 会先把已排队的 OUT 数据消费完再返回 false
 
@@ -237,7 +241,8 @@ std::size_t write(const PipeXfer &xfer, std::uint32_t timeout_ms = 0); // 发数
 #include <thread>
 
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/PipeDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/devices/PipeHandler.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -247,8 +252,11 @@ int main() {
     // （第一步里的 interfaces 定义，bulk IN 0x81 + bulk OUT 0x02，vendor 类）
 
     auto device = std::make_shared<UsbDevice>(UsbDevice{ /* 第一步里的设备定义 */ });
-    auto pipe = device->with_handler<PipeDeviceHandler>();
-    if (auto ec = pipe->setup_interface_handlers(); ec) {
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+    auto device_handler = device->with_device_handler<DeviceHandler>();
+    device_handler->bind_interface(0, pipe_interface);
+    if (auto ec = device_handler->setup_interface_handlers(); ec) {
         return 1;
     }
 
@@ -265,8 +273,8 @@ int main() {
     std::thread echo_thread([&]() {
         PipeXfer xfer;
         while (running) {
-            if (pipe->read(xfer, 200)) {               // 200ms 超时轮询，便于退出
-                pipe->write(PipeXfer{.ep = 0x81, .data = std::move(xfer.data)}, 200);
+            if (pipe.read(xfer, 200)) {               // 200ms 超时轮询，便于退出
+                pipe.write(PipeXfer{.ep = 0x81, .data = std::move(xfer.data)}, 200);
             }
         }
     });
@@ -290,15 +298,15 @@ int main() {
 管道设备默认是 vendor 类（接口 class=0xFF），**主机端没有驱动会加载**。要让主机按特定设备类识别（如 HID 鼠标），两个步骤：
 
 1. 接口的 `interface_class` 改成对应类（如 `ClassCode::HID`），并把端点类型改成该类的规范（HID 用中断端点）
-2. 提供类描述符——`PipeDeviceHandler` 本身不生成类描述符，需要手动设置（在连接前）：
+2. 提供类描述符——`PipeDevice` 本身不生成类描述符，需要手动设置（在连接前）：
 
 ```cpp
 // HID 设备：HID 描述符（type 0x21）挂在接口描述符之后
-pipe->set_class_specific_descriptor({
+pipe.set_class_specific_descriptor({
         0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3E, 0x00,  // HID 描述符（9 字节）
 });
 // HID 报告描述符（type 0x22）：主机 GET_DESCRIPTOR 时按类型返回
-pipe->set_custom_descriptor(0x22, report_descriptor_bytes);
+pipe.set_custom_descriptor(0x22, report_descriptor_bytes);
 ```
 
 参考 `examples/mock_pipe_hid/` 的完整例子。
@@ -310,16 +318,16 @@ pipe->set_custom_descriptor(0x22, report_descriptor_bytes);
 和端点定义了标准 feature selector，接口级没有合法 selector，§9.4 要求 STALL）；
 端点级 CLEAR/SET_FEATURE 由基类的 ENDPOINT_HALT 状态机处理（§9.4.5）。
 需要特殊行为时，在连接前设置回调结构体 `standard_request_handler`——8 个回调
-对应 8 个接口/端点级标准请求，未设置的回调保持默认行为。回调在 session
-receiver 线程调用，第一个参数是 handler 自身的引用：
+对应 8 个接口/端点级标准请求，未设置的回调保持默认行为。回调在适配器的控制
+请求上下文调用，必须快速返回，第一个参数是 `PipeDevice` 自身的引用：
 
 ```cpp
 // 演示重写方式（默认实现已经是 STALL；这里展示如何接管接口级 SET_FEATURE）
 PipeStandardRequestHandler handler;
-handler.set_feature = [](PipeDeviceHandler &pipe, std::uint16_t feature_selector, std::uint32_t *p_status) {
+handler.set_feature = [](PipeDevice &pipe, std::uint16_t feature_selector, std::uint32_t *p_status) {
     *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
 };
-pipe->set_standard_request_handler(std::move(handler));
+pipe.set_standard_request_handler(std::move(handler));
 ```
 
 | 回调成员 | 对应请求 | 回调参数（除 pipe 引用外） |
@@ -335,7 +343,7 @@ pipe->set_standard_request_handler(std::move(handler));
 ### 适用边界
 
 - 数据面只有「读 OUT 流 + 写 IN 流」两种操作——所有端点共享同一个数据流，没有按端点区分的语义
-- 标准控制请求（枚举）自动处理；**非标准**控制请求（class/vendor setup）会出现在 `read()` 返回的 `PipeXfer` 里（`ep==0`、`setup_req` 有值），应答用 `write({.ep = 0, .data = ...})`
+- 标准控制请求（枚举）自动处理；**非标准**控制请求（class/vendor setup）会出现在 `read()` 返回的 `PipeXfer` 里（`ep==0`、`setup` 有值），应答用 `write({.ep = 0, .data = ...})`
 - 不适合：需要响应主机的带状态查询/配置类协议（如音频的采样率协商、UVC 的流参数协商）——这些控制请求又多又杂，管道模型处理起来不自然
 
 ---
@@ -345,108 +353,100 @@ pipe->set_standard_request_handler(std::move(handler));
 **这是实现自定义设备的推荐方式。** 需要实现类特定协议时，继承接口级 handler。先看继承关系：
 
 ```
-AbstInterfaceHandler
- └── VirtualInterfaceHandler      ← 虚拟设备的接口级基类
-      ├── HidVirtualInterfaceHandler   （HID 类已实现）
-      ├── CdcAcmVirtualInterfaceHandler（CDC ACM 串口类已实现）
-      └── 你自己的 handler             ← 从这里继承
+VirtualInterfaceHandler              ← 虚拟设备的接口级基类
+ ├── HidVirtualInterfaceHandler      （HID 类已实现）
+ ├── CdcAcmVirtualInterfaceHandler   （CDC ACM 串口类已实现）
+ └── 你自己的 handler                ← 从这里继承
 ```
 
-设备级 handler 用 `SimpleVirtualDeviceHandler`（标准请求由库处理，未支持的能力回 STALL），
-接口 handler 的标准请求回调也都有默认实现。
+设备级 handler 用 `DeviceHandler`（标准请求、描述符、配置状态由库处理），
+接口 handler 只需实现自己关心的端点/控制回调；没重写的回调有安全的默认行为。
 
 ### 标准请求：库内部处理，默认行为已够用
 
 **标准控制请求（枚举/状态查询）的解析和应答全部在库内部完成**（设备级
-`VirtualDeviceHandler::handle_control_urb`）：
+`DeviceHandler::control`）：
 
 ```
 主机发标准控制请求（bmRequestType 低 5 位 = 0，如 GET_DESCRIPTOR / SET_ADDRESS /
 SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...）
-  └→ 设备级 handle_control_urb 解析并应答
-       ├─ recipient = 设备   → 设备级内部处理（描述符、地址、配置……全部自动）
-       └─ recipient = 接口/端点 → 回调本 handler 的 request_*（8 个标准请求回调）
+  └→ DeviceHandler 解析并应答
+       ├─ recipient = 设备   → 内部处理（描述符、地址、配置……全部自动）
+       └─ recipient = 接口/端点 → 更新核心状态（alt/halt/端点表）
+                                 并通知 handler（on_alt_setting / on_endpoint_halt 等）；
+                                 处理器可选的 on_standard_request 可以先接管
 ```
 
-继承 `VirtualInterfaceHandler` 后**不需要强制实现任何函数**，基类默认行为已是最简
-正确行为，只有特殊需求的设备才重写：
+继承 `VirtualInterfaceHandler` 后**不需要实现任何端点函数**，基类默认行为是
+安全的；设备类通常只需要重写：
 
 | 回调 | 默认行为 |
 |---|---|
-| `request_clear_feature` / `request_set_feature` | 接口级回 STALL：USB 2.0 Table 9-6 没有接口级标准 feature selector，§9.4 要求无效请求回 STALL |
-| `request_endpoint_clear_feature` / `request_endpoint_set_feature` / `request_endpoint_get_status` | 维护 ENDPOINT_HALT 状态：SET 置位、CLEAR 清零、GET_STATUS 返回 bit0（USB 2.0 §9.4.5）；端点 0 不可 halt |
-| `request_set_interface` | 只接受设备定义里存在的 alt，其余回 EPIPE；成功后清除该接口端点的 HALT（§9.4.5） |
-| `request_get_interface` | 返回当前 alt |
-| `request_get_status` | 返回 0 |
-| `get_class_specific_descriptor` | 返回空（没有类描述符） |
-| `get_class_specific_endpoint_descriptor` | 返回空（端点后没有类特定描述符） |
-| 数据面 5 个（`handle_bulk_transfer` / `handle_interrupt_transfer` / `handle_isochronous_transfer` / `handle_non_standard_request_type_control_urb`（及 to_endpoint）） | 回 EPIPE——**必须重写**，否则主机发的传输全部报错 |
+| `on_in` | 返回 `NoData`（适配器挂起 URB 或 NAK） |
+| `on_out` | 丢弃数据 |
+| `can_receive` | 总是 true |
+| `on_iso_in` / `on_iso_out` | 返回 0 长度 / 返回成功状态 0 |
+| `on_control` | STALL（类/厂商请求必须自己实现） |
+| `on_standard_request` | 返回 `nullopt`，交给核心默认处理 |
+| `on_connection` / `on_disconnection` | 空；设备类在这里启动/停止自己的 worker |
+| `on_endpoint_enable` / `on_endpoint_disable` / `on_endpoint_halt` | 空；用于同步类状态 |
 
-接口级 feature 的默认行为已经符合规范，通常不需要重写；需要类特定应答时再覆盖。
+核心已经接管配置/alt/halt/端点表：`SET_CONFIGURATION`、`SET_INTERFACE` 和
+端点 `SET/CLEAR_FEATURE(ENDPOINT_HALT)` 的应答由 `DeviceHandler` 负责，
+设备类只通过 `on_configuration` / `on_alt_setting` / `on_endpoint_halt` 收到
+状态变化通知。旧版风格的 `request_*` 钩子仍保留给接口 recipient 的
+GET_STATUS/SET_FEATURE/CLEAR_FEATURE 等少数请求，但新代码应优先用核心通知。
 
 **只有非标准请求（CLASS/VENDOR 类型）才需要你自己解析**——回调是
-`handle_non_standard_request_type_control_urb`（默认回 EPIPE）。例如 HID 的
+`on_control(setup, out_data, in_buffer)`，默认 STALL。例如 HID 的
 GET_REPORT/SET_REPORT 是 class 请求，由 `HidVirtualInterfaceHandler` 在这个回调里解析。
 
-### 核心机制：IN 数据面的「挂起-应答」模式
+### 核心机制：IN 数据面的「NoData + 就绪通知」模式
 
-USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。库提供 `InChannel` 组件（`include/usbipdcpp/device/InChannel.h`）封装这种错峰：
+USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。端点契约把这件事直接表达出来：
 
 ```
-主机发 IN 请求（handle_bulk_transfer，ep 是 IN）
-  ├─ 数据缓冲非空 → 立即填 transfer 回 RET_SUBMIT
-  └─ 无数据 → 请求挂起（按端点排队），等数据
+主机发 IN URB → 适配器（USB/IP 的桥）调用 on_in(ep, buffer)
+  ├─ 有数据     → 返回 InResult::data(n) 或 zero_length()
+  └─ 暂时没数据 → 返回 InResult::no_data()
+                  桥把 URB 挂起（按端点 FIFO），等 notify_in_ready
 
-业务线程产生数据（push / write）
-  ├─ 有挂起的请求 → 从队列取出应答
-  └─ 无挂起请求 → 数据进缓冲，等主机下次请求
+业务线程产生数据 → notify_in_ready(ep)
+  → 桥重试该端点挂起的 URB，重新调用 on_in
+  → 有数据就回 RET_SUBMIT，没数据继续挂起
 ```
 
-组件内部完成请求排队/应答、双锁（数据侧阻塞等空间时不占用请求队列锁）、断连
-清理与唤醒；数据填充走 `TransferHandle` 持有的 `TransferOperator::set_transfer_data`
-（组件不假设 transfer 内部结构，GenericTransfer / libusb 等任意实现都可以）。
-按消费语义分两种模式：
-
-| 模式 | 类 | 适用场景 | 生产数据入口 |
-|---|---|---|---|
-| 消息模式 | `InMessageChannel` | 一条数据 = 一个完整消息：HID 输入报告、UVC 状态通知 | `push(data)` 非阻塞，缓冲超上限丢最旧 |
-| 字节流模式 | `InByteStreamChannel` | 数据是连续字节流按请求长度分片：CDC 数据接口、通用管道 | `write(data, timeout_ms)` 阻塞，缓冲满等宿主取走（对齐内核 FIFO） |
-
-> **OUT 方向的传输边界**：USB/IP 上一笔 OUT 通常就是一个完整 URB，但
-> DCD / raw-gadget 按端点包交付，同一条帧/消息会跨多笔 `handle_bulk_transfer`。
-> 纯字节流的 handler 可以直接消费每次回调的数据；有消息边界的协议必须自己
-> 按协议判断结尾（短包/ZLP 或长度字段），拼完整后再交给业务侧。内置的
-> `EcmDataInterfaceHandler`（短包/ZLP 定界）和 `RndisDataInterfaceHandler`
-> （`message_length` 定界）是两种参考实现。知道后续数据量时，可以在应答的
-> `TransferCompletion::next_out_transfer_length` 里给出剩余长度，DCD /
-> raw-gadget 会据此预挂更大的 OUT 请求（USB/IP 本来就知道 URB 长度，忽略该字段）。
+- `InResult` 三态：`no_data()`（暂时没有）、`zero_length()`（明确发 ZLP）、
+  `data(n)`（n 字节）。`zero_length` 必须单独存在，不能和“没数据”混用。
+- `on_out` 是**同步消费**：数据只在回调期间有效，需要异步处理必须自己拷贝。
+  接收不过来时重写 `can_receive(address, length)` 返回 false（表示整笔放不下），
+  适配器会按 USB 2.0 §8.5.1 NAK/挂起 URB，等 `notify_out_ready()` 后再投递。
+- `on_in` / `on_out` / `on_control` **禁止阻塞**：它们运行在适配器的服务
+  ——USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程。耗时逻辑放到
+  设备自己的 worker，数据准备好后调用 `notify_in_ready`。
+- 不需要 `InChannel`、`TransferHandle`、`Session`：缓冲由适配器提供，设备类
+  只在回调期间读写；完成/取消由适配器负责。
 
 **完整示例：一个回显接口 handler**（OUT 收什么，IN 还什么，顺带响应一个 vendor 控制请求）：
 
 ```cpp
-#include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/device/InChannel.h"
-#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include <algorithm>
+#include <deque>
+#include <mutex>
+#include <span>
+
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
-// 以上是接口 handler 类所需的 includes；整个程序还需要第一步的 includes
-// （Device / Server）
 
 class EchoInterfaceHandler : public VirtualInterfaceHandler {
 public:
-    explicit EchoInterfaceHandler(UsbInterface &handle_interface) :
-        VirtualInterfaceHandler(handle_interface) {
-        // 缓冲上限：主机长期不读时丢最旧保最新，防止内存无限增长
-        echo_channel.set_max_pending_messages(1024);
+    explicit EchoInterfaceHandler(UsbInterface &interface)
+        : VirtualInterfaceHandler(interface) {
     }
 
     /**
      * @brief 创建回显接口（描述符模板，未绑定 handler）。库内置 handler 都提供
-     * 同名工厂，自定义 handler 可选提供（约定见下文「make_interface 工厂」小节）：
-     *
-     * 形参 = 该接口每类端点一个地址（参数名即用途，调用方可显式指定任意地址），
-     * 端点属性/方向由工厂给定合理默认，只暴露地址可变。
-     * handler 不在工厂里绑定：handler 构造持接口引用，须等接口入设备（地址稳定）
-     * 后由调用方在设备级 handler 创建后 bind_interface<EchoInterfaceHandler>(i) 绑定。
+     * 同名工厂，自定义 handler 可选提供（约定见下文「make_interface 工厂」小节）。
      * @param in_ep Bulk IN 端点地址（设备→主机）
      * @param out_ep Bulk OUT 端点地址（主机→设备）
      */
@@ -467,97 +467,75 @@ public:
         return i;
     }
 
-    // ===== 生命周期：会话绑定与断连清理（通道内部状态必须在这两个回调里维护） =====
-    void on_new_connection(Session &current_session, error_code &ec) override {
-        // 父类先设 session 指针（通道应答请求要用），再绑定通道并重置断连状态
-        VirtualInterfaceHandler::on_new_connection(current_session, ec);
-        echo_channel.on_new_connection(&current_session);
-    }
-
-    void on_disconnection(error_code &ec) override {
-        // 先清通道（缓冲 + 挂起请求，TransferHandle 析构时自动释放），再调父类清 session
-        echo_channel.on_disconnection();
-        VirtualInterfaceHandler::on_disconnection(ec);
-    }
-
-    // ===== 数据面 =====
-    void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
-                              std::uint32_t transfer_buffer_length, TransferHandle transfer,
-                              error_code &ec) override {
-        if (ep.is_in()) {
-            // ===== IN：主机请求数据，全部交给通道（有数据立即应答，无数据挂起等 push） =====
-            echo_channel.on_in_request(ep.address, seqnum, transfer_buffer_length, std::move(transfer));
+    // ===== IN：有数据就填 buffer，没有就返回 NoData，让适配器挂起 URB =====
+    InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override {
+        std::lock_guard lock(mutex_);
+        if (pending_.empty()) {
+            return InResult::no_data();
         }
-        else {
-            // ===== OUT：取出主机数据 =====
-            auto *trx = GenericTransfer::from_handle(transfer.get());
-            // 主机的 OUT 请求变成了设备要产生的数据，故需要通过 IN 请求发回
-            // （有挂起请求时通道直接应答）
-            echo_channel.push(data_type(trx->data.begin(), trx->data.end()));
-            session->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, 0));
-        }
+        const auto count = std::min(buffer.size(), pending_.size());
+        std::copy_n(pending_.begin(), count, buffer.begin());
+        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count));
+        return InResult::data(count);
     }
 
-    // ===== 非标准控制请求（class/vendor setup）：这里回应 vendor 请求 0xAA =====
-    void handle_non_standard_request_type_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                      std::uint32_t transfer_flags,
-                                                      std::uint32_t transfer_buffer_length,
-                                                      const SetupPacket &setup, TransferHandle transfer,
-                                                      error_code &ec) override {
+    // ===== OUT：数据只在回调期间有效，异步处理必须在这里拷贝 =====
+    void on_out(std::uint8_t address, std::span<const std::uint8_t> data) override {
+        {
+            std::lock_guard lock(mutex_);
+            pending_.insert(pending_.end(), data.begin(), data.end());
+        }
+        notify_in_ready(0x81);   // 叫醒该端点上挂起的 IN URB
+    }
+
+    // ===== 类/厂商控制请求：vendor 0xAA 返回两个字节 =====
+    ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t>,
+                             std::span<std::uint8_t> in_buffer) override {
         if (setup.request == 0xAA && !setup.is_out()) {
-            auto *trx = GenericTransfer::from_handle(transfer.get());
-            trx->data = {0x42, 0x00};  // 应答数据
-            trx->actual_length = 2;
-            session->submit_ret_submit(UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_with_no_iso(
-                    seqnum, 2, std::move(transfer)));
+            if (in_buffer.size() < 2) {
+                return ControlResult::stall();
+            }
+            in_buffer[0] = 0x42;
+            in_buffer[1] = 0x00;
+            return ControlResult::data_in(2);
         }
-        else {
-            session->submit_ret_submit(
-                    UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(seqnum, 0));
-        }
-    }
-
-    // ===== UNLINK：主机取消挂起的传输 =====
-    // 只报告是否取消，RET_UNLINK 由设备级汇总后统一提交
-    // （多接口设备不能让每个接口各回一条，否则主机收到重复应答）
-    bool cancel_pending_urb(std::uint32_t unlink_seqnum) override {
-        return echo_channel.cancel_pending(unlink_seqnum);
+        return ControlResult::stall();
     }
 
 private:
-    // 回显通道（消息模式）：OUT 收到的数据经它发回，一条 OUT 数据 = 一条消息
-    InMessageChannel echo_channel;
+    std::mutex mutex_;
+    std::deque<std::uint8_t> pending_;
 };
 ```
 
 > 注意：
-> - **生命周期回调是必须的**：`on_new_connection` 里绑定会话并重置断连状态，
->   `on_disconnection` 里清缓冲与挂起请求（漏掉会用悬垂 session 指针或残留
->   上一会话的状态）
-> - 多端点场景：一个通道管一个端点（`on_in_request` 传端点地址，同端点的请求
->   保持 FIFO 顺序），按端点懒建通道的参考见 `PipeDeviceHandler::get_in_channel`
-> - 字节流模式：把上面的 `InMessageChannel` 换成 `InByteStreamChannel`、`push`
->   换成 `write`（可带 `timeout_ms` 阻塞等宿主取走）即可。字节流还支持 pull
->   模型：`set_pull_callback` 在 IN 请求到达且缓冲/队列全空时现场生成数据
->   （CDC 数据接口的 `on_data_requested` 就是这个用途）。回调在锁内调用，
->   回调里不要再调用本通道的写方法（会死锁）
-> - 完整参照：`src/virtual_device/HidVirtualInterfaceHandler.cpp`（消息模式 +
->   push）、`src/virtual_device/CdcAcmVirtualInterfaceHandler.cpp`（字节流模式 +
->   阻塞写 + pull）、`src/virtual_device/PipeDeviceHandler.cpp`（按端点懒建通道）
+> - **回调必须快速返回**：`on_in` / `on_out` / `on_control` 在适配器服务线程
+>   执行（USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程），禁止 sleep、
+>   等条件变量或做长块 I/O。需要异步的协议（UAC 音频、UVC 视频）在自己的
+>   worker 里生成数据，然后调用 `notify_in_ready`。
+> - **缓冲只在回调期间有效**：`on_in` 的 `buffer` 和 `on_out` 的 `data` 都由
+>   适配器提供，回调返回后不能保存指针；异步处理必须自己拷贝。
+> - **断连后不得再通知**：`on_disconnection()` 返回后不能再调用
+>   `notify_in_ready` / `notify_out_ready`，设备类的 worker 必须在这里停掉。
+> - 多端点：同一个 handler 通过 `address` 区分端点；每个端点的 IN 挂起队列由
+>   适配器维护，同端点保持 FIFO 顺序。
+> - 完整参照：`include/usbipdcpp/device/devices/KeyboardHandler.h`（HID 报告 +
+>   `notify_in_ready`）、`CdcAcmVirtualInterfaceHandler.h`（字节流 + 多端点）、
+>   `PipeHandler.h`（通用 FIFO）。
 
 ### 完整文件：绑定与使用
 
 两个绑定入口的区别：
 
-- `device->with_handler<T>(...)`——创建/绑定**设备级** handler（每个虚拟设备一个）
+- `device->with_device_handler<DeviceHandler>(...)`——创建设备级 handler（每个
+  虚拟设备一个；设备级实现固定为 `DeviceHandler`，通常不需要自定义）
 - `device_handler->bind_interface<T>(i, ...)`——给**单个接口**绑定接口级 handler。
   接口处理器只属于虚拟设备；必须在设备级 handler 创建之后调用（handler 构造持
   接口引用，接口入 `device->interfaces` 后地址才稳定；`make_interface` 只返回
   描述符模板，不绑 handler）。
   `setup_interface_handlers()` 只注册绑定了 handler 的接口的端点，**没绑 handler 的接口
-  主机访问不到**（设备级 handler 不会自动创建接口 handler；方法一的 PipeDeviceHandler
-  会在 setup_interface_handlers 时给所有接口自动绑管道接口 handler，所以方法一不需要手动绑）
+  主机访问不到**（设备级 handler 不会自动创建接口 handler；方法一的 `PipeDevice`
+  需要先调用 `add_interface(device->interfaces[i])` 建出接口 handler，再显式绑定）
 
 ### make_interface 工厂
 
@@ -605,10 +583,8 @@ static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep);
 ```cpp
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/transport/usbip/Session.h"
-#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
-#include "usbipdcpp/device/InChannel.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -625,7 +601,7 @@ int main() {
     // 手动装配路径：make 不填 interface_number（默认 0）。单接口看不出问题，
     // 多接口不调用会生成重复 bInterfaceNumber，主机只能 claim 到接口 0
     device->assign_interface_numbers();
-    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    auto device_handler = device->with_device_handler<DeviceHandler>();
     device_handler->bind_interface<EchoInterfaceHandler>(0);
     // 必须：注册端点路由 + 接口 handler；重复接口号等错误会在这里返回
     if (auto ec = device_handler->setup_interface_handlers(); ec) {
@@ -651,15 +627,15 @@ int main() {
 
 | 文件 | 特点 |
 |---|---|
-| `include/usbipdcpp/device/devices/KeyboardHandler.h` + 实现 | 继承 `HidVirtualInterfaceHandler` 的完整设备：报告描述符、报告数据面、LED 状态、`wait_for_client` |
+| `include/usbipdcpp/device/devices/KeyboardHandler.h` + `src/device/devices/KeyboardHandler.cpp` | 继承 `HidVirtualInterfaceHandler` 的完整设备：报告描述符、报告数据面、LED 状态 |
 | `examples/mock_keyboard/mock_keyboard_main.cpp` | 上述 handler 的完整用法（含 `press_key` 业务线程） |
-| `src/virtual_device/HidVirtualInterfaceHandler.cpp` | 中断端点的挂起-应答（`InMessageChannel`）+ `send_input_report` push 数据 + UNLINK，最干净的参照 |
-| `src/virtual_device/CdcAcmVirtualInterfaceHandler.cpp` | 多端点 + 阻塞写（`InByteStreamChannel`，缓冲满等宿主取走）+ pull 回调（`on_data_requested`），接口有 alt 时的样例 |
-| `src/virtual_device/PipeDeviceHandler.cpp` | 设备级聚合多个接口 handler 的样例（也证明了 handler 可以转发给设备级） |
+| `src/device/devices/HidVirtualInterfaceHandler.cpp` | 中断端点的 `on_in` + `NoData` 挂起 + `notify_in_ready` 推送，最干净的参照 |
+| `src/device/devices/CdcAcmVirtualInterfaceHandler.cpp` | 多端点 + 环形缓冲 + `can_receive` 背压 + alt setting，接口有 alt 时的样例 |
+| `src/device/devices/PipeHandler.cpp` | `PipeDevice` 聚合多个接口 handler 的样例 |
 
 ## 两种方法对比
 
-| | PipeDeviceHandler | 继承 VirtualInterfaceHandler |
+| | PipeDevice | 继承 VirtualInterfaceHandler |
 |---|---|---|
 | 学习成本 | 低：read/write 两个函数 | 高：要懂端点/传输类型/控制请求 |
 | 数据面 | 统一数据流（所有端点共享） | 每端点/每接口独立语义 |
@@ -672,7 +648,7 @@ int main() {
 一旦要按端点区分语义、或实现特定 USB 类协议（HID 报告、CDC 控制线状态、
 UVC 流协商等），管道模型就不够用——方法二的回调里可以精确控制每个端点的
 行为，标准请求仍由库消化。项目内所有类设备（HID / CDC ACM / UVC）都是
-方法二实现，`PipeDeviceHandler` 本身也是通过内部接口 handler 走同一套回调。
+方法二实现，`PipeDevice` 本身也是通过内部接口 handler 走同一套端点回调。
 
 ## 验证
 
@@ -681,7 +657,7 @@ UVC 流协商等），管道模型就不够用——方法二的回调里可以�
 3. 连接后按你的设备类型操作（写数据/读数据/看 `dmesg` 的枚举日志）
 4. Windows 客户端：`usbipd` / wsl 里 attach 后看设备管理器是否枚举出对应驱动
 
-调试提示：`spdlog::set_level(spdlog::level::trace)` 可打开每个 CMD_SUBMIT/RET_SUBMIT 的流转日志（`src/virtual_device/VirtualDeviceHandler.cpp` 顶部定义 `USBIPDCPP_STRACE` 还能看到所有控制请求明细，排查枚举卡住很有用）。
+调试提示：`spdlog::set_level(spdlog::level::trace)` 可打开每个 CMD_SUBMIT/RET_SUBMIT 的流转日志（`src/device/DeviceHandler.cpp` 顶部定义 `USBIPDCPP_STRACE` 还能看到所有控制请求明细，排查枚举卡住很有用）。
 
 ## 多接口协同工作（功能/接口组 + IAD）
 

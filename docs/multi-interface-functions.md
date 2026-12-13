@@ -11,7 +11,7 @@ handler、功能内互连、IAD 和设备级要求；`VirtualDeviceBuilder` 负�
 ## 推荐用法：VirtualDeviceBuilder + 内置功能
 
 ```cpp
-#include "usbipdcpp/device/RndisFunction.h"
+#include "usbipdcpp/device/functions/RndisFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
 auto build = VirtualDeviceBuilder(busid, 0x1234, 0x56E5)
@@ -31,8 +31,7 @@ builder 会：
    `interface_number`；
 2. 汇总各功能声明的设备级类信息（冲突返回 `DEVICE_CLASS_CONFLICT`，
    可用 `set_device_class()` 显式覆盖）；
-3. 创建设备级 handler（默认 `MSOSSimpleVirtualDeviceHandler`，未配置
-   MS OS 时行为与 `SimpleVirtualDeviceHandler` 相同；可用
+3. 创建设备级 handler（默认 `DeviceHandler`，也可用
    `with_device_handler<T>()` 注入自定义类型）；
 4. 校验功能要求的设备级能力（如 RNDIS 需要 MS OS 描述符；能力用接口判断，
    例如实现 `MsOsDescriptorHost`，不绑定具体 handler 子类）和端点地址
@@ -88,10 +87,10 @@ public:
     }
 
     // 可选：配置设备级 handler（调度器、MS OS ID 等）
-    std::error_code configure_device_handler(VirtualDeviceHandler &) override { return {}; }
+    std::error_code configure_device_handler(DeviceHandler &) override { return {}; }
 
     // 必须：创建并互连本功能的 handler
-    std::error_code bind_interfaces(VirtualDeviceHandler &device_handler,
+    std::error_code bind_interfaces(DeviceHandler &device_handler,
                                     std::span<UsbInterface *> interfaces, UsbSpeed speed) override {
         auto control = std::make_shared<MyControlHandler>(*interfaces[0]);
         auto data = std::make_shared<MyDataHandler>(*interfaces[1], control.get());
@@ -152,8 +151,10 @@ if (auto ec = attach_function(*device, function, first_interface_number); ec) {
     // 失败时设备可能已部分绑定，不要继续导出
     return 1;
 }
-// attach_function 不调用 setup：所有功能都绑定完后统一调用一次
-auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
+// attach_function 不调用 setup：所有功能都绑定完后统一调用一次。
+// device->handler 是传输执行器（桥），设备级 DeviceHandler 从桥取回：
+auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(device->handler);
+auto handler = bridge->device_handler();
 if (auto ec = handler->setup_interface_handlers(); ec) {
     // 接口号重复等错误在这里返回（低级 API 需先 assign_interface_numbers）
     return 1;
@@ -162,7 +163,7 @@ if (auto ec = handler->setup_interface_handlers(); ec) {
 
 `attach_function` 会按 `first_interface_number` 定位功能接口、调用
 `configure_device_handler`/`bind_interfaces`、登记 IAD；设备没有设备级
-handler 时自动创建 `MSOSSimpleVirtualDeviceHandler`。
+handler 时自动创建 `DeviceHandler` 和对应的 `VirtualDeviceUrbBridge`。
 
 ## interface_number：接口编号的语义与赋值
 
@@ -203,8 +204,8 @@ if (auto ec = attach_function(*device, function, 0); ec) {
 `attach_function` 不调用 setup：所有功能都绑定完后统一调用一次
 `setup_interface_handlers()`（新代码直接用 `VirtualDeviceBuilder` 更省事）。
 
-注意：`CdcAcm*InterfaceHandler::make_interface`、`Ecm*`、`Rndis*` 的
+注意：`CdcAcm*VirtualInterfaceHandler::make_interface`、`Ecm*`、`Rndis*` 的
 `make_interface` 只返回接口模板，**不再自动带 IAD**（IAD 已收归功能）。
 直接手工装配这些接口的代码需要改用对应的 `*Function`，或自己调用
-`VirtualDeviceHandler::add_interface_association()` 登记 IAD，否则 Windows
+`DeviceHandler::add_interface_association()` 登记 IAD，否则 Windows
 会把多功能设备拆成单接口设备。

@@ -21,7 +21,7 @@
 截掉，还得再跑一次）：
 
 ```bash
-ctest --test-dir build --output-on-failure -j12 2>&1 | tail -15
+ctest --test-dir build --output-on-failure -j12 2>&1 | tail -25
 ```
 
 ## 注释风格
@@ -114,7 +114,7 @@ WSL 默认用户非 root 时权限不足会报 `usbip: error: import device`（�
 | 目录 | 入口 | 覆盖内容 | 是否默认必跑 |
 |---|---|---|---|
 | `tests/e2e/linux/` | `run_all.sh`（依次跑全部 `test_*.sh`） | USB/IP 下的 HID/鼠标/手柄、MSC（含 mount/SuperSpeed/中断端点）、CDC ACM/ECM/RNDIS、UVC、音频、pipe、多设备、重连、压力 | 是（WSL2 root，`BUILD_DIR=build_wsl2`） |
-| `tests/e2e/linux/`（raw-gadget 变体） | `E2E_TRANSPORT=raw-gadget test_keyboard.sh`、`test_pipe.sh` | dummy_hcd 直接枚举，不走网络/attach | 是（改动 raw-gadget/DCD 路径时） |
+| `tests/e2e/linux/`（raw-gadget 变体） | `E2E_TRANSPORT=raw-gadget` 跑 keyboard/pipe/mouse/gamepad/gamepad_out/cdc_acm/cdc_throttle/ecm/rndis/multi_interface_hid/msc/msc_mount/stress_net | dummy_hcd 直接枚举，不走网络/attach | 是（改动 raw-gadget/DCD/设备类时） |
 | `tests/e2e/libusb/` | `run_all.sh`（control/bulk/interrupt/iso/raw） | libusb 后端 + FunctionFS/dummy_hcd + vhci 双跳 | 是（root，WSL2） |
 | `tests/e2e/usbredir/` | `run_qemu_iso.py` | usbredir 设备侧 ISO 流 + QEMU + Alpine guest | 是（改动 usbredir/虚拟 ISO 时） |
 | `tests/e2e/windows/` | `common.ps1` + 各脚本 | usbip-win2 在 Windows 实测导入 | **否**：按项目约定不在 Windows 实测导入（驱动易蓝屏），除非用户明确要求 |

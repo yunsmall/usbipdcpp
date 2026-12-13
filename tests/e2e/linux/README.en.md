@@ -68,13 +68,16 @@ bash tests/e2e/linux/run_all.sh
 
 ## raw-gadget transport
 
-With `E2E_TRANSPORT=raw-gadget`, `test_keyboard.sh` / `test_pipe.sh` use the
-standalone `raw_gadget_keyboard` / `raw_gadget_pipe` examples, while MSC tests
-(`test_msc.sh` / `test_msc_mount.sh`) use `mock_msc --transport raw-gadget`: in
-both cases the device enumerates on the local UDC (dummy_hcd) through Linux
-raw-gadget, with no port and no `usbip attach`. The helper picks
-`raw_gadget_<kind>` when that binary exists and otherwise falls back to
-`mock_<kind> --transport raw-gadget`.
+With `E2E_TRANSPORT=raw-gadget`, `test_keyboard.sh` / `test_pipe.sh` prefer the
+standalone `raw_gadget_keyboard` / `raw_gadget_pipe` examples, while the other
+cases use `mock_<kind> --transport raw-gadget`: the device enumerates on the
+local UDC (dummy_hcd) through Linux raw-gadget, with no port and no
+`usbip attach`. The helper picks `raw_gadget_<kind>` when that binary exists
+and otherwise falls back to `mock_<kind> --transport raw-gadget`.
+
+Scripts with both transports: keyboard, pipe, mouse, gamepad, gamepad_out,
+cdc_acm, cdc_throttle, ecm, rndis, multi_interface_hid, msc, msc_mount, and
+stress_net.
 
 ```bash
 sudo modprobe dummy_hcd raw_gadget
@@ -83,9 +86,10 @@ ls -l /dev/raw-gadget                # root-only by default
 
 # Needs root: /dev/raw-gadget is root-only
 sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
-sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_mouse.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_cdc_acm.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_ecm.sh
 sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc.sh
-sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 ```
 
 - Override the UDC name with `RAW_GADGET_UDC` (default `dummy_udc.0`) and the
@@ -93,6 +97,9 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 - `test_msc_interrupt.sh` and `test_msc_usb3.sh` skip raw-gadget: they depend
   on `usbip detach`/`attach` and on `--super` (SuperSpeed), respectively
 - UVC/UAC cannot run this way because dummy_hcd provides no ISO endpoints
+- Multi-device, reconnect and repeat-import stay USB/IP-only: they depend on
+  usbip session semantics or need several devices on one bus, while a UDC hosts
+  one gadget at a time
 - In raw-gadget mode `test_pipe.sh` skips the `usbip port` assertion; the data
   plane is still verified by pyusb through usbfs (the host stack enumerates the
   device on the dummy_hcd bus)

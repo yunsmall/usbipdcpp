@@ -58,12 +58,16 @@ bash tests/e2e/linux/run_all.sh
 
 ## raw-gadget 传输
 
-`E2E_TRANSPORT=raw-gadget` 时，`test_keyboard.sh` / `test_pipe.sh` 改用独立的
-`raw_gadget_keyboard` / `raw_gadget_pipe` 示例，MSC 测试（`test_msc.sh` /
-`test_msc_mount.sh`）改用 `mock_msc --transport raw-gadget`：设备都通过
-Linux raw-gadget 直接枚举到本机 UDC（dummy_hcd），没有端口、没有
-`usbip attach`。公共脚本优先用 `raw_gadget_<kind>`，存在该二进制时用它，
-否则回退到 `mock_<kind> --transport raw-gadget`。
+`E2E_TRANSPORT=raw-gadget` 时，`test_keyboard.sh` / `test_pipe.sh` 优先用独立的
+`raw_gadget_keyboard` / `raw_gadget_pipe` 示例，其余用例用
+`mock_<kind> --transport raw-gadget`：设备都通过 Linux raw-gadget 直接枚举到
+本机 UDC（dummy_hcd），没有端口、没有 `usbip attach`。公共脚本优先用
+`raw_gadget_<kind>`，存在该二进制时用它，否则回退到
+`mock_<kind> --transport raw-gadget`。
+
+当前支持双传输的脚本：keyboard、pipe、mouse、gamepad、gamepad_out、
+cdc_acm、cdc_throttle、ecm、rndis、multi_interface_hid、msc、msc_mount、
+stress_net。
 
 ```bash
 sudo modprobe dummy_hcd raw_gadget
@@ -72,9 +76,10 @@ ls -l /dev/raw-gadget                # 默认 root 0660/0600
 
 # 需要 root：/dev/raw-gadget 默认只有 root 能打开
 sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
-sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_mouse.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_cdc_acm.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_ecm.sh
 sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc.sh
-sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 ```
 
 - UDC 名可用 `RAW_GADGET_UDC`（默认 `dummy_udc.0`）、驱动名用
@@ -82,6 +87,8 @@ sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc_mount.sh
 - `test_msc_interrupt.sh` 和 `test_msc_usb3.sh` 在 raw-gadget 下跳过：
   前者依赖 `usbip detach`/`attach`，后者依赖 `--super`（SuperSpeed）
 - UVC/UAC 用不了——dummy_hcd 不提供 ISO 端点
+- 多设备、重连、重复导入仍只跑 USB/IP：它们依赖 usbip 会话语义，或需要
+  同时挂多台设备，而一个 UDC 只能承载一个 gadget
 - `test_pipe.sh` 在 raw-gadget 模式下跳过 `usbip port` 断言，数据面仍由
   pyusb 通过 usbfs 验证（设备在 dummy_hcd 总线上，主机栈会枚举它）
 

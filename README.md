@@ -18,7 +18,7 @@ usbredir, Linux raw-gadget, an MCU DCD, or an in-process loopback connection.
 - ✅ **Physical USB device forwarding**: export local devices over USB/IP or usbredir via libusb — no root and no USB/IP kernel module on the exporting machine (works on Android / Termux)
 - ✅ **All four USB transfer types** (control, bulk, interrupt, isochronous) tested and working over USB/IP through the libusb backend
 - ✅ **Virtual devices**: HID (mouse, keyboard, gamepad, digitizer), MSC (USB flash drive), CDC ACM (serial port), CDC ECM/RNDIS (ethernet), UVC (camera), UAC (microphone, speaker), webcam (UVC camera + UAC microphone composite) — no libusb dependency
-- 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `mock_msc`, `mock_cdc_acm`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, plus transport examples `raw_gadget_keyboard`, `raw_gadget_pipe`, `loopback_keyboard`, `usbredir_pipe` (details in [Examples](#examples))
+- 📦 **Ready-to-run examples**: every built-in device has a complete program under [`examples/`](examples) — `mock_keyboard`, `mock_mouse`, `absolute_mouse`, `mock_gamepad`, `mock_msc`, `mock_cdc_acm`, `mock_cdc_throttle`, `mock_ecm`, `mock_rndis`, `mock_uvc`, `mock_audio`, `mock_speaker`, `mock_webcam`, `mock_pipe`, `mock_pipe_hid`, plus transport examples `raw_gadget_keyboard`, `raw_gadget_pipe`, `loopback_keyboard`, `usbredir_pipe` (details in [Examples](#examples))
 - 🔌 **Hot-plug support**: Automatic device insertion/removal detection (`usbip::LibusbServer`, `usbredir::LibusbServer`)
 - 🧩 **Extensible design**: well-defined abstract interfaces for developers to extend
 
@@ -49,7 +49,7 @@ Minimal virtual keyboard device (full example in `examples/mock_keyboard`):
 #include <vector>
 
 #include "usbipdcpp/transport/usbip/Server.h"
-#include "usbipdcpp/device/SimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
@@ -66,7 +66,7 @@ int main() {
     //    Create the device-level handler first, then bind the interface handler to it.
     auto device = UsbDevice::make("1-1", 0x1234, 0x5679,
                                   {KeyboardHandler::make_interface(0x81)});
-    auto device_handler = device->with_handler<SimpleVirtualDeviceHandler>();
+    auto device_handler = device->with_device_handler<DeviceHandler>();
     device_handler->bind_interface<KeyboardHandler>(0);
     if (auto ec = device_handler->setup_interface_handlers(); ec) {
         std::cerr << "Interface setup failed: " << ec.message() << std::endl;
@@ -134,10 +134,11 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_DCD` | ON | Build the MCU device-controller (DCD) transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is on, usbredir's as `usbredir_libusb` when usbredir is available) |
-| `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | ON | Build virtual device component |
+| `USBIPDCPP_BUILD_DEVICE` | ON | Build endpoint-first device stack |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | Build as shared library (recommended for LGPL compliance); OFF builds static libraries |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (top-level) | Build all example applications |
 | `USBIPDCPP_BUILD_TESTS` | ON (top-level) | Build test suite |
+| `USBIPDCPP_BUILD_BENCHMARKS` | OFF | Build the DCD/device-model throughput benchmarks (requires cxxopts) |
 | `USBIPDCPP_USE_PKGCONF_ASIO` | OFF | Find asio with pkgconf instead of CMake's `find_package`. Required when asio ships only `asio.pc` with no CMake config (apt's `libasio-dev` and Termux's `libasio` both do); vcpkg's asio includes a CMake config, so it isn't needed there |
 
 `asio` is only required when USB/IP or usbredir is built. With those disabled, core,
@@ -147,10 +148,15 @@ libusb executor build without asio.
 
 #### Resource-constrained / MCU builds
 
-A single `-DUSBIPDCPP_RUNTIME_NO_HEAP=ON` enables the runtime zero-heap profile:
-device assembly and connection setup may still allocate, but host-traffic
-processing does not; transfer buffers, IN-channel queues and DCD endpoint
-buffers are all bounded by fixed budgets. See
+A single `-DUSBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON` enables the device-model runtime
+zero-heap profile: device assembly and connection setup may still allocate, but
+once host traffic starts, the DCD-driven `DeviceHandler`, every device class
+and the transfer pool do not allocate; IN/OUT queues and DCD endpoint buffers are
+all bounded by fixed budgets. USB/IP, usbredir, raw-gadget, loopback and their
+URB bridge are outside this guarantee: raw-gadget reaches the same device classes
+through `VirtualDeviceUrbBridge`, whose parked-URB queues and raw-gadget's own
+pending table/ioctl buffers still use the heap. The profile targets MCU/DCD
+builds, which do not use those transports. See
 [docs/zero-heap.en.md](docs/zero-heap.en.md) for each budget, how to override
 individual items (both with CMake and in non-CMake builds such as ESP-IDF), and
 how to verify with the heap guard.
@@ -164,11 +170,18 @@ variables below still bound heap usage:
 | `USBIPDCPP_MAX_CACHED_TRANSFER_BYTES` | 65536 | payload bytes kept per slot; larger buffers are freed |
 
 Useful runtime knobs: `HidVirtualInterfaceHandler::set_max_pending_input_reports`,
-`PipeDeviceHandler::set_in_fifo_capacity`, `CdcAcmDataInterfaceHandler::set_capacity`,
+`PipeDevice::set_in_fifo_capacity`, `CdcAcmDataInterfaceHandler::set_tx_buffer_capacity`,
 `EcmDataInterfaceHandler::set_rx_max_pending`, `RndisDataInterfaceHandler::set_rx_max_buffer`,
-and `DcdGadgetOptions::{in_request_length, max_out_request_length}`. The ISO
-scheduler avoids `std::thread` when `VirtualDeviceHandler::set_iso_scheduler_driver`
+and `DcdOptions::{in_request_length, max_out_request_length}`. The ISO
+scheduler avoids `std::thread` when `VirtualDeviceUrbBridge::set_iso_scheduler_driver`
 is given an RTOS timer driver.
+
+`DcdOptions::max_out_request_length` defaults to **0**, meaning each OUT endpoint
+parks only one `max_packet_size` request (the memory-safe, TinyUSB-style mode).
+A large-frame protocol must raise it explicitly at assembly time: RNDIS/ECM
+around the MTU (e.g. 2048), MSC at block size or a few KB. Every non-isochronous
+OUT endpoint reserves that much buffer, so small-memory MCUs (e.g. ESP32-S3 with
+~200 KB of usable heap) must not leave a 64 KB default in place.
 
 Pre-built release packages are built with `USBIPDCPP_BUILD_USBREDIR=OFF` so they
 do not carry an unbundled runtime dependency on `libusbredirparser`; build from
@@ -218,7 +231,7 @@ Skip the corresponding apt packages when disabling features:
 - `-DUSBIPDCPP_BUILD_EXAMPLES=OFF` → skip `libcxxopts-dev`
 - `-DUSBIPDCPP_BUILD_TESTS=OFF` → skip `libgtest-dev`
 - `-DUSBIPDCPP_BUILD_LIBUSB_COMPONENTS=OFF` → skip `libusb-1.0-0-dev`
-- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_VIRTUAL_DEVICE=OFF` → skip `libasio-dev`
+- `-DUSBIPDCPP_BUILD_USBIP=OFF -DUSBIPDCPP_BUILD_USBREDIR=OFF -DUSBIPDCPP_BUILD_DEVICE=OFF` → skip `libasio-dev`
 
 If `libminiaudio-dev` is not available in your repository, download `miniaudio.h` from
 [miniaudio](https://miniaudio.app/) and put it on the include path — when the miniaudio
@@ -342,6 +355,36 @@ suite additionally covers:
 - Client disconnects at every protocol phase: idle (before any data), half-received requests, garbage data, right after import, during URB transfer — both graceful (FIN) and abrupt (RST)
 - Device lifecycle: repeated import/release, device contention between clients, nonexistent device requests
 
+### Benchmarks
+
+Build the device-side throughput benchmarks (requires cxxopts):
+
+```bash
+cmake -B build -DUSBIPDCPP_BUILD_BENCHMARKS=ON
+cmake --build build --target bench_transfer bench_pipe bench_cdc bench_ecm bench_rndis \
+    bench_msc bench_hid bench_uac bench_uvc
+```
+
+All benchmarks drive `DeviceHandler` and the device classes in-process through
+`DcdBackend` with a `MockDcd` controller, without USB/IP, libusb, or the kernel
+vhci. They measure the device-side data path an MCU actually runs
+(DCD → DeviceHandler → device class).
+
+- `bench_transfer`: a dedicated benchmark handler exposing control/bulk/interrupt/iso,
+  selected with `--transfer bulk|interrupt|iso|control|all`
+- `bench_pipe` / `bench_cdc` / `bench_ecm` / `bench_rndis` / `bench_msc` /
+  `bench_hid` / `bench_uac` / `bench_uvc`: concrete device classes (MSC/UAC/UVC
+  use in-memory backends or test sources, no disk I/O)
+
+Examples:
+
+```bash
+./build/bench_transfer --transfer bulk --both --chunk 16384 --seconds 3
+./build/bench_cdc --in --chunk 4096 --seconds 3
+```
+
+A zero-heap build (`USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON`) measures the fixed-capacity branches.
+
 ### Python Bindings
 
 Python bindings use pybind11 and require `pybind11` installed via vcpkg or pip.
@@ -369,7 +412,9 @@ python examples/python/test_absolute_mouse.py
 - For `.pyi` stub generation (optional): `pip install pybind11-stubgen`
 
 **Usage notes:**
-- `send_input_report()` takes `bytes`: `handler.send_input_report(b'\x01\x00\x00\x00')`
+- The bindings use the  device stack: `device.set_device_handler(handler)` attaches a `DeviceHandler` to the URB bridge
+- HID subclasses implement `fill_report(max_length) -> bytes` to produce input reports; call `mark_dirty()` after state changes to wake the interrupt IN endpoint
+- `on_control()` returns `None` for STALL, `True` for ACK, `bytes` for IN data; return `ControlResult.deferred()` and call `notify_control_ready()` later for delayed responses
 - Python can inherit from `HidVirtualInterfaceHandler` for custom HID devices (see `examples/python/flip_left_button.py`)
 - `start()` and `stop()` release the Python GIL, safe to call from main thread
 - `Session.immediately_stop()` is exposed to Python; normally it is only used internally by the server stop flow
@@ -401,8 +446,8 @@ If you encounter an error:
 ## 🧩 Usage
 
 ```cmake
-find_package(usbipdcpp CONFIG REQUIRED COMPONENTS virtual_device)
-target_link_libraries(main PRIVATE usbipdcpp::virtual_device usbipdcpp::usbipdcpp)
+find_package(usbipdcpp CONFIG REQUIRED COMPONENTS device)
+target_link_libraries(main PRIVATE usbipdcpp::device usbipdcpp::usbipdcpp)
 
 # Physical device over USB/IP (LibusbServer)
 find_package(usbipdcpp CONFIG REQUIRED COMPONENTS usbip_libusb)
@@ -415,8 +460,8 @@ target_link_libraries(main PRIVATE usbipdcpp::usbredir_libusb)
 
 The library is split by dependency direction: `usbipdcpp::core` (device model and
 transfer contracts, no asio), `usbipdcpp::usbipdcpp` (USB/IP transport, links core),
-`usbipdcpp::virtual_device` (software devices, links only core),
-`usbipdcpp::libusb` (transport-independent libusb executor: `LibusbDeviceHandler`
+`usbipdcpp::device` (endpoint-first device stack, links only core),
+`usbipdcpp::libusb` (transport-independent libusb executor: `LibusbUrbExecutor`
 and the physical-device factory `make_host_device`; links core + libusb),
 `usbipdcpp::usbip_libusb` (USB/IP's `LibusbServer`, links USB/IP + the
 executor) and `usbipdcpp::usbredir_libusb` (usbredir's `LibusbServer`, links
@@ -426,13 +471,13 @@ Optional transports are `usbipdcpp::loopback` (in-process URB submission),
 controller; the integrator implements `dcd::DcdOps` for the hardware) and
 `usbipdcpp::usbredir` (device side for SPICE / QEMU usb-redir; requires the
 system `usbredirparser` and is skipped when it is not found). Virtual-device
-applications link `usbipdcpp::virtual_device` plus the transport they use.
+applications link `usbipdcpp::device` plus the transport they use.
 
 Headers follow the same split: `usbipdcpp/usbipdcpp_core.h` is transport-agnostic,
-`usbipdcpp/usbipdcpp_device.h` adds the virtual device models,
+`usbipdcpp/usbipdcpp_device.h` adds the endpoint-first device stack,
 `usbipdcpp/usbipdcpp_usbip.h` adds the USB/IP server, and
 `usbipdcpp/usbipdcpp_libusb.h` adds the transport-independent libusb executor
-(`make_host_device`, `LibusbDeviceHandler`). `transport/usbip/LibusbServer.h`
+(`make_host_device`, `LibusbUrbExecutor`). `transport/usbip/LibusbServer.h`
 belongs to `usbip_libusb`; `transport/usbredir/LibusbServer.h` belongs to
 `usbredir_libusb`. Transport headers live under `usbipdcpp/transport/<transport>/`.
 
@@ -443,7 +488,7 @@ belongs to `usbip_libusb`; `transport/usbredir/LibusbServer.h` belongs to
 | USB/IP | remote host imports it via `vhci_hcd` / usbip-win2 | all | `usbip::Server` (virtual) / `usbip::LibusbServer` (physical) | asio |
 | usbredir | QEMU `-device usb-redir` / SPICE guest | all | `usbredir::Server` (virtual) / `usbredir::LibusbServer` (physical) | asio + usbredirparser |
 | raw-gadget | this machine's bus, as a physical USB device | Linux | `raw_gadget::Gadget` (+ `query_endpoints()`) | Linux kernel UAPI headers (`linux/usb/raw_gadget.h`) |
-| DCD | this machine's bus, as a physical USB device | MCU | `dcd::DcdGadget` + your `dcd::DcdOps` implementation | none (vendor DCD SDK) |
+| DCD | this machine's bus, as a physical USB device | MCU | `dcd::DcdBackend` + your `dcd::DcdOps` implementation | none (vendor DCD SDK) |
 | loopback | nowhere — URBs are submitted in-process | all | `loopback::Connection` | none |
 
 The device code is identical across transports; only the session/lifecycle API
@@ -457,14 +502,14 @@ device stack's software pacer (the transport declares this automatically, so a
 device can move between backends unchanged). The software pacer is a passive
 scheduler driven by an `IsoSchedulerDriver`: PC builds use the built-in
 `std::thread` driver; an RTOS application can call
-`VirtualDeviceHandler::set_iso_scheduler_driver` with its own timer/task driver
+`VirtualDeviceUrbBridge::set_iso_scheduler_driver` with its own timer/task driver
 and avoid `std::thread` entirely.
 
 #### DCD interrupt → USB task wakeup
 
-`dcd::DcdGadget` owns no thread: `start()`/`stop()`/`poll()` must be called from
+`dcd::DcdBackend` owns no thread: `start()`/`stop()`/`poll()` must be called from
 the same USB task, while the controller interrupt only calls `post_*`. Two
-optional hooks in `DcdGadgetOptions` wake that task:
+optional hooks in `DcdOptions` wake that task:
 
 - `notify_from_isr(context)`: called by `post_*` after the event is queued
   (including queue overflow), in interrupt context. It must be ISR-safe (no
@@ -502,8 +547,9 @@ verify with the heap guard, see [docs/zero-heap.en.md](docs/zero-heap.en.md).
 To implement custom USB devices:
 
 1. Define descriptors with `usbipdcpp::UsbDevice`
-2. Implement device logic via `AbstDeviceHandler` subclass
-3. Handle interface-specific operations with `VirtualInterfaceHandler`, and implements the logic of the endpoints inside
+2. Create the device-level `DeviceHandler` (standard requests, descriptors,
+   configuration state) and bind interface handlers to it
+3. Handle interface-specific operations with `VirtualInterfaceHandler`, and implement the logic of the endpoints inside
    the interface
 
 For interface definitions, prefer each handler's `make_interface` factory — it creates the interface with the exact
@@ -513,9 +559,13 @@ their interface, so binding happens after the device-level handler is created (i
 address stable) via `device_handler->bind_interface<T>(index, ...)`.
 `UsbDevice` itself can always be constructed manually for full control.
 
-For simple devices, use `SimpleVirtualDeviceHandler` - it provides no-op implementations for standard requests.
+`DeviceHandler` already implements the standard requests, so a simple device
+only needs its interface handlers; there is no separate "simple handler" class.
 
-> ⚠️ **Important**: When overriding `VirtualInterfaceHandler::on_new_connection()` and `on_disconnection()`, you **must** call the parent class implementation. The parent class sets/clears the `session` pointer which is required for submitting responses.
+> **Note**: `VirtualInterfaceHandler::on_connection()` / `on_disconnection()`
+> are the per-session hooks. Start workers/timers in the former and stop them in
+> the latter; after `on_disconnection()` returns, the interface must not call
+> `notify_in_ready()` / `notify_out_ready()` or touch adapter buffers.
 
 ### 🔤 Customizing USB Strings
 
@@ -523,7 +573,7 @@ Call `change_string_*` on your device handler (for the interface name, override
 `interface_string_to_register()` instead) **before** exporting the device, i.e. before
 `setup_interface_handlers()`:
 
-**Device-level strings** (via `VirtualDeviceHandler`):
+**Device-level strings** (via `DeviceHandler`):
 ```cpp
 device_handler->change_string_manufacturer(L"My Company");
 device_handler->change_string_product(L"My USB Device");
@@ -621,7 +671,7 @@ bind/unbind, `s` shows the session count, `q` stops the server.
 - **Removal**: `try_remove_dead_device(busid)` drops a device that disappeared
   (or stops its session if it is in use); `notify_device_removed(busid)` does
   the same when the OS tells you about the removal.
-  `AbstDeviceHandler::is_device_removed()` marks the device as permanently gone.
+  `UrbExecutor::is_device_removed()` marks the device as permanently gone.
 
 ### 🔀 Mixing physical and virtual devices
 
@@ -750,14 +800,17 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
    a non-conflicting busid.
 **10. mock_msc**
 
-   A virtual USB Mass Storage (flash drive) device backed by a disk image file.
+   A virtual USB Mass Storage (flash drive) device backed by a disk image file or
+   a pure in-memory backend.
    Supports BOT (Bulk-Only Transport) protocol and common SCSI commands (INQUIRY, READ CAPACITY,
    READ(10), WRITE(10), MODE SENSE, etc.). The `StorageBackend` abstraction allows swapping the
-   underlying storage — the example uses `RawImageBackend` with memory-mapped file I/O, but
-   custom backends (e.g. qcow2) can be plugged in via polymorphism.
+   underlying storage — the example uses `RawImageBackend` with memory-mapped file I/O by default
+   and `MemoryBackend` with `--memory-mb`, and custom backends (e.g. qcow2) can be plugged in via
+   polymorphism.
 
-   Usage: `mock_msc [-i disk.img] [--super] [--transport usbip|raw-gadget]`
-   (defaults to `disk.img`, 4096 blocks × 512 bytes = 2 MiB). With
+   Usage: `mock_msc [-i disk.img] [--memory-mb N] [--super] [--transport usbip|raw-gadget]`
+   (defaults to `disk.img`, 4096 blocks × 512 bytes = 2 MiB; `--memory-mb` selects a
+   RAM-backed device of N MiB and ignores `--image`). With
    `--transport raw-gadget` the same binary enumerates the device on the local
    UDC (`--udc`/`--driver`, default `dummy_udc.0`/`dummy_udc`) with no USB/IP;
    `--super` only applies to USB/IP.
@@ -840,30 +893,34 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
 **16. multi_interface_hid**
 
    A demonstration of a composite USB device combining **two HID interfaces** (mouse + keyboard) on a single device.
-   Shows how to create multi-interface virtual devices using `SimpleVirtualDeviceHandler`.
+   Shows how to create multi-interface virtual devices using `DeviceHandler` + `bind_interface`.
 
 **17. mock_pipe**
 
    A generic virtual pipe device (vendor-specific class, bulk IN + bulk OUT). Demonstrates the
-   `PipeDeviceHandler` API: blocking `read()` / `write()` like a file stream over the virtual
+   `PipeDevice` API: blocking `read()` / `write()` like a file stream over the virtual
    device's endpoints (FunctionFS-style FIFO semantics; control requests are also delivered
    through `read()` as `PipeXfer` with `setup_req`).
 
 **18. mock_pipe_hid**
 
-   A HID keyboard implemented with the generic `PipeDeviceHandler` (no `KeyboardHandler` needed) —
+   A HID keyboard implemented with the generic `PipeDevice` (no `KeyboardHandler` needed) —
    the tutorial example for "implement any bulk/interrupt device with read/write only".
    The key steps for a HID device:
 
    ```cpp
-   // 1. HID interface descriptor (Boot keyboard, interrupt IN endpoint)
-   auto pipe = device->with_handler<PipeDeviceHandler>();
+   // 1. Create the pipe interface and bind it to the device-level handler
+   PipeDevice pipe;
+   auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+   auto device_handler = device->with_device_handler<DeviceHandler>();
+   device_handler->bind_interface(0, pipe_interface);
+   device_handler->setup_interface_handlers();
    // 2. HID descriptor (0x21) appended after the interface descriptor — required by drivers
-   pipe->set_class_specific_descriptor({0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3F, 0x00});
+   pipe.set_class_specific_descriptor({0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3F, 0x00});
    // 3. Report descriptor (0x22) served on GET_DESCRIPTOR
-   pipe->set_custom_descriptor(0x22, keyboard_report_descriptor);
+   pipe.set_custom_descriptor(0x22, keyboard_report_descriptor);
    // 4. Data plane: blocking read/write on the endpoint
-   pipe->write(PipeXfer{.ep = 0x81, .data = {0x00, 0x00, 0x04, 0, 0, 0, 0, 0}}); // press 'A'
+   pipe.write(PipeXfer{.ep = 0x81, .data = {0x00, 0x00, 0x04, 0, 0, 0, 0, 0}}); // press 'A'
    ```
 
    Control requests (GET_REPORT / SET_REPORT etc.) arrive through `read()` as `PipeXfer` with
@@ -1061,18 +1118,21 @@ to OFF.
 | `usbip::Session` | USB/IP client connection, handles the USB/IP protocol |
 | `loopback::Connection` | In-process transport: submit URBs directly to a device |
 | `raw_gadget::Gadget` | Linux raw-gadget transport: enumerate a device on the local UDC |
-| `dcd::DcdGadget` | MCU device-controller transport: present a device on the MCU's USB device port |
+| `dcd::DcdBackend` | MCU device-controller backend: present a device on the MCU's USB device port |
 | `dcd::DcdOps` | Hardware interface implemented by the integrator (EP0/endpoint I/O, halt, set_address, ...) |
 | `usbredir::Server` | usbredir device side for QEMU / SPICE |
 | `UsbDevice` | USB device descriptor and configuration |
-| `AbstDeviceHandler` | Abstract base class for all device handlers |
+| `UrbExecutor` | Transport-side contract implemented by every exported device (`start`/`stop`, URB submission, cancellation) |
+| `DeviceHandler` | Device-level model: standard requests, descriptors, configuration state, endpoint routing |
+| `VirtualDeviceUrbBridge` | `UrbExecutor` implementation that translates URBs into `DeviceHandler` endpoint calls |
+| `LibusbUrbExecutor` | `UrbExecutor` implementation for physical devices via libusb |
 | `usbip::LibusbServer` | Server wrapper for physical USB device forwarding via USB/IP |
 | `usbredir::LibusbServer` | Server wrapper for physical USB device forwarding via usbredir |
-| `StringPool` | Per-device USB string descriptor table (owned internally by virtual device handlers) |
+| `StringPool` | Per-device USB string descriptor table (owned by `DeviceHandler`) |
 
 ### 🗑️ USB/IP Device Removal Semantics
 
-Once a device is physically removed (`AbstDeviceHandler::is_device_removed()` returns true; a backend notifies the handler via `on_device_removed()` when it receives a system removal event—when to flip the flag is up to the handler):
+Once a device is physically removed (`UrbExecutor::is_device_removed()` returns true; a backend calls `notify_device_removed()` when it receives a system removal event):
 
 - **Discarded on release**: when a session disconnects or `stop()` is called, the device is dropped from the "in use" list and **not** returned to the available list—the backend only sweeps the list at the moment the device disappears, so putting it back would leave a zombie that nothing ever cleans up (it would just fail to open on the next import).
 - **Imports always fail**: an already-removed device still lingering in the list fails to open on import and is discarded afterwards.
@@ -1092,8 +1152,8 @@ Transfer data is managed via [`TransferHandle`](include/usbipdcpp/core/transfer/
 
 | Class | Description |
 |-------|-------------|
-| `VirtualDeviceHandler` | Base class for implementing virtual USB devices |
-| `SimpleVirtualDeviceHandler` | Simple device handler with no-op standard request implementations |
+| `DeviceHandler` | Device-level handler: standard requests, descriptors, configuration state, endpoint routing |
+| `VirtualDeviceBuilder` | Multi-function assembly: interface numbering, device-class arbitration, IAD registration |
 | `VirtualInterfaceHandler` | Base class for implementing virtual USB interfaces |
 | `HidVirtualInterfaceHandler` | Base class for HID devices (mouse, keyboard, etc.) |
 | `AbsoluteMouseHandler` | Absolute-coordinate mouse with screen-to-HID mapping and smooth movement |
@@ -1130,10 +1190,12 @@ Transfer data is managed via [`TransferHandle`](include/usbipdcpp/core/transfer/
 ### 🧭 Class Hierarchy
 
 ```
-AbstDeviceHandler
-├── LibusbDeviceHandler    (physical devices via libusb)
-└── VirtualDeviceHandler   (virtual devices)
-    └── SimpleVirtualDeviceHandler
+UrbExecutor                      (transport-side contract)
+├── VirtualDeviceUrbBridge       (virtual devices: URB -> endpoint calls)
+└── LibusbUrbExecutor            (physical devices via libusb)
+
+DeviceHandler                    (device-level model)
+└── VirtualInterfaceHandler      (per-interface HID/CDC/MSC/UAC/UVC ...)
 ```
 
 ### 🧵 USB/IP Transport Threading Model
@@ -1164,15 +1226,21 @@ This architecture achieves high CPU efficiency by minimizing thread contention.
 
 Virtual device handlers should:
 
-- Avoid blocking the transport thread
-- Process requests in worker threads when they cannot complete synchronously
-- Submit responses through the `TransferResponder` they received in `on_new_connection()`
+- Avoid blocking the transport thread (`on_in` / `on_out` / `on_control` run on
+  the adapter's service context)
+- Process requests in worker threads when they cannot complete synchronously,
+  then call `notify_in_ready()` / `notify_out_ready()`
+- Never submit responses themselves — the executor (USB/IP bridge, DCD backend,
+  ...) owns the `TransferResponder` and the URB handles
 
-#### Why Request Queues Are Needed
+#### Why IN URBs Are Parked
 
-The client only sends URBs, and the server receives them. In the original USBIP, the server stores received URBs and the USB controller sends them to the real device in order, ensuring only one URB is being transferred at a time.
-
-Virtual devices need to simulate this "store URBs in order" behavior, so request queues (`std::deque`) are used to store received requests and process them sequentially.
+The client sends URBs and may have several in flight per endpoint. When a
+virtual device has no data ready, `on_in` returns `InResult::no_data()` and the
+adapter parks that URB in a per-endpoint FIFO. When the device calls
+`notify_in_ready()`, the parked URBs are retried in order. This reproduces the
+"store URBs in order" behaviour of a real controller without exposing queues to
+the device class.
 
 #### USB 3.0 (SuperSpeed) support scope
 

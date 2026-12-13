@@ -57,12 +57,13 @@ lsusb | grep 1234:5679   # 无输出
 
 ## 自动化 e2e
 
-键盘和通用管道已经接入 `tests/e2e/linux` 的传输参数化，直接复用同一批
-验证脚本：
+键盘、管道、鼠标、手柄、CDC ACM、ECM、RNDIS、复合 HID、MSC 和网络压力
+已经接入 `tests/e2e/linux` 的传输参数化，直接复用同一批验证脚本：
 
 ```bash
 sudo E2E_TRANSPORT=raw-gadget HID_EVENTS=1 bash tests/e2e/linux/test_keyboard.sh
 sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_pipe.sh
+sudo E2E_TRANSPORT=raw-gadget bash tests/e2e/linux/test_msc.sh
 ```
 
 说明见 `tests/e2e/linux/README.md` 的 "raw-gadget 传输" 一节。默认的

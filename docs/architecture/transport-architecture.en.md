@@ -17,9 +17,9 @@ flowchart TD
     end
 
     subgraph device["device: virtual device stack"]
-        VDH["VirtualDeviceHandler"]
+        Bridge["VirtualDeviceUrbBridge"]
+        Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
-        Ch["In/OutTransferChannel"]
         Sch["TransferScheduler"]
     end
 
@@ -28,10 +28,11 @@ flowchart TD
         Redir["usbredir (implemented)"]
         Loop["loopback (implemented)"]
         Raw["raw-gadget (implemented, Linux)"]
+        Dcd["DCD (implemented, MCU)"]
     end
 
     subgraph host["host: host-side executors"]
-        LibUsb["libusb DeviceHandler"]
+        LibUsb["LibusbUrbExecutor"]
     end
 
     UsbIp --> Req
@@ -42,14 +43,13 @@ flowchart TD
     Redir -.-> TH
     Loop -.-> TH
     Raw -.-> TH
-    Req --> VDH
-    VDH --> VIH
-    VIH --> Ch
-    VIH --> Sch
+    Dcd -.-> Core
+    Req --> Bridge
+    Bridge --> Core
+    Core --> VIH
+    Bridge --> Sch
     LibUsb --> Comp
-    Ch --> Comp
-    Sch --> Comp
-    VDH --> Comp
+    Bridge --> Comp
     Comp --> Resp
     Resp --> UsbIp
     Resp --> Redir
@@ -57,7 +57,7 @@ flowchart TD
     Resp --> Raw
 
     TH -.-> Comp
-    Dev -.-> VDH
+    Dev -.-> Core
 ```
 
 Dependencies are strictly one-way:
@@ -91,30 +91,34 @@ sequenceDiagram
     autonumber
     participant Client
     participant Session
-    participant Handler
+    participant Bridge as UrbExecutor
     participant Op
-    participant Chan
+    participant Core as DeviceHandler
+    participant Iface as VirtualInterfaceHandler
     participant Resp
     participant Sock
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: parse fixed header, build TransferRequest
-    Session->>Handler: get_transfer_operator()
-    Handler-->>Session: TransferOperator for the endpoint
+    Session->>Bridge: transfer_operator()
+    Bridge-->>Session: TransferOperator for the endpoint
     Session->>Op: alloc_transfer_handle(request, storage?)
     Note right of Op: buffer layout chosen by the executor<br/>Generic / libusb_transfer / endpoint buffer
     Session->>Op: OUT: read socket into transfer_buffer / receive_direct
-    Session->>Handler: receive_urb(request, std::move(transfer), ep, ec)
+    Session->>Bridge: receive_urb(request, std::move(transfer), ep, ec)
     alt data available immediately
-        Handler->>Chan: dispatch to control/bulk/interrupt/iso
-        Chan->>Resp: submit(TransferCompletion)
+        Bridge->>Core: control / on_in / on_out / on_iso_*
+        Core->>Iface: interface callbacks
+        Iface-->>Core: InResult / ControlResult
+        Core-->>Bridge: endpoint result
+        Bridge->>Resp: submit(TransferCompletion)
         Resp->>Resp: convert to RET_SUBMIT (or RET_UNLINK if cancelled)
         Resp->>Sock: enqueue, sender thread writes
         Sock->>Op: send_direct or write payload from transfer_buffer
         Op->>Sock: writev(packet data + iso descriptors)
     else must wait
-        Chan-->>Handler: parked, completed later by channel or scheduler
-        Note right of Chan: completion also goes submit -> RET_SUBMIT
+        Bridge-->>Session: parked (NoData / backpressure), wake on notify_in_ready / notify_out_ready
+        Note right of Bridge: retried when notified; completion also goes submit -> RET_SUBMIT
     end
 ```
 
@@ -123,11 +127,11 @@ Key points:
 - **One request representation**: `TransferRequest` holds only id, endpoint,
   direction, flags, length, setup and iso packet count. USB/IP-only fields such
   as `devid`/`busid` stay in the adapter.
-- **The transport creates the URB**: the adapter first asks the device
-  handler's `TransferOperator` for a transfer, decides itself how payload is
-  placed into it (socket read, memcpy, DMA/endpoint buffer), then hands the
-  prepared `TransferHandle` to `receive_urb`. Device models no longer read back
-  from the transport.
+- **The transport creates the URB**: the adapter first asks the executor
+  (bridge or host executor) for a `TransferOperator`, decides itself how
+  payload is placed into it (socket read, memcpy, DMA/endpoint buffer), then
+  hands the prepared `TransferHandle` to `receive_urb`. Device models no longer
+  read back from the transport.
 - **Buffer ownership stays in `TransferOperator`**: `TransferCompletion` only
   carries a `TransferHandle`; the adapter writes it to the wire from
   `transfer_buffer`/`payload_offset` or through `send_direct`, with no extra
@@ -208,23 +212,25 @@ copy is skipped.
 |---|---|---|
 | Session receiver | parse commands, call `receive_urb`, handle cancellation | serialized per connection; device state guarded by each handler's own locks |
 | Session sender | dequeue RET_SUBMIT/RET_UNLINK and write the socket | queue is locked; write failure interrupts the receiver |
-| Device send threads (HID/UAC) | produce data and push into channels | channels are internally locked; `submit` is callable from any thread |
+| Device worker threads (HID/UAC) | produce data and call `notify_in_ready` / `notify_out_ready` | notifications may come from any thread; the bridge retries parked URBs on its service thread |
 | TransferScheduler | emulate frame pacing for parked URBs | passive queue/deadline logic (no asio, no thread); an `IsoSchedulerDriver` calls `poll()` when due — thread driver by default, RTOS timer driver can be injected; callbacks must return quickly |
 | libusb event thread | libusb completion callbacks | in-flight table uses `shared_mutex`; enqueue then wake the sender |
 
 `TransferResponder::submit` is safe from any thread (the implementation owns the
-queue and wakeup). The device side must not submit after `on_disconnection`
-returns.
+queue and wakeup). An interface must not call `notify_in_ready` /
+`notify_out_ready` after `on_disconnection` returns; the bridge's `stop` clears
+parked URBs and rejects new requests.
 
 ## 6. Adding a transport
 
 1. Implement `TransferResponder`: translate a `TransferCompletion` into your
    own wire response, and the completion's `cancel_token` into your own
    cancellation response (RET_UNLINK for USB/IP).
-2. Call `handler->on_new_connection(responder, ec)` when a connection is
-   established and `on_disconnection` when it ends.
+2. Call `handler->start(responder, pacing, ec)` when a connection is
+   established and `handler->stop(ec)` when it ends; `start`/`stop` must be
+   callable repeatedly as a pair.
 3. On a request, build a `TransferRequest`, find the endpoint operator with
-   `handler->get_transfer_operator()`, allocate with
+   `handler->transfer_operator()`, allocate with
    `alloc_transfer_handle(request, storage?)`, fill the payload yourself
    (socket read, memcpy, or binding an external buffer), then call
    `handler->receive_urb(request, std::move(transfer), ep, ec)`.
@@ -243,6 +249,11 @@ executors (e.g. libusb) follow the same rule: implement `receive_urb` /
 | loopback | drive devices in-process for tests/embedded, no Server | implemented |
 | usbredir | QEMU usb-redir, spice and similar virtualization setups | implemented (device side; system `usbredirparser` required) |
 | raw-gadget | Linux userspace UDC, enumerate virtual devices on the local bus | implemented (Linux) |
+| DCD | MCU device controller (implement `dcd::DcdOps`); endpoint events drive `DeviceHandler` directly, without URBs | implemented |
+
+DCD is the second path kept on purpose: it does not implement `UrbExecutor`;
+hardware events call the `DeviceHandler` endpoint interface directly, and only
+MCU builds use it.
 
 With raw-gadget the caller must first call `query_endpoints()` and build the
 device with the returned addresses (UDCs with fixed numbering such as dummy_hcd
