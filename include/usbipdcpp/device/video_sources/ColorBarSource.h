@@ -9,7 +9,7 @@
 namespace usbipdcpp::device {
 
 /// SMPTE 彩条测试图生成器（YUY2 未压缩格式）
-class USBIPDCPP_API ColorBarSource : public VideoSource {
+class USBIPDCPP_DEVICE_API ColorBarSource : public VideoSource {
 public:
     /// @param width  帧宽度（默认 640）
     /// @param height 帧高度（默认 480）

@@ -202,7 +202,34 @@ void RawImageBackend::punch_hole(std::uint64_t lba, std::uint64_t count) {
 bool RawImageBackend::recv_direct(std::uint64_t lba, std::size_t offset, std::size_t length, intptr_t sock_fd,
                                   std::error_code &ec) {
 #ifdef _WIN32
-    return false; // Windows 无 splice，回退 asio::read
+    // Windows 没有 splice，但可以直接 recv 到文件映射内存：socket → 映射页，
+    // 不再经过中间 vector
+    if (mapped_data_ == nullptr) {
+        return false;
+    }
+    auto *dst = static_cast<char *>(mapped_data_) + static_cast<std::size_t>(lba) * block_size_ + offset;
+    auto hSocket = static_cast<SOCKET>(sock_fd);
+    std::size_t remaining = length;
+    while (remaining > 0) {
+        const auto chunk = static_cast<int>(std::min<std::size_t>(remaining, 1u << 30));
+        const int n = ::recv(hSocket, dst, chunk, 0);
+        if (n == 0) {
+            // 对端提前关闭：不能当作成功，否则上层以为数据已收全
+            ec = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        if (n == SOCKET_ERROR) {
+            const auto err = WSAGetLastError();
+            if (err == WSAEINTR) {
+                continue;
+            }
+            ec.assign(err, std::system_category());
+            return false;
+        }
+        dst += n;
+        remaining -= static_cast<std::size_t>(n);
+    }
+    return true;
 #elif defined(__linux__)
     if (splice_pipe_[0] < 0)
         return false;

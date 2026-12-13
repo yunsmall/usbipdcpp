@@ -71,7 +71,7 @@ public:
         server.set_device(device);
         server.set_device_removed_callback(removed_callback);
 
-        // LibusbDeviceHandler 只提交传输，完成回调由这条事件线程派发
+        // LibusbUrbExecutor 只提交传输，完成回调由这条事件线程派发
         if (!start_event_loop()) {
             return std::make_error_code(std::errc::resource_unavailable_try_again);
         }

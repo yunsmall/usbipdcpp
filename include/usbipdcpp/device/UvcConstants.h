@@ -345,4 +345,118 @@ struct UvcGuid {
     }
 };
 
+/// PROBE/COMMIT 协商结构体（UVC 1.5，48 字节）
+struct UvcStreamingControl {
+    std::uint16_t bmHint = 0;
+    std::uint8_t bFormatIndex = 1;
+    std::uint8_t bFrameIndex = 1;
+    std::uint32_t dwFrameInterval = 333333;
+    std::uint16_t wKeyFrameRate = 0;
+    std::uint16_t wPFrameRate = 0;
+    std::uint16_t wCompQuality = 0;
+    std::uint16_t wCompWindowSize = 0;
+    std::uint16_t wDelay = 0;
+    std::uint32_t dwMaxVideoFrameSize = 0;
+    std::uint32_t dwMaxPayloadTransferSize = 0;
+    std::uint32_t dwClockFrequency = 27000000;
+    std::uint8_t bmFramingInfo = 0x03;
+    std::uint8_t bPreferredVersion = 1;
+    std::uint8_t bMinVersion = 1;
+    std::uint8_t bMaxVersion = 1;
+    std::uint8_t bUsage = 0;
+    std::uint8_t bBitDepthLuma = 0;
+    std::uint8_t bmSettings = 0;
+    std::uint8_t bMaxNumberOfRefFramesPlus1 = 0;
+    std::uint16_t bmRateControlModes = 0;
+    std::uint64_t bmLayoutPerStream = 0;
+
+    static constexpr std::size_t SIZE = 48;
+
+    [[nodiscard]] data_type serialize() const {
+        data_type d(SIZE, 0);
+        d[0] = static_cast<std::uint8_t>(bmHint & 0xFF);
+        d[1] = static_cast<std::uint8_t>((bmHint >> 8) & 0xFF);
+        d[2] = bFormatIndex;
+        d[3] = bFrameIndex;
+        d[4] = static_cast<std::uint8_t>(dwFrameInterval & 0xFF);
+        d[5] = static_cast<std::uint8_t>((dwFrameInterval >> 8) & 0xFF);
+        d[6] = static_cast<std::uint8_t>((dwFrameInterval >> 16) & 0xFF);
+        d[7] = static_cast<std::uint8_t>((dwFrameInterval >> 24) & 0xFF);
+        d[8] = static_cast<std::uint8_t>(wKeyFrameRate & 0xFF);
+        d[9] = static_cast<std::uint8_t>((wKeyFrameRate >> 8) & 0xFF);
+        d[10] = static_cast<std::uint8_t>(wPFrameRate & 0xFF);
+        d[11] = static_cast<std::uint8_t>((wPFrameRate >> 8) & 0xFF);
+        d[12] = static_cast<std::uint8_t>(wCompQuality & 0xFF);
+        d[13] = static_cast<std::uint8_t>((wCompQuality >> 8) & 0xFF);
+        d[14] = static_cast<std::uint8_t>(wCompWindowSize & 0xFF);
+        d[15] = static_cast<std::uint8_t>((wCompWindowSize >> 8) & 0xFF);
+        d[16] = static_cast<std::uint8_t>(wDelay & 0xFF);
+        d[17] = static_cast<std::uint8_t>((wDelay >> 8) & 0xFF);
+        d[18] = static_cast<std::uint8_t>(dwMaxVideoFrameSize & 0xFF);
+        d[19] = static_cast<std::uint8_t>((dwMaxVideoFrameSize >> 8) & 0xFF);
+        d[20] = static_cast<std::uint8_t>((dwMaxVideoFrameSize >> 16) & 0xFF);
+        d[21] = static_cast<std::uint8_t>((dwMaxVideoFrameSize >> 24) & 0xFF);
+        d[22] = static_cast<std::uint8_t>(dwMaxPayloadTransferSize & 0xFF);
+        d[23] = static_cast<std::uint8_t>((dwMaxPayloadTransferSize >> 8) & 0xFF);
+        d[24] = static_cast<std::uint8_t>((dwMaxPayloadTransferSize >> 16) & 0xFF);
+        d[25] = static_cast<std::uint8_t>((dwMaxPayloadTransferSize >> 24) & 0xFF);
+        d[26] = static_cast<std::uint8_t>(dwClockFrequency & 0xFF);
+        d[27] = static_cast<std::uint8_t>((dwClockFrequency >> 8) & 0xFF);
+        d[28] = static_cast<std::uint8_t>((dwClockFrequency >> 16) & 0xFF);
+        d[29] = static_cast<std::uint8_t>((dwClockFrequency >> 24) & 0xFF);
+        d[30] = bmFramingInfo;
+        d[31] = bPreferredVersion;
+        d[32] = bMinVersion;
+        d[33] = bMaxVersion;
+        d[34] = bUsage;
+        d[35] = bBitDepthLuma;
+        d[36] = bmSettings;
+        d[37] = bMaxNumberOfRefFramesPlus1;
+        d[38] = static_cast<std::uint8_t>(bmRateControlModes & 0xFF);
+        d[39] = static_cast<std::uint8_t>((bmRateControlModes >> 8) & 0xFF);
+        for (int i = 0; i < 8; ++i) {
+            d[40 + i] = static_cast<std::uint8_t>((bmLayoutPerStream >> (i * 8)) & 0xFF);
+        }
+        return d;
+    }
+
+    void deserialize(const std::uint8_t *data, std::size_t len) {
+        if (len < 26) {
+            return;
+        }
+        bmHint = static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+        bFormatIndex = data[2];
+        bFrameIndex = data[3];
+        dwFrameInterval = static_cast<std::uint32_t>(data[4] | (data[5] << 8) | (data[6] << 16) | (data[7] << 24));
+        wKeyFrameRate = static_cast<std::uint16_t>(data[8] | (data[9] << 8));
+        wPFrameRate = static_cast<std::uint16_t>(data[10] | (data[11] << 8));
+        wCompQuality = static_cast<std::uint16_t>(data[12] | (data[13] << 8));
+        wCompWindowSize = static_cast<std::uint16_t>(data[14] | (data[15] << 8));
+        wDelay = static_cast<std::uint16_t>(data[16] | (data[17] << 8));
+        dwMaxVideoFrameSize =
+                static_cast<std::uint32_t>(data[18] | (data[19] << 8) | (data[20] << 16) | (data[21] << 24));
+        dwMaxPayloadTransferSize =
+                static_cast<std::uint32_t>(data[22] | (data[23] << 8) | (data[24] << 16) | (data[25] << 24));
+        if (len >= 34) {
+            dwClockFrequency =
+                    static_cast<std::uint32_t>(data[26] | (data[27] << 8) | (data[28] << 16) | (data[29] << 24));
+            bmFramingInfo = data[30];
+            bPreferredVersion = data[31];
+            bMinVersion = data[32];
+            bMaxVersion = data[33];
+        }
+        if (len >= 48) {
+            bUsage = data[34];
+            bBitDepthLuma = data[35];
+            bmSettings = data[36];
+            bMaxNumberOfRefFramesPlus1 = data[37];
+            bmRateControlModes = static_cast<std::uint16_t>(data[38] | (data[39] << 8));
+            bmLayoutPerStream = 0;
+            for (int i = 0; i < 8; ++i) {
+                bmLayoutPerStream |= static_cast<std::uint64_t>(data[40 + i]) << (i * 8);
+            }
+        }
+    }
+};
+
 } // namespace usbipdcpp::device

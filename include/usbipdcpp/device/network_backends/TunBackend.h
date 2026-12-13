@@ -24,7 +24,7 @@ namespace usbipdcpp::device {
  * 网卡配置（IP/掩码/UP）需要 root 权限。Windows/macOS 不编译该文件（macOS 的
  * utun 是三层设备且无公开 TAP 接口，tuntaposx 驱动在新系统上已被禁用）
  */
-class USBIPDCPP_API TunBackend : public NetworkBackend {
+class USBIPDCPP_DEVICE_API TunBackend : public NetworkBackend {
 public:
     /**
      * @param if_name 接口名（含 %d 时内核自动分配编号，如 "usbip%d"）；创建后

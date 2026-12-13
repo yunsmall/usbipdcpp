@@ -73,6 +73,12 @@ struct TransferRequest {
     std::uint32_t start_frame = 0;
     /// 等时包数量；0 或 0xFFFFFFFF 表示非等时传输
     std::uint32_t number_of_packets = 0;
+    /// 传输层是否提供了逐包 ISO 描述符（submit_urb 的 iso_descriptors）
+    ///
+    /// USB/IP、usbredir 会给出每包的 offset/length（长度为 0 是合法包）；
+    /// raw-gadget 等只给出 URB 长度的后端不提供，桥按端点最大包长均分缓冲。
+    /// 不能用 length==0 判断“没提供”，否则合法的零长度包会被顶替成整包。
+    bool iso_descriptors_provided = false;
     std::uint32_t interval = 0;
     /// 控制传输的 setup 包；非控制传输内容无意义
     SetupPacket setup{};

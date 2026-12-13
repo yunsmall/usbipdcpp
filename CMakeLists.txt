@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(usbipdcpp VERSION 1.2.0)
+project(usbipdcpp VERSION 2.0.0)
 
 set(CMAKE_CXX_STANDARD 23)
 
@@ -90,7 +90,7 @@ option(
 )
 
 option(USBIPDCPP_BUILD_USBIP "Build USB/IP transport" ON)
-option(USBIPDCPP_BUILD_VIRTUAL_DEVICE "Build virtual device component" ON)
+option(USBIPDCPP_BUILD_DEVICE "Build endpoint-first device stack" ON)
 option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build transport-independent libusb executor component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)
 option(USBIPDCPP_BUILD_DCD "Build MCU device-controller (DCD) transport" ON)
@@ -129,6 +129,7 @@ if (USBIPDCPP_BUILD_USBREDIR AND NOT (USBREDIR_INCLUDE_DIR AND USBREDIRPARSER_LI
             "(install the usbredir development package or set USBIPDCPP_BUILD_USBREDIR=OFF)")
 endif ()
 option(USBIPDCPP_BUILD_TESTS "Build tests" ${IS_TOP_LEVEL})
+option(USBIPDCPP_BUILD_BENCHMARKS "Build throughput benchmarks (not part of ctest)" OFF)
 option(USBIPDCPP_BUILD_PYTHON_BINDINGS "Build Python bindings" OFF)
 option(USBIPDCPP_BUILD_SHARED_LIBS "Build as shared library (recommended for LGPL compliance)" ON)
 option(USBIPDCPP_INSTALL_EXAMPLES "Install example executables" OFF)
@@ -137,16 +138,33 @@ option(USBIPDCPP_FORCE_TRACK_PACKAGE "Force to track package even in Release bui
 option(USBIPDCPP_USE_PKGCONF_ASIO "Use pkgconf to find asio instead of find_package" OFF)
 # ==================== 运行期零堆配置 ====================
 # 契约：初始化/连接建立阶段允许分配；主机流量处理阶段零分配。
-# 优先级：显式 -D 单项 > 配置档 USBIPDCPP_RUNTIME_NO_HEAP > 0（无上限）。
+# 优先级：显式 -D 单项 > 配置档 USBIPDCPP_DEVICE_RUNTIME_NO_HEAP > 0（无上限）。
 # 所有预算项统一语义：0 = 不设上限/按需分配，非 0 = 预算值。
-option(USBIPDCPP_RUNTIME_NO_HEAP "Runtime zero-heap profile for MCU/DCD (init may allocate)" OFF)
+option(USBIPDCPP_DEVICE_RUNTIME_NO_HEAP "Device-model runtime zero-heap profile (DCD/DeviceHandler; init may allocate)" OFF)
 
 # 数值项：auto + OFF → 0；auto + ON → MCU 默认值；显式数字原样
 function(usbipdcpp_resolve_budget name mcu_default)
     set(value "${${name}}")
     if (value STREQUAL "auto")
-        if (USBIPDCPP_RUNTIME_NO_HEAP)
+        if (USBIPDCPP_DEVICE_RUNTIME_NO_HEAP)
             set(value "${mcu_default}")
+        else ()
+            set(value "0")
+        endif ()
+    endif ()
+    if (NOT value MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "${name} must be a non-negative integer or auto, got '${value}'")
+    endif ()
+    set(${name} "${value}" PARENT_SCOPE)
+endfunction()
+
+# 数值项：auto + OFF → 0；auto + ON → 跟随另一个预算项；显式数字原样。
+# 用于“单笔 OUT 容量必须等于单笔传输容量”这类派生关系，避免两个上限互相矛盾
+function(usbipdcpp_resolve_derived_budget name source)
+    set(value "${${name}}")
+    if (value STREQUAL "auto")
+        if (USBIPDCPP_DEVICE_RUNTIME_NO_HEAP)
+            set(value "${${source}}")
         else ()
             set(value "0")
         endif ()
@@ -161,7 +179,7 @@ endfunction()
 function(usbipdcpp_resolve_bool name off_default on_default)
     set(value "${${name}}")
     if (value STREQUAL "auto")
-        if (USBIPDCPP_RUNTIME_NO_HEAP)
+        if (USBIPDCPP_DEVICE_RUNTIME_NO_HEAP)
             set(value "${on_default}")
         else ()
             set(value "${off_default}")
@@ -185,23 +203,29 @@ set(USBIPDCPP_MAX_RNDIS_FRAMES 0 CACHE STRING
 
 # 预算项（0 = 不设上限）
 set(USBIPDCPP_TRANSFER_PAYLOAD_BYTES auto CACHE STRING
-        "Per-transfer payload budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+        "Per-transfer payload budget (0 = allocate on demand; auto = 4096 in device-runtime-no-heap)")
 set(USBIPDCPP_TRANSFER_ISO_PACKETS auto CACHE STRING
-        "ISO descriptor budget per transfer (0 = allocate on demand; auto = 8 in runtime-no-heap)")
+        "ISO descriptor budget per transfer (0 = allocate on demand; auto = 8 in device-runtime-no-heap)")
 set(USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP auto CACHE STRING
-        "1 = allocate on transfer pool exhaustion; 0 = reject (auto = 0 in runtime-no-heap)")
+        "1 = allocate on transfer pool exhaustion; 0 = reject (auto = 0 in device-runtime-no-heap)")
 set(USBIPDCPP_DCD_ENDPOINT_BYTES auto CACHE STRING
-        "Per-endpoint DCD buffer budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+        "Per-endpoint DCD buffer budget (0 = allocate on demand; auto = 4096 in device-runtime-no-heap)")
 set(USBIPDCPP_DCD_CONTROL_BYTES auto CACHE STRING
-        "EP0 control buffer budget (0 = allocate on demand; auto = 4096 in runtime-no-heap)")
+        "EP0 control buffer budget (0 = allocate on demand; auto = 4096 in device-runtime-no-heap)")
 set(USBIPDCPP_IN_REQUESTS_PER_ENDPOINT auto CACHE STRING
-        "Suspended IN requests per endpoint (0 = unbounded; auto = 8 in runtime-no-heap)")
+        "Suspended IN requests per endpoint (0 = unbounded; auto = 8 in device-runtime-no-heap)")
 set(USBIPDCPP_IN_MESSAGE_SLOTS auto CACHE STRING
-        "InMessageChannel fixed slots (0 = unbounded deque; auto = 8 in runtime-no-heap)")
+        "InMessageChannel fixed slots (0 = unbounded deque; auto = 8 in device-runtime-no-heap)")
 set(USBIPDCPP_IN_MESSAGE_BYTES auto CACHE STRING
-        "Inline bytes per message slot (required when slots > 0; auto = 1024 in runtime-no-heap)")
+        "Inline bytes per message slot (required when slots > 0; auto = 1024 in device-runtime-no-heap)")
 set(USBIPDCPP_IN_STREAM_SCRATCH_BYTES auto CACHE STRING
-        "Inline scratch for byte-stream IN responses (0 = reusable heap buffer; auto = 256 in runtime-no-heap)")
+        "Inline scratch for byte-stream IN responses (0 = reusable heap buffer; auto = 256 in device-runtime-no-heap)")
+set(USBIPDCPP_OUT_MESSAGE_SLOTS auto CACHE STRING
+        "OUT message queue fixed slots (0 = unbounded deque; auto = 8 in device-device-runtime-no-heap)")
+set(USBIPDCPP_OUT_MESSAGE_BYTES auto CACHE STRING
+        "Inline bytes per OUT message slot (required when slots > 0; auto = TRANSFER_PAYLOAD_BYTES in device-device-runtime-no-heap)")
+set(USBIPDCPP_OUT_STREAM_BYTES auto CACHE STRING
+        "Ring buffer for byte-stream OUT endpoints; must hold one OUT transfer (0 = reusable heap buffer; auto = TRANSFER_PAYLOAD_BYTES in device-device-runtime-no-heap)")
 
 usbipdcpp_resolve_budget(USBIPDCPP_TRANSFER_PAYLOAD_BYTES 4096)
 usbipdcpp_resolve_budget(USBIPDCPP_TRANSFER_ISO_PACKETS 8)
@@ -212,6 +236,10 @@ usbipdcpp_resolve_budget(USBIPDCPP_IN_REQUESTS_PER_ENDPOINT 8)
 usbipdcpp_resolve_budget(USBIPDCPP_IN_MESSAGE_SLOTS 8)
 usbipdcpp_resolve_budget(USBIPDCPP_IN_MESSAGE_BYTES 1024)
 usbipdcpp_resolve_budget(USBIPDCPP_IN_STREAM_SCRATCH_BYTES 256)
+usbipdcpp_resolve_budget(USBIPDCPP_OUT_MESSAGE_SLOTS 8)
+# OUT 的单笔容量跟随传输预算：设备模型零堆档下超过它连传输对象都分配不到
+usbipdcpp_resolve_derived_budget(USBIPDCPP_OUT_MESSAGE_BYTES USBIPDCPP_TRANSFER_PAYLOAD_BYTES)
+usbipdcpp_resolve_derived_budget(USBIPDCPP_OUT_STREAM_BYTES USBIPDCPP_TRANSFER_PAYLOAD_BYTES)
 
 if (NOT USBIPDCPP_MAX_ENDPOINTS MATCHES "^[0-9]+$" OR USBIPDCPP_MAX_ENDPOINTS LESS 1
         OR USBIPDCPP_MAX_ENDPOINTS GREATER 32)
@@ -220,20 +248,23 @@ endif ()
 if (USBIPDCPP_IN_MESSAGE_SLOTS GREATER 0 AND USBIPDCPP_IN_MESSAGE_BYTES EQUAL 0)
     message(FATAL_ERROR "USBIPDCPP_IN_MESSAGE_BYTES must be > 0 when USBIPDCPP_IN_MESSAGE_SLOTS > 0")
 endif ()
-if (USBIPDCPP_RUNTIME_NO_HEAP AND USBIPDCPP_TRANSFER_PAYLOAD_BYTES EQUAL 0)
-    message(FATAL_ERROR "runtime-no-heap profile requires USBIPDCPP_TRANSFER_PAYLOAD_BYTES > 0 (RNDIS frame capacity derives from it)")
+if (USBIPDCPP_OUT_MESSAGE_SLOTS GREATER 0 AND USBIPDCPP_OUT_MESSAGE_BYTES EQUAL 0)
+    message(FATAL_ERROR "USBIPDCPP_OUT_MESSAGE_BYTES must be > 0 when USBIPDCPP_OUT_MESSAGE_SLOTS > 0")
 endif ()
-if (USBIPDCPP_RUNTIME_NO_HEAP)
-    set(USBIPDCPP_RUNTIME_NO_HEAP_DEF 1)
+if (USBIPDCPP_DEVICE_RUNTIME_NO_HEAP AND USBIPDCPP_TRANSFER_PAYLOAD_BYTES EQUAL 0)
+    message(FATAL_ERROR "device-device-runtime-no-heap profile requires USBIPDCPP_TRANSFER_PAYLOAD_BYTES > 0 (RNDIS frame capacity derives from it)")
+endif ()
+if (USBIPDCPP_DEVICE_RUNTIME_NO_HEAP)
+    set(USBIPDCPP_DEVICE_RUNTIME_NO_HEAP_DEF 1)
 else ()
-    set(USBIPDCPP_RUNTIME_NO_HEAP_DEF 0)
+    set(USBIPDCPP_DEVICE_RUNTIME_NO_HEAP_DEF 0)
 endif ()
 # 全局堆守卫：编进一个可选的静态库，替换全局 new/delete，用来在测试/固件里
 # 证明初始化之后不再分配。默认关闭
 option(USBIPDCPP_BUILD_HEAP_GUARD "Build the optional global heap guard library" OFF)
 
-# asio 只被 USB/IP 和 usbredir 使用；core/loopback/raw-gadget/virtual_device
-# 不依赖它，全关掉时无需查找（虚拟设备的帧调度器由线程驱动，不含 asio）
+# asio 只被 USB/IP 和 usbredir 使用；core/loopback/raw-gadget/device
+# 不依赖它，全关掉时无需查找（设备栈的帧调度器由线程驱动，不含 asio）
 if (USBIPDCPP_BUILD_USBIP OR USBIPDCPP_BUILD_USBREDIR)
     if (USBIPDCPP_USE_PKGCONF_ASIO)
         find_package(PkgConfig REQUIRED)
@@ -276,20 +307,28 @@ file(GLOB USBIP_SRC_FILES CONFIGURE_DEPENDS src/transport/usbip/*.cpp)
 # 单独成库，不编进核心 USB/IP 库，也不属于传输无关的 libusb 执行器
 set(USBIP_LIBUSB_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/usbip/LibusbServer.cpp)
 list(REMOVE_ITEM USBIP_SRC_FILES ${USBIP_LIBUSB_SRC_FILES})
-file(GLOB VIRTUAL_DEVICE_SRC_FILES CONFIGURE_DEPENDS src/device/*.cpp)
-file(GLOB VIRTUAL_DEVICE_DEVICES_SRC_FILES CONFIGURE_DEPENDS src/device/devices/*.cpp)
-file(GLOB VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/storage_backends/*.cpp)
-file(GLOB VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/video_sources/*.cpp)
-file(GLOB VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sources/*.cpp)
-file(GLOB VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sinks/*.cpp)
-file(GLOB VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/network_backends/*.cpp)
+file(GLOB DEVICE_ROOT_SRC_FILES CONFIGURE_DEPENDS src/device/*.cpp)
+# 通用设备服务只依赖核心传输契约：编进核心库，设备栈与传输后端共用
+set(CORE_SHARED_DEVICE_SRC_FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/device/IsoPacer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/device/IsoSchedulerDriver.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/device/TransferScheduler.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/device/NetworkBackend.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/device/AudioInterfaces.cpp)
+list(REMOVE_ITEM DEVICE_ROOT_SRC_FILES ${CORE_SHARED_DEVICE_SRC_FILES})
+file(GLOB DEVICE_IMPL_SRC_FILES CONFIGURE_DEPENDS src/device/devices/*.cpp src/device/functions/*.cpp)
+file(GLOB DEVICE_STORAGE_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/storage_backends/*.cpp)
+file(GLOB DEVICE_VIDEO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/video_sources/*.cpp)
+file(GLOB DEVICE_AUDIO_SOURCES_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sources/*.cpp)
+file(GLOB DEVICE_AUDIO_SINKS_SRC_FILES CONFIGURE_DEPENDS src/device/audio_sinks/*.cpp)
+file(GLOB DEVICE_NETWORK_BACKENDS_SRC_FILES CONFIGURE_DEPENDS src/device/network_backends/*.cpp)
 # TunBackend 依赖 Linux 的 /dev/net/tun + TUNSETIFF ioctl（Android/termux 内核同样
 # 提供），macOS 无此接口（utun 是三层设备且无公开 TAP API），不编译
-list(FILTER VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES EXCLUDE REGEX ".*TunBackend\\.cpp$")
+list(FILTER DEVICE_NETWORK_BACKENDS_SRC_FILES EXCLUDE REGEX ".*TunBackend\\.cpp$")
 # termux 原生编译时 CMAKE_SYSTEM_NAME 是 Linux，Windows 侧 NDK 交叉编译是 Android，
 # 两者都提供 TUN；其他 UNIX 没有这套 ioctl
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
-    list(APPEND VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES
+    list(APPEND DEVICE_NETWORK_BACKENDS_SRC_FILES
             ${CMAKE_CURRENT_SOURCE_DIR}/src/device/network_backends/TunBackend.cpp)
 endif ()
 file(GLOB LIBUSB_SRC_FILES CONFIGURE_DEPENDS src/host/libusb/*.cpp)
@@ -363,7 +402,7 @@ option(USBIPDCPP_DISABLE_SIGNAL "Disable std::signal usage (platforms whose libc
 
 # 核心库：传输无关的设备模型、传输契约与抽象 handler。
 # 不依赖 asio，也不含任何 USB/IP 代码
-add_library(${PROJECT_NAME}_core ${LIB_TYPE} ${CORE_SRC_FILES} ${CORE_TRANSFER_SRC_FILES} ${CORE_HANDLER_SRC_FILES} ${UTILS_SRC_FILES})
+add_library(${PROJECT_NAME}_core ${LIB_TYPE} ${CORE_SRC_FILES} ${CORE_TRANSFER_SRC_FILES} ${CORE_HANDLER_SRC_FILES} ${UTILS_SRC_FILES} ${CORE_SHARED_DEVICE_SRC_FILES})
 set_target_properties(${PROJECT_NAME}_core PROPERTIES EXPORT_NAME core)
 if (USBIPDCPP_BUILD_SHARED_LIBS)
     target_compile_definitions(${PROJECT_NAME}_core PRIVATE USBIPDCPP_CORE_EXPORTS)
@@ -386,7 +425,7 @@ target_compile_definitions(${PROJECT_NAME}_core PUBLIC
         USBIPDCPP_MAX_CACHED_TRANSFER_BYTES=${USBIPDCPP_MAX_CACHED_TRANSFER_BYTES}
         USBIPDCPP_MAX_ENDPOINTS=${USBIPDCPP_MAX_ENDPOINTS}
         USBIPDCPP_MAX_RNDIS_FRAMES=${USBIPDCPP_MAX_RNDIS_FRAMES}
-        USBIPDCPP_RUNTIME_NO_HEAP=${USBIPDCPP_RUNTIME_NO_HEAP_DEF}
+        USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=${USBIPDCPP_DEVICE_RUNTIME_NO_HEAP_DEF}
         USBIPDCPP_TRANSFER_PAYLOAD_BYTES=${USBIPDCPP_TRANSFER_PAYLOAD_BYTES}
         USBIPDCPP_TRANSFER_ISO_PACKETS=${USBIPDCPP_TRANSFER_ISO_PACKETS}
         USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP=${USBIPDCPP_TRANSFER_POOL_ALLOW_HEAP}
@@ -395,7 +434,10 @@ target_compile_definitions(${PROJECT_NAME}_core PUBLIC
         USBIPDCPP_IN_REQUESTS_PER_ENDPOINT=${USBIPDCPP_IN_REQUESTS_PER_ENDPOINT}
         USBIPDCPP_IN_MESSAGE_SLOTS=${USBIPDCPP_IN_MESSAGE_SLOTS}
         USBIPDCPP_IN_MESSAGE_BYTES=${USBIPDCPP_IN_MESSAGE_BYTES}
-        USBIPDCPP_IN_STREAM_SCRATCH_BYTES=${USBIPDCPP_IN_STREAM_SCRATCH_BYTES})
+        USBIPDCPP_IN_STREAM_SCRATCH_BYTES=${USBIPDCPP_IN_STREAM_SCRATCH_BYTES}
+        USBIPDCPP_OUT_MESSAGE_SLOTS=${USBIPDCPP_OUT_MESSAGE_SLOTS}
+        USBIPDCPP_OUT_MESSAGE_BYTES=${USBIPDCPP_OUT_MESSAGE_BYTES}
+        USBIPDCPP_OUT_STREAM_BYTES=${USBIPDCPP_OUT_STREAM_BYTES})
 
 # 可选的全局堆守卫：替换全局 new/delete，用于在测试/固件里证明初始化之后
 # 不再分配。不链进 core（替换全局分配器会污染整个进程），需要的目标显式链接
@@ -434,6 +476,9 @@ endif ()
 # DCD 传输：MCU 设备控制器后端，硬件访问由集成方实现 DcdOps
 if (USBIPDCPP_BUILD_DCD)
     usbipdcpp_add_component(${PROJECT_NAME}_dcd dcd USBIPDCPP_DCD_EXPORTS ${DCD_SRC_FILES})
+    if (TARGET ${PROJECT_NAME}_device)
+        target_link_libraries(${PROJECT_NAME}_dcd PUBLIC ${PROJECT_NAME}_device)
+    endif ()
 endif ()
 
 # usbredir 传输：设备侧协议实现基于系统的 usbredirparser
@@ -444,19 +489,19 @@ if (USBIPDCPP_BUILD_USBREDIR)
     target_link_libraries(${PROJECT_NAME}_usbredir PRIVATE ${USBREDIRPARSER_LIBRARY})
 endif ()
 
-# 虚拟设备库：只依赖核心库（设备模型），不依赖任何传输
-if (USBIPDCPP_BUILD_VIRTUAL_DEVICE)
-    usbipdcpp_add_component(${PROJECT_NAME}_virtual_device virtual_device USBIPDCPP_EXPORTS
-            ${VIRTUAL_DEVICE_SRC_FILES}
-            ${VIRTUAL_DEVICE_DEVICES_SRC_FILES}
-            ${VIRTUAL_DEVICE_STORAGE_BACKENDS_SRC_FILES}
-            ${VIRTUAL_DEVICE_VIDEO_SOURCES_SRC_FILES}
-            ${VIRTUAL_DEVICE_AUDIO_SOURCES_SRC_FILES}
-            ${VIRTUAL_DEVICE_AUDIO_SINKS_SRC_FILES}
-            ${VIRTUAL_DEVICE_NETWORK_BACKENDS_SRC_FILES})
+# 设备栈：端点优先的设备模型，自带存储/网络/音频/视频后端实现
+if (USBIPDCPP_BUILD_DEVICE)
+    usbipdcpp_add_component(${PROJECT_NAME}_device device USBIPDCPP_DEVICE_EXPORTS
+            ${DEVICE_ROOT_SRC_FILES}
+            ${DEVICE_IMPL_SRC_FILES}
+            ${DEVICE_STORAGE_BACKENDS_SRC_FILES}
+            ${DEVICE_VIDEO_SOURCES_SRC_FILES}
+            ${DEVICE_AUDIO_SOURCES_SRC_FILES}
+            ${DEVICE_AUDIO_SINKS_SRC_FILES}
+            ${DEVICE_NETWORK_BACKENDS_SRC_FILES})
     # RawImageBackend 的 TransmitFile 零拷贝路径（asio 不再传递这两个系统库）
     if (WIN32)
-        target_link_libraries(${PROJECT_NAME}_virtual_device PRIVATE ws2_32 mswsock)
+        target_link_libraries(${PROJECT_NAME}_device PRIVATE ws2_32 mswsock)
     endif ()
 endif ()
 
@@ -497,8 +542,13 @@ if (USBIPDCPP_BUILD_TESTS)
     add_subdirectory(tests)
 endif ()
 
+# 吞吐基准（手动运行，不注册进 ctest）
+if (USBIPDCPP_BUILD_BENCHMARKS AND TARGET ${PROJECT_NAME}_dcd AND TARGET ${PROJECT_NAME}_device)
+    add_subdirectory(benchmarks)
+endif ()
+
 # Python bindings
-if (USBIPDCPP_BUILD_PYTHON_BINDINGS AND USBIPDCPP_BUILD_VIRTUAL_DEVICE)
+if (USBIPDCPP_BUILD_PYTHON_BINDINGS AND USBIPDCPP_BUILD_DEVICE)
     add_subdirectory(bindings)
 endif ()
 
@@ -519,8 +569,8 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_usbredir)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_usbredir)
     endif ()
-    if (TARGET ${PROJECT_NAME}_virtual_device)
-        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_virtual_device)
+    if (TARGET ${PROJECT_NAME}_device)
+        list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_device)
     endif ()
     if (TARGET ${PROJECT_NAME}_libusb)
         list(APPEND EXPORT_TARGETS ${PROJECT_NAME}_libusb)
@@ -565,7 +615,7 @@ if (IS_TOP_LEVEL)
                 PATTERN "LibusbServer.h" EXCLUDE
                 PATTERN "usbipdcpp_libusb.h" EXCLUDE)
     endif ()
-    if (NOT USBIPDCPP_BUILD_VIRTUAL_DEVICE)
+    if (NOT USBIPDCPP_BUILD_DEVICE)
         list(APPEND HEADER_EXCLUDE_PATTERNS PATTERN "device" EXCLUDE PATTERN "usbipdcpp_device.h" EXCLUDE)
     endif ()
     install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PROJECT_NAME}
@@ -594,8 +644,8 @@ if (IS_TOP_LEVEL)
     if (TARGET ${PROJECT_NAME}_usbredir)
         usbipdcpp_install_library(${PROJECT_NAME}_usbredir)
     endif ()
-    if (TARGET ${PROJECT_NAME}_virtual_device)
-        usbipdcpp_install_library(${PROJECT_NAME}_virtual_device)
+    if (TARGET ${PROJECT_NAME}_device)
+        usbipdcpp_install_library(${PROJECT_NAME}_device)
     endif ()
     if (TARGET ${PROJECT_NAME}_libusb)
         usbipdcpp_install_library(${PROJECT_NAME}_libusb)

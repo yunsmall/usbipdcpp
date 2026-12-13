@@ -12,9 +12,9 @@ namespace usbipdcpp::device {
 /// 音频帧消费端抽象接口
 /// 与 AudioSource（生成 PCM）对称：实现类负责接收/播放/转存 PCM 数据，
 /// UacAudioStreamingSinkHandler 把 iso OUT 收流写入 Sink
-class USBIPDCPP_API AudioSink {
+class USBIPDCPP_CORE_API AudioSink {
 public:
-    virtual ~AudioSink() = default;
+    virtual ~AudioSink();
 
     /// 返回 Sink 支持的所有格式列表
     virtual std::vector<AudioFormatInfo> supported_formats() const = 0;
@@ -28,8 +28,8 @@ public:
     /// 写入一段 PCM 数据（iso OUT 收流线程调用，实现类自行保证线程安全）
     virtual void write_pcm(const std::uint8_t *data, std::size_t size) = 0;
 
-    /// 断连/流停止时清空缓冲，保证下次连接不播放旧数据（默认空实现）
-    virtual void reset() {}
+    /// 断连/流停止时清空缓冲，保证下次连接不播放旧数据
+    virtual void reset();
 };
 
 } // namespace usbipdcpp::device

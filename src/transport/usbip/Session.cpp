@@ -12,7 +12,7 @@
 #include <spdlog/spdlog.h>
 #include <variant>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/core/Device.h"
@@ -209,8 +209,7 @@ void usbipdcpp::usbip::Session::parse_op() {
                             // USB/IP 客户端不提供总线帧时钟，等时传输需要
                             // 设备栈按数据时长模拟帧节奏
                             usbipdcpp::error_code open_ec;
-                            current_handler->set_iso_pacing(IsoPacing::Software);
-                            current_handler->on_new_connection(*this->responder(), open_ec);
+                            current_handler->start(*this->responder(), IsoPacing::Software, open_ec);
                             if (open_ec) {
                                 SPDLOG_ERROR("打开设备失败: {}", open_ec.message());
                                 open_device_failed = true;
@@ -277,7 +276,7 @@ void usbipdcpp::usbip::Session::parse_op() {
                                 ec = transferring_ec;
                             }
 
-                            // on_disconnection 和设备清理已在 receiver 中处理
+                            // stop 和设备清理已在 receiver 中处理
                         }
                     }
                     else if (cmd_transferring) {
@@ -291,7 +290,7 @@ void usbipdcpp::usbip::Session::parse_op() {
                         // 已 reset），二次清理是空指针访问
                         SPDLOG_ERROR("发送 OpRepImport 失败，断开本次连接: {}", ec.message());
                         usbipdcpp::error_code disconnect_ec;
-                        current_handler->on_disconnection(disconnect_ec);
+                        current_handler->stop(disconnect_ec);
                         // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
                         server.release_device(*current_import_device_id);
                         current_import_device_id.reset();
@@ -367,7 +366,7 @@ void usbipdcpp::usbip::Session::immediately_stop() {
 }
 
 void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferring_ec) {
-    // on_new_connection 已在 parse_op 中调用，此处不再调用
+    // start 已在 parse_op 中调用，此处不再调用
 
     error_code receiver_ec;
     error_code sender_ec;
@@ -378,7 +377,7 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
     // （join sender）就绪，不存在句柄未赋值的中间状态——若两线程句柄先后
     // 赋值，主线程可能在子线程句柄赋值前就收尾，随后才创建的子线程会把
     // 残留响应写到已关闭的 socket。
-    // 创建失败（如系统资源不足）时连接已建立（on_new_connection 已调用，
+    // 创建失败（如系统资源不足）时连接已建立（start 已调用，
     // 设备已打开/声明接口）但传输循环无法启动，走断连收尾（见 catch）：
     // 通知 handler 断连释放设备接口，把设备移回可用列表，否则设备滞留
     // using 列表，下次导入会误报"正在使用"；然后重新抛出，由 run() 的
@@ -407,7 +406,7 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
     } catch (...) {
         SPDLOG_ERROR("sender 线程创建失败，断开本次连接");
         usbipdcpp::error_code disconnect_ec;
-        current_handler->on_disconnection(disconnect_ec);
+        current_handler->stop(disconnect_ec);
         // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
         server.release_device(*current_import_device_id);
         current_import_device_id.reset();
@@ -435,15 +434,15 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
         receiver_ok = false;
     }
     if (!receiver_ok) {
-        // receiver 异常路径跳过了其收尾（on_disconnection + 设备回池），
+        // receiver 异常路径跳过了其收尾（stop + 设备回池），
         // 这里补齐，否则设备滞留 using 列表（清理逻辑与 receiver 末尾
         // 一致）。不能让它逃出 transfer_loop：sender_thread 尚未 join，
         // std::thread 析构会 std::terminate 崩溃整个进程
         usbipdcpp::error_code disconnect_ec;
         try {
-            current_handler->on_disconnection(disconnect_ec);
+            current_handler->stop(disconnect_ec);
         } catch (...) {
-            SPDLOG_ERROR("on_disconnection 异常");
+            SPDLOG_ERROR("stop 异常");
         }
         // 补齐置位与唤醒：receiver 异常退出时正常收尾的置位+notify（572-573）
         // 未执行，sender 还卡在 data_available_cv.wait 上，不置位不 notify
@@ -586,6 +585,10 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         request.number_of_packets = cmd2.number_of_packets;
                         request.interval = cmd2.interval;
                         request.setup = cmd2.setup;
+                        // USB/IP 的等时请求总带逐包描述符（protocol.cpp 已读入
+                        // transfer）；零长度包合法，不能交给桥按 max_packet 顶替
+                        request.iso_descriptors_provided =
+                                cmd2.number_of_packets != 0 && cmd2.number_of_packets != 0xFFFFFFFF;
 
                         auto ep_find_ret = current_import_device->find_ep(real_ep);
                         if (ep_find_ret.has_value()) [[likely]] {
@@ -661,17 +664,17 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                 command);
     }
     // 顺序有讲究：必须先通知设备断连，再停 sender，不能反序。
-    // handler 在 on_disconnection 被调用之前一直以为连接还在正常通信
+    // handler 在 stop 被调用之前一直以为连接还在正常通信
     // （虚拟设备会持续把数据写入队列，如虚拟串口收到的字节），
-    // on_disconnection 是"连接已断开"的通知：handler 收到后才停止写入、
+    // stop 是"连接已断开"的通知：handler 收到后才停止写入、
     // 完成自己的收尾（可能把最后一批数据入队），随后 sender 才停止、
     // 尽力把这批最后的数据发送出去（即使连接已失效，发送失败也走
     // sender 的错误退出路径，无害）。若反序先停 sender，handler 尚未
     // 收到断连通知、收尾入队的数据会被静默丢弃，虚拟设备表现为
-    // "毫无预兆地断连"。libusb 后端的 on_disconnection 会阻塞等待全部
+    // "毫无预兆地断连"。libusb 后端的 stop 会阻塞等待全部
     // 传输回调完成（cancel 后回调必触发），期间 sender 仍可能消费队列
     // 并向已失效的 socket 发送（失败即退出），这是设计允许的
-    current_handler->on_disconnection(receiver_ec);
+    current_handler->stop(receiver_ec);
     // 然后再关闭发送线程，防止先关闭了但设备因还未被通知到关闭而报错。
     // 置位必须在 swap_mutex 锁内：sender 的 455 wait 谓词在锁内检查
     // should_immediately_stop，无锁置位会让 notify 落在 sender 检查谓词
@@ -684,7 +687,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     data_available_cv.notify_all();
 
     /* 这里先标记为可用是可行的
-     * 一是设备on_disconnection需要阻塞，把自身断连需要做的事全处理掉
+     * 一是设备stop需要阻塞，把自身断连需要做的事全处理掉
      * 二是这个session马上就要析构了current_import_device的那两个变量不会重新被使用
      * 因此先标记为可用再清除这两个变量的状态
      */

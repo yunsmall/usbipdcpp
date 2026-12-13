@@ -1,12 +1,67 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <vector>
 
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
 namespace usbipdcpp::device {
+/**
+ * @brief CDC ACM 线路编码
+ */
+struct LineCoding {
+    std::uint32_t dwDTERate = 115200;
+    std::uint8_t bCharFormat = 0;
+    std::uint8_t bParityType = 0;
+    std::uint8_t bDataBits = 8;
+
+    [[nodiscard]] std::array<std::uint8_t, 7> to_bytes() const {
+        return {{static_cast<std::uint8_t>(dwDTERate & 0xFF), static_cast<std::uint8_t>((dwDTERate >> 8) & 0xFF),
+                 static_cast<std::uint8_t>((dwDTERate >> 16) & 0xFF),
+                 static_cast<std::uint8_t>((dwDTERate >> 24) & 0xFF), bCharFormat, bParityType, bDataBits}};
+    }
+
+    static LineCoding from_bytes(const std::vector<std::uint8_t> &data) {
+        LineCoding coding{};
+        if (data.size() >= 7) {
+            coding.dwDTERate = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
+            coding.bCharFormat = data[4];
+            coding.bParityType = data[5];
+            coding.bDataBits = data[6];
+        }
+        return coding;
+    }
+};
+
+/**
+ * @brief CDC ACM 控制信号状态
+ */
+struct ControlSignalState {
+    bool dtr = false;
+    bool rts = false;
+
+    [[nodiscard]] std::uint16_t to_uint16() const {
+        std::uint16_t value = 0;
+        if (dtr) {
+            value |= 0x01;
+        }
+        if (rts) {
+            value |= 0x02;
+        }
+        return value;
+    }
+
+    static ControlSignalState from_uint16(std::uint16_t value) {
+        return ControlSignalState{
+                .dtr = (value & 0x01) != 0,
+                .rts = (value & 0x02) != 0,
+        };
+    }
+};
+
 // CDC ACM 类特定描述符子类型
 enum class CdcAcmDescriptorSubtype {
     Header = 0x00,

@@ -14,7 +14,7 @@ namespace usbipdcpp::device {
 /// 收流开始时自动创建文件，每次写入后回填 RIFF 与 data 长度字段（运行期间
 /// 文件即可播放，强杀进程不会丢失头）。格式协商变化时关闭当前文件，下次
 /// 收流重新创建
-class USBIPDCPP_API WavFileSink : public AudioSink {
+class USBIPDCPP_DEVICE_API WavFileSink : public AudioSink {
 public:
     explicit WavFileSink(std::filesystem::path path);
     ~WavFileSink() override;

@@ -22,7 +22,7 @@ struct FourierHarmonic {
 /// 或逐采样点削波，幅度由调用方控制。
 /// 支持多个采样率（SET_CUR 可切换），采样率需为 8kHz 整数倍
 /// （高速等时传输下每 microframe 数据量需为整数字节）。
-class USBIPDCPP_API FourierSource : public AudioSource {
+class USBIPDCPP_DEVICE_API FourierSource : public AudioSource {
 public:
     /// @param harmonics 谐波列表（频率/幅度/相位），为空时退化为静音
     /// @param sample_rates 支持的采样率列表（Hz，默认 {48000}），首个为初始采样率

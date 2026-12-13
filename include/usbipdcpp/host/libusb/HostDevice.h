@@ -10,7 +10,7 @@
 
 #include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/host/libusb/LibusbDeviceHandlerConfig.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutorConfig.h"
 
 namespace usbipdcpp::libusb {
 
@@ -25,8 +25,8 @@ struct USBIPDCPP_LIBUSB_API HostDeviceOptions {
     bool skip_hub = true;
     /// 自定义过滤器：返回 true 表示跳过该设备
     std::function<bool(libusb_device *, const libusb_device_descriptor &)> filter;
-    /// LibusbDeviceHandler 的行为配置
-    LibusbDeviceHandlerConfig handler_config;
+    /// LibusbUrbExecutor 的行为配置
+    LibusbUrbExecutorConfig handler_config;
 };
 
 /// make_host_device 的失败原因
@@ -42,17 +42,17 @@ enum class HostDeviceError {
 };
 
 /**
- * @brief 把物理设备包装成 UsbDevice + LibusbDeviceHandler
+ * @brief 把物理设备包装成 UsbDevice + LibusbUrbExecutor
  *
  * 读取设备描述符和当前配置，构建完整的 UsbDevice 模型（接口、端点、EP0、
- * 速度、VID/PID 等），并挂上 LibusbDeviceHandler。返回的设备可以直接交给
+ * 速度、VID/PID 等），并挂上 LibusbUrbExecutor。返回的设备可以直接交给
  * 任意传输：
  * - `usbip::Server::add_device`
  * - `usbredir::Server::set_device`
  * - `raw_gadget::Gadget`
  * - `loopback::Connection`
  *
- * @note LibusbDeviceHandler 只提交传输，完成回调必须由 libusb 事件循环派发。
+ * @note LibusbUrbExecutor 只提交传输，完成回调必须由 libusb 事件循环派发。
  *       USB/IP 的 LibusbServer 自带一条事件线程；其他传输要么使用
  *       usbredir::LibusbServer（内部处理），要么调用方自己跑
  *       libusb_handle_events，否则传输永远不会完成。
@@ -70,7 +70,7 @@ USBIPDCPP_LIBUSB_API std::shared_ptr<UsbDevice> make_host_device(
  * @brief Android termux-usb 的 fd 版本
  *
  * 通过 libusb_wrap_sys_device 临时读取设备信息；之后每次客户端连接时由
- * LibusbDeviceHandler 重新 wrap。fd 的所有权仍归调用方，且必须比设备活得久。
+ * LibusbUrbExecutor 重新 wrap。fd 的所有权仍归调用方，且必须比设备活得久。
  *
  * @param fd 已打开的设备 fd
  * @param config handler 行为配置
@@ -78,7 +78,7 @@ USBIPDCPP_LIBUSB_API std::shared_ptr<UsbDevice> make_host_device(
  * @return 包装好的设备；失败返回 nullptr
  */
 USBIPDCPP_LIBUSB_API std::shared_ptr<UsbDevice> make_host_device_from_fd(
-        intptr_t fd, const LibusbDeviceHandlerConfig &config, HostDeviceError &err);
+        intptr_t fd, const LibusbUrbExecutorConfig &config, HostDeviceError &err);
 
 /**
  * @brief 按 busid（如 "1-2.3"）查找本机设备

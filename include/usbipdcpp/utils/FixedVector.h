@@ -1,14 +1,19 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <cstring>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <new>
+#include <ranges>
 #include <span>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace usbipdcpp {
 
@@ -55,9 +60,49 @@ public:
         }
     }
 
-    FixedVector(const FixedVector &other) {
-        for (const auto &value: other) {
+    /// 区间构造：超出容量的部分截断（固定容量语义，不抛异常）
+    template<std::input_iterator InputIt>
+        requires std::constructible_from<T, std::iter_reference_t<InputIt>>
+    FixedVector(InputIt first, InputIt last) {
+        for (; first != last && !full(); ++first) {
+            emplace_back(*first);
+        }
+    }
+
+    /// 从任意 range（std::vector/std::array/span 等）隐式构造，超出部分截断
+    template<typename Range>
+        requires(!std::same_as<std::remove_cvref_t<Range>, FixedVector> &&
+                 std::ranges::input_range<Range> &&
+                 std::constructible_from<T, std::ranges::range_reference_t<Range>>)
+    FixedVector(Range &&range) {
+        for (auto &&value: range) {
+            if (full()) {
+                break;
+            }
+            emplace_back(std::forward<decltype(value)>(value));
+        }
+    }
+
+    /// 同 std::vector(count, value)：超出容量截断
+    FixedVector(std::size_t count, const T &value) {
+        for (std::size_t i = 0; i < count && !full(); ++i) {
             emplace_back(value);
+        }
+    }
+
+    FixedVector(const FixedVector &other) {
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            // 零堆数据路径上的消息/传输槽都是可平凡复制的字节，逐元素构造
+            // 会把 4KB 帧的搬运压到几十 MB/s
+            if (other.size_ > 0) {
+                std::memcpy(data(), other.data(), other.size_ * sizeof(T));
+            }
+            size_ = other.size_;
+        }
+        else {
+            for (const auto &value: other) {
+                emplace_back(value);
+            }
         }
     }
 
@@ -66,17 +111,34 @@ public:
             return *this;
         }
         clear();
-        for (const auto &value: other) {
-            emplace_back(value);
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            if (other.size_ > 0) {
+                std::memcpy(data(), other.data(), other.size_ * sizeof(T));
+            }
+            size_ = other.size_;
+        }
+        else {
+            for (const auto &value: other) {
+                emplace_back(value);
+            }
         }
         return *this;
     }
 
     FixedVector(FixedVector &&other) noexcept(std::is_nothrow_move_constructible_v<T>) {
-        for (auto &value: other) {
-            emplace_back(std::move(value));
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            if (other.size_ > 0) {
+                std::memcpy(data(), other.data(), other.size_ * sizeof(T));
+            }
+            size_ = other.size_;
+            other.size_ = 0;
         }
-        other.clear();
+        else {
+            for (auto &value: other) {
+                emplace_back(std::move(value));
+            }
+            other.clear();
+        }
     }
 
     FixedVector &operator=(FixedVector &&other) noexcept(std::is_nothrow_move_assignable_v<T>) {
@@ -84,10 +146,19 @@ public:
             return *this;
         }
         clear();
-        for (auto &value: other) {
-            emplace_back(std::move(value));
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            if (other.size_ > 0) {
+                std::memcpy(data(), other.data(), other.size_ * sizeof(T));
+            }
+            size_ = other.size_;
+            other.size_ = 0;
         }
-        other.clear();
+        else {
+            for (auto &value: other) {
+                emplace_back(std::move(value));
+            }
+            other.clear();
+        }
         return *this;
     }
 
@@ -96,6 +167,11 @@ public:
     }
 
     [[nodiscard]] static constexpr std::size_t capacity() noexcept {
+        return N;
+    }
+
+    /// 容器可容纳的最大元素数（供通用序列化工具判断是否会溢出）
+    [[nodiscard]] static constexpr std::size_t capacity_limit() noexcept {
         return N;
     }
 
@@ -223,6 +299,27 @@ public:
     template<std::input_iterator InputIt>
         requires std::constructible_from<T, std::iter_reference_t<InputIt>>
     bool try_assign(InputIt first, InputIt last) {
+        // 连续区间 + 可平凡复制：直接 memcpy/memmove（RingBuffer/字节队列的
+        // 热路径都是这种，逐元素构造会把吞吐压到几十 MB/s）
+        if constexpr (std::contiguous_iterator<InputIt> && std::is_trivially_copyable_v<T>) {
+            const auto count = static_cast<std::size_t>(last - first);
+            if (count > N) {
+                return false;
+            }
+            const T *source = std::to_address(first);
+            const T *begin = data();
+            const T *end = data() + size_;
+            if (count > 0 && source >= begin && source < end) {
+                // 源在自身存储内（自赋值）：允许重叠
+                std::memmove(data(), source, count * sizeof(T));
+            }
+            else if (count > 0) {
+                std::memcpy(data(), source, count * sizeof(T));
+            }
+            size_ = count;
+            return true;
+        }
+
         // 先构造临时对象再替换：区间可能指向 *this 自己的存储（自赋值），
         // 先 clear() 会让源数据失效
         FixedVector staging;
@@ -332,5 +429,19 @@ private:
     alignas(T) std::byte storage_[sizeof(T) * N];
     std::size_t size_ = 0;
 };
+
+/// 与 std::vector 的内容比较（零堆构建的返回类型与普通构建不同，
+/// 调用方/测试需要能直接比较同一份期望数据）
+template<typename T, std::size_t N, typename U>
+    requires std::equality_comparable_with<T, U>
+bool operator==(const FixedVector<T, N> &lhs, const std::vector<U> &rhs) {
+    return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin());
+}
+
+template<typename T, std::size_t N, typename U>
+    requires std::equality_comparable_with<T, U>
+bool operator==(const std::vector<U> &lhs, const FixedVector<T, N> &rhs) {
+    return rhs == lhs;
+}
 
 } // namespace usbipdcpp

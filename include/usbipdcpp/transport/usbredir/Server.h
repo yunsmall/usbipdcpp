@@ -22,8 +22,8 @@ namespace usbipdcpp::usbredir {
  * 生命周期与线程：
  * - start() 不阻塞，内部 accept 线程等待连接；每个连接一个会话线程
  * - set_device() 必须在 start() 之前调用；设备在服务器存活期间保持有效
- * - 客户端连接建立时调用设备 handler 的 on_new_connection，断开时调用
- *   on_disconnection；同一时刻只允许一个连接
+ * - 客户端连接建立时调用设备 handler 的 start，断开时调用
+ *   stop；同一时刻只允许一个连接
  * - stop() 可重复调用；会优雅停止当前会话并等待线程退出
  *
  * 不支持的协议特性：等时（ISO）传输、bulk streams、buffered bulk receiving、
@@ -61,11 +61,11 @@ public:
     /**
      * @brief 通知服务器设备已物理移除
      *
-     * 标记设备 handler（on_device_removed）、停止当前会话
+     * 标记设备 handler（notify_device_removed）、停止当前会话
      * （trigger_session_stop），然后调用应用回调。重复调用只生效一次。
      *
      * 设备可能通过两种方式被发现：传输层自带的 hotplug 监听（如
-     * usbredir::LibusbServer），或传输错误路径（LibusbDeviceHandler 检测到
+     * usbredir::LibusbServer），或传输错误路径（LibusbUrbExecutor 检测到
      * NO_DEVICE 后由会话收尾触发）。
      *
      * @thread_safety 内部加锁，可在任意线程调用；应用回调在调用线程执行

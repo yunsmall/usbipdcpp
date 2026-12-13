@@ -30,29 +30,13 @@ class IsoSchedulerDriver;
  * "完成→重提交"循环失去总线节流会失控（实测 UAC 虚拟设备超发 158 倍）。
  * 本类用事件驱动的定时器模拟帧节奏，控制 URB 的服务时机。
  *
- * 只有需要模拟帧节奏的设备（典型如 UAC 等时流）才启用；控制/bulk/中断
- * 设备不需要任何接入代码，调度线程也不会启动（VirtualDeviceHandler 默认
- * 关闭，功能在 configure_device_handler 里按需 set_use_transfer_scheduler）。
+ * 实例由 VirtualDeviceUrbBridge 持有，只在软件节拍的会话里启动：桥在
+ * start() 时启动调度器、stop() 时停止并丢弃未完成 URB。设备类不接触本类，
+ * 也不需要任何接入代码；控制传输由桥直接处理，不经过调度器。
  *
- * 在自定义 VirtualInterfaceHandler 中的典型用法：
- *   0. 实例由 VirtualDeviceHandler 持有，软件节拍下通过
- *      device_handler->get_iso_pacer() 访问（硬件节拍下是直通实现）
- *   1. 构造时传入设备总线速度（由 VirtualDeviceHandler 从 UsbDevice 取，
- *      端点事务间隔按它推导）
- *   2. on_new_connection() 里 start()，on_disconnection() 里 stop()——
- *      stop() 丢弃未完成 URB 并停线程，重连后 start() 状态干净
- *   3. 收到 iso/bulk/interrupt URB 后按数据是否已就绪选择提交方式：
- *      - 数据已就绪（如麦克风 IN 已生成 PCM，或纯延迟响应）：
- *        submit(session, ep, type, num_iso_packets, ret_submit, data_duration)
- *        ——调度器到服务时刻直接把响应发出去
- *      - 需要 handler 处理（如扬声器 OUT 收流写 sink、bulk 数据处理）：
- *        submit(session, ep, type, data_duration, seqnum, transfer, processor)
- *        ——服务时刻回调 processor 通知 handler 开始处理
- *   4. 处理器版：processor 回调中处理数据（内存级操作，微秒级），处理完
- *      session.submit_ret_submit(...) 发响应 + on_urb_done(ep_address, seqnum)
- *      上报完成——同端点下一个 URB 等上报后才服务
- *   5. 收到 UNLINK 时 cancel(seqnum)（应答语义与内核 vudc_rx.c 一致）
- *   Control URB 不走调度器（控制请求必须快速，对齐 vudc 的 ep0）
+ * 只有需要模拟帧节奏的流量（典型如 UAC 等时流、UVC 等时流）才会真正排队；
+ * 控制/bulk/中断传输即使经由桥的软件节拍路径，也不会进入本队列，驱动线程
+ * 在队列为空时阻塞等待，不消耗 CPU。
  *
  * 调度语义：
  *   - 等时：按数据时长延迟服务——完成节奏 = 主机数据速率，等效内核
@@ -67,12 +51,12 @@ class IsoSchedulerDriver;
  * IsoSchedulerDriver 驱动：驱动线程到点调用 poll(now)，有新提交时 wake()
  * 唤醒重算 deadline。未显式安装驱动时使用内置的 ThreadIsoSchedulerDriver
  * （std::thread + condition_variable）；RTOS 应用可通过
- * VirtualDeviceHandler::set_iso_scheduler_driver 注入自己的定时器驱动。
+ * VirtualDeviceUrbBridge::set_iso_scheduler_driver 注入自己的定时器驱动。
  * 连接建立时 start()、断开时 stop()；队列空时驱动阻塞等待，新 URB 入队
  * 唤醒（对齐 vudc 的 IDLE 状态和 v_kick_timer）。session 由调用方保证存活
  * 至 stop()。
  */
-class USBIPDCPP_API TransferScheduler {
+class USBIPDCPP_CORE_API TransferScheduler {
 public:
     /**
      * @brief URB 处理回调（中断语义，vudc 帧服务）
@@ -96,8 +80,8 @@ public:
 
     /**
      * @brief 构造调度器
-     * @param speed 设备总线速度（设备级属性，由 VirtualDeviceHandler 构造时
-     * 从 UsbDevice 传入），端点事务间隔按它推导
+     * @param speed 设备总线速度（设备级属性，由 VirtualDeviceUrbBridge
+     * 构造时从 UsbDevice 传入），端点事务间隔按它推导
      */
     explicit TransferScheduler(UsbSpeed speed);
 

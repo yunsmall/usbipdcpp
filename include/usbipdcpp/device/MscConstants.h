@@ -1,8 +1,18 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace usbipdcpp::device {
+
+/** SCSI INQUIRY / VPD 返回的标识字符串。
+ *  空字符串表示使用默认值。 */
+struct MscConfig {
+    std::string vendor; // INQUIRY 8 字节厂商名
+    std::string product; // INQUIRY 16 字节产品名
+    std::string revision; // INQUIRY 4 字节版本号
+    std::string serial; // VPD 0x80 序列号
+};
 
 #pragma pack(push, 1)
 /// Command Block Wrapper：USB Mass Storage Class Bulk-Only Transport 1.0

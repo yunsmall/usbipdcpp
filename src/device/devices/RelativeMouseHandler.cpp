@@ -1,230 +1,93 @@
 #include "usbipdcpp/device/devices/RelativeMouseHandler.h"
 
+
 #include <algorithm>
+#include <chrono>
+#include <thread>
+
+#include "usbipdcpp/device/descriptors/RelativeMouseReportDescriptor.h"
 
 namespace usbipdcpp::device {
 
-RelativeMouseHandler::RelativeMouseHandler(UsbInterface &handle_interface) :
-    HidVirtualInterfaceHandler(handle_interface) {
-    // 相对坐标鼠标: 6 字节报告，5 按钮 + X/Y 16位相对移动 + 滚轮
-    // [0] 按钮 bit0-4 + 3 位填充, [1-2] X LE, [3-4] Y LE, [5] 滚轮
-    report_descriptor = {
-            0x05,
-            0x01, // Usage Page (Generic Desktop)
-            0x09,
-            0x02, // Usage (Mouse)
-            0xA1,
-            0x01, // Collection (Application)
-            0x09,
-            0x01, //   Usage (Pointer)
-            0xA1,
-            0x00, //   Collection (Physical)
+RelativeMouseHandler::RelativeMouseHandler(UsbInterface &interface) :
+    HidVirtualInterfaceHandler(interface, std::span<const std::uint8_t>(relative_mouse_report_descriptor,
+                                                           relative_mouse_report_descriptor_size)) {
+}
 
-            // 5 按钮 + 3 位填充
-            0x05,
-            0x09, //   Usage Page (Button)
-            0x19,
-            0x01, //   Usage Minimum (1)
-            0x29,
-            0x05, //   Usage Maximum (5)
-            0x15,
-            0x00, //   Logical Minimum (0)
-            0x25,
-            0x01, //   Logical Maximum (1)
-            0x95,
-            0x05, //   Report Count (5)
-            0x75,
-            0x01, //   Report Size (1)
-            0x81,
-            0x02, //   Input (Data,Var,Abs)
-
-            0x95,
-            0x01, //   Report Count (1)
-            0x75,
-            0x03, //   Report Size (3)
-            0x81,
-            0x03, //   Input (Const)
-
-            // X/Y 相对移动 16位 (-32767~32767)
-            0x05,
-            0x01, //   Usage Page (Generic Desktop)
-            0x09,
-            0x30, //   Usage (X)
-            0x09,
-            0x31, //   Usage (Y)
-            0x16,
-            0x01,
-            0x80, //   Logical Minimum (-32767)
-            0x26,
-            0xFF,
-            0x7F, //   Logical Maximum (32767)
-            0x75,
-            0x10, //   Report Size (16)
-            0x95,
-            0x02, //   Report Count (2)
-            0x81,
-            0x06, //   Input (Data,Var,Rel)
-
-            // 滚轮 (-127~127)
-            0x09,
-            0x38, //   Usage (Wheel)
-            0x15,
-            0x81, //   Logical Minimum (-127)
-            0x25,
-            0x7F, //   Logical Maximum (127)
-            0x75,
-            0x08, //   Report Size (8)
-            0x95,
-            0x01, //   Report Count (1)
-            0x81,
-            0x06, //   Input (Data,Var,Rel)
-
-            0xC0, //   End Collection (Physical)
-            0xC0, // End Collection (Application)
+UsbInterface RelativeMouseHandler::make_interface(std::uint8_t in_ep) {
+    return UsbInterface{
+            .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
+            .interface_subclass = 0x00,
+            .interface_protocol = 0x00,
+            .interface_number = 0,
+            .endpoints = {{
+                    UsbEndpoint{.address = in_ep,
+                                .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                                .max_packet_size = 8,
+                                .interval = 10},
+            }},
     };
 }
 
-void RelativeMouseHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
-    HidVirtualInterfaceHandler::on_new_connection(current_session, ec);
-
-    // 锁内置位再唤醒（与 on_disconnection 同源的标准 CV 模式）：
-    // 无锁置位会让 wait_for_client 的 CV 分支等满超时才醒来
+void RelativeMouseHandler::on_connection() {
     {
-        std::lock_guard lock(connect_mutex);
-        client_connected = true;
+        std::lock_guard lock(state_mutex_);
+        // 相对位移是增量，断连期间累计的不能在新连接后一次性补发
+        relative_data_.reset();
     }
-    client_connected.notify_all();
-    connect_cv.notify_all();
-
-    should_stop = false;
-    {
-        std::lock_guard lock(state_mutex);
-        // 相对位移/滚轮是事件增量，断连期间累计的不能在新连接后一次性补发；
-        // 按钮是设备状态，保留。last 不重置：断连期间按钮变化会在连接后上报
-        current.relative_data.reset();
-    }
-
-    // 启动发送线程，等待状态变化后发送报告
-    send_thread = std::thread([this]() {
-        while (!should_stop) {
-            std::unique_lock lock(state_mutex);
-            state_cv.wait(lock, [this]() { return !(current == last) || should_stop; });
-            if (should_stop)
-                break;
-
-            // 这里只当状态变化了才去发送报告符
-            if (current != last) [[likely]] {
-                send_report();
-                current.relative_data.reset();
-                last = current;
-            }
-        }
-    });
-}
-
-void RelativeMouseHandler::on_disconnection(error_code &ec) {
-    // 锁内置位再唤醒（标准 CV 模式）：无锁置位 + notify 会丢失唤醒，
-    // send_thread 永久睡眠导致 join 卡死（与 KeyboardHandler 同源）
-    {
-        std::lock_guard lock(state_mutex);
-        should_stop = true;
-    }
-    state_cv.notify_all();
-    if (send_thread.joinable())
-        send_thread.join();
-    client_connected = false;
-    client_connected.notify_all();
-
-    HidVirtualInterfaceHandler::on_disconnection(ec);
-}
-
-std::uint16_t RelativeMouseHandler::get_report_descriptor_size() {
-    return static_cast<std::uint16_t>(report_descriptor.size());
-}
-
-data_type RelativeMouseHandler::get_report_descriptor() {
-    return report_descriptor;
-}
-
-void RelativeMouseHandler::send_report() {
-    std::array<std::uint8_t, 6> report{};
-
-    const ButtonState &current_bs = current.button;
-    const RelativeDataState &current_rs = current.relative_data;
-
-    if (current_bs.left)
-        report[0] |= 0x01;
-    if (current_bs.right)
-        report[0] |= 0x02;
-    if (current_bs.middle)
-        report[0] |= 0x04;
-    if (current_bs.side)
-        report[0] |= 0x08;
-    if (current_bs.extra)
-        report[0] |= 0x10;
-
-    auto x = static_cast<std::uint16_t>(current_rs.dx);
-    auto y = static_cast<std::uint16_t>(current_rs.dy);
-    report[1] = x & 0xFF;
-    report[2] = (x >> 8) & 0xFF;
-    report[3] = y & 0xFF;
-    report[4] = (y >> 8) & 0xFF;
-    report[5] = static_cast<std::uint8_t>(current_rs.wheel);
-
-    send_input_report(report);
-}
-
-void RelativeMouseHandler::notify() {
-    state_cv.notify_one();
+    // 基类会按“当前报告 vs 主机上次收到的报告”决定是否补发按钮状态
+    HidVirtualInterfaceHandler::on_connection();
 }
 
 void RelativeMouseHandler::move(std::int16_t dx, std::int16_t dy) {
-    std::lock_guard lock(state_mutex);
-    // 累加钳位到 ±32767：int16 溢出会导致方向反向，
-    // 钳位到 HID 描述符 16 位 Logical Min/Max 一致，保证饱和而非回绕
-    int new_dx = std::clamp(static_cast<int>(current.relative_data.dx) + dx, -32767, 32767);
-    int new_dy = std::clamp(static_cast<int>(current.relative_data.dy) + dy, -32767, 32767);
-    current.relative_data.dx = static_cast<std::int16_t>(new_dx);
-    current.relative_data.dy = static_cast<std::int16_t>(new_dy);
-    notify();
+    {
+        std::lock_guard lock(state_mutex_);
+        // 累加钳位到 ±32767：int16 溢出会导致方向反向；钳位范围与 HID
+        // 描述符的 16 位 Logical Min/Max 一致，保证饱和而非回绕
+        relative_data_.dx = static_cast<std::int16_t>(
+                std::clamp(static_cast<int>(relative_data_.dx) + dx, -32767, 32767));
+        relative_data_.dy = static_cast<std::int16_t>(
+                std::clamp(static_cast<int>(relative_data_.dy) + dy, -32767, 32767));
+    }
+    mark_dirty();
 }
 
 void RelativeMouseHandler::set_wheel(std::int8_t delta) {
-    std::lock_guard lock(state_mutex);
-    // 同 move，累加钳位防止 int8 溢出回绕
-    int new_wheel = std::clamp(static_cast<int>(current.relative_data.wheel) + delta, -127, 127);
-    current.relative_data.wheel = static_cast<std::int8_t>(new_wheel);
-    notify();
+    {
+        std::lock_guard lock(state_mutex_);
+        // 同 move，累加钳位防止 int8 溢出回绕
+        relative_data_.wheel = static_cast<std::int8_t>(
+                std::clamp(static_cast<int>(relative_data_.wheel) + delta, -127, 127));
+    }
+    mark_dirty();
+}
+
+void RelativeMouseHandler::set_button(bool ButtonState::*field, bool pressed) {
+    {
+        std::lock_guard lock(state_mutex_);
+        button_state_.*field = pressed;
+    }
+    mark_dirty();
 }
 
 void RelativeMouseHandler::set_left_button(bool pressed) {
-    std::lock_guard lock(state_mutex);
-    current.button.left = pressed;
-    notify();
+    set_button(&ButtonState::left, pressed);
 }
 
 void RelativeMouseHandler::set_right_button(bool pressed) {
-    std::lock_guard lock(state_mutex);
-    current.button.right = pressed;
-    notify();
+    set_button(&ButtonState::right, pressed);
 }
 
 void RelativeMouseHandler::set_middle_button(bool pressed) {
-    std::lock_guard lock(state_mutex);
-    current.button.middle = pressed;
-    notify();
+    set_button(&ButtonState::middle, pressed);
 }
 
 void RelativeMouseHandler::set_side_button(bool pressed) {
-    std::lock_guard lock(state_mutex);
-    current.button.side = pressed;
-    notify();
+    set_button(&ButtonState::side, pressed);
 }
 
 void RelativeMouseHandler::set_extra_button(bool pressed) {
-    std::lock_guard lock(state_mutex);
-    current.button.extra = pressed;
-    notify();
+    set_button(&ButtonState::extra, pressed);
 }
 
 void RelativeMouseHandler::left_click(int delay_ms) {
@@ -246,28 +109,53 @@ void RelativeMouseHandler::middle_click(int delay_ms) {
 }
 
 void RelativeMouseHandler::double_click(int delay_ms) {
+    // 两次点击各占 delay_ms/2，中间间隔 delay_ms：总时长约 2*delay_ms
     left_click(delay_ms / 2);
     std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
     left_click(delay_ms / 2);
 }
 
+std::size_t RelativeMouseHandler::fill_report(std::span<std::uint8_t> buffer) {
+    // 6 字节报告，布局见 RelativeMouseReportDescriptor.h：
+    // [0] 按钮位图，[1-2] X 16 位小端，[3-4] Y 16 位小端，[5] 滚轮
+    std::array<std::uint8_t, 6> report{};
+    if (button_state_.left) {
+        report[0] |= 0x01;
+    }
+    if (button_state_.right) {
+        report[0] |= 0x02;
+    }
+    if (button_state_.middle) {
+        report[0] |= 0x04;
+    }
+    if (button_state_.side) {
+        report[0] |= 0x08;
+    }
+    if (button_state_.extra) {
+        report[0] |= 0x10;
+    }
+    const auto x = static_cast<std::uint16_t>(relative_data_.dx);
+    const auto y = static_cast<std::uint16_t>(relative_data_.dy);
+    report[1] = static_cast<std::uint8_t>(x & 0xFF);
+    report[2] = static_cast<std::uint8_t>(x >> 8);
+    report[3] = static_cast<std::uint8_t>(y & 0xFF);
+    report[4] = static_cast<std::uint8_t>(y >> 8);
+    report[5] = static_cast<std::uint8_t>(relative_data_.wheel);
+
+    const auto length = std::min(buffer.size(), report.size());
+    std::copy_n(report.begin(), length, buffer.begin());
+    relative_data_.reset();
+    return length;
+}
+
 RelativeMouseHandler::ButtonState RelativeMouseHandler::get_button_state() const {
-    std::lock_guard lock(state_mutex);
-    return current.get_button_state();
+    std::lock_guard lock(state_mutex_);
+    return button_state_;
 }
 
 RelativeMouseHandler::RelativeDataState RelativeMouseHandler::get_relative_data_state() const {
-    std::lock_guard lock(state_mutex);
-    return current.get_relative_data_state();
-}
-
-bool RelativeMouseHandler::wait_for_client(int timeout_ms) {
-    if (timeout_ms < 0) {
-        client_connected.wait(false);
-        return true;
-    }
-    std::unique_lock lock(connect_mutex);
-    return connect_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return client_connected.load(); });
+    std::lock_guard lock(state_mutex_);
+    return relative_data_;
 }
 
 } // namespace usbipdcpp::device

@@ -129,13 +129,13 @@ public:
     /**
      * @brief 把数据填入 handle（IN 应答数据准备，如虚拟设备的挂起-应答）
      *
-     * 由 InChannel 等组件的应答路径调用：缓冲里的数据经此方法写入
+     * 由需要把已就绪数据填入挂起 transfer 的适配器调用：数据经此方法写入
      * 私有 transfer（按 max_length 截断，实际填入量由 transfer 容量决定，
      * 一般等于 min(data.size(), max_length)），并更新 actual_length。
      * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
      *
      * 默认空实现返回 0：仅 libusb 等不参与挂起-应答的 op 使用（它们的数据
-     * 路径不经过 InChannel）；需要真实填充的 op（如
+     * 路径不经过虚拟设备桥）；需要真实填充的 op（如
      * GenericTransferOperator）必须 override
      *
      * @return 实际填入字节数（默认实现 0）
@@ -150,8 +150,8 @@ public:
     /**
      * @brief 同 set_transfer_data，但数据以 span 传入
      *
-     * InChannel 的消息缓冲用内联小向量（SmallVector）保存，不保证是 data_type；
-     * 走这个重载可以直接按指针拷贝，避免为每条消息构造临时 vector。
+     * 设备类或适配器用内联小向量（SmallVector）保存待发数据时，不保证是
+     * data_type；走这个重载可以直接按指针拷贝，避免为每条消息构造临时 vector。
      * 默认实现退回 data_type 版本；需要零分配的 op 应 override。
      */
     virtual std::size_t set_transfer_data(void *handle, std::span<const std::uint8_t> data,
@@ -212,6 +212,40 @@ public:
     }
 
     /**
+     * @brief 绑定直接 IN 数据源（可选能力，供设备适配器使用）
+     *
+     * 设备类通过适配器返回一段可直接发送的连续内存（通常是存储后端的
+     * mmap）时调用。绑定后该 transfer 的负载就是 memory 的前 length 字节，
+     * 发送路径优先走 send_direct()。
+     * @param handle 传输句柄
+     * @param memory 待发送的内存
+     * @param file_offset 绝对文件偏移，供 sendfile/splice 使用
+     * @param length 本次发送的字节数
+     * @return true 表示绑定成功；false 表示不支持，调用方回退普通 payload 路径
+     */
+    virtual bool bind_direct_in(void *handle, std::span<const std::uint8_t> memory, std::uint64_t file_offset,
+                                std::size_t length) {
+        (void) handle;
+        (void) memory;
+        (void) file_offset;
+        (void) length;
+        return false;
+    }
+
+    /**
+     * @brief 查询 OUT payload 是否已经由 receive_direct() 直接落位
+     *
+     * 直接接收不会把数据写进 transfer_buffer()，设备适配器据此跳过
+     * on_out 回调（此时设备类已在 receive_direct 里消费完数据）。
+     * @param handle 传输句柄
+     * @return true 表示数据已直接落位
+     */
+    [[nodiscard]] virtual bool direct_out_received(void *handle) const {
+        (void) handle;
+        return false;
+    }
+
+    /**
      * @brief 返回指定端点的 leaf TransferOperator
      *
      * 用于端点路由：路由层 op（如 VirtualDeviceTransferOperator）通过此方法
@@ -228,7 +262,7 @@ public:
  * @brief 传输对象类型约束：能把 handle 指针取回为 TransferType*
  *
  * @tparam TransferType 传输对象类型（TransferHandle 持有的具体类型，
- *          如 GenericTransfer、StorageIoTransfer）
+ *          如 GenericTransfer 或具体算子自己的传输对象）
  * @tparam FromHandleProvider 提供静态 from_handle(void *) 返回 TransferType*
  *          的类型。通常与 TransferType 相同（类型自身提供 from_handle），
  *          但也可分离：如第三方 C 类型（libusb_transfer）不能添加成员函数，

@@ -9,7 +9,7 @@
 #include <asio/ip/tcp.hpp>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 
 #include "Session.h"
 
@@ -58,8 +58,7 @@ public:
         if (session) {
             session->request_device_disconnect();
         }
-        device->handler->on_device_removed();
-        device->handler->trigger_session_stop();
+        device->handler->notify_device_removed();
 
         if (callback) {
             // 回调通常是用户在事件线程里做通知，不能让异常穿出去

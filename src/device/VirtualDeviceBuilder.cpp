@@ -4,9 +4,8 @@
 #include <limits>
 #include <system_error>
 
-#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
-#include "usbipdcpp/device/MsOsDescriptorHost.h"
-#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/core/error.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 
 namespace usbipdcpp::device {
 
@@ -64,19 +63,6 @@ std::error_code resolve_device_class(const std::vector<std::unique_ptr<VirtualFu
         }
     }
     out = declared.value_or(DeviceClassInfo{});
-    return {};
-}
-
-std::error_code check_required_features(const std::vector<std::unique_ptr<VirtualFunction>> &functions,
-                                        const VirtualDeviceHandler &handler) {
-    // 能力用接口判断，不绑定具体 handler 子类：自定义 handler 只要实现
-    // MsOsDescriptorHost 就能和内置 RNDIS 功能共存
-    const auto *ms_os_handler = dynamic_cast<const MsOsDescriptorHost *>(&handler);
-    for (const auto &function: functions) {
-        if (function->requires_feature(DeviceFeature::MsOsDescriptors) && ms_os_handler == nullptr) {
-            return make_error_code(ErrorType::DEVICE_FEATURE_UNSUPPORTED);
-        }
-    }
     return {};
 }
 
@@ -171,18 +157,20 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
         return {nullptr, ec};
     }
 
+    std::shared_ptr<DeviceHandler> core;
     if (device_handler_factory) {
-        device->handler = device_handler_factory(*device);
+        core = device_handler_factory(*device);
+        if (!core) {
+            return {nullptr, make_error_code(ErrorType::INVALID_ARG)};
+        }
+        device->handler = detail::attach_device_handler(*device, core);
     }
     else {
-        device->with_handler<MSOSSimpleVirtualDeviceHandler>();
+        core = device->with_device_handler<DeviceHandler>();
     }
-    auto handler = std::dynamic_pointer_cast<VirtualDeviceHandler>(device->handler);
+    auto handler = std::dynamic_pointer_cast<DeviceHandler>(core);
     if (!handler) {
         return {nullptr, make_error_code(ErrorType::INVALID_ARG)};
-    }
-    if (auto ec = check_required_features(functions, *handler)) {
-        return {nullptr, ec};
     }
 
     std::size_t first_interface_number = 0;

@@ -6,7 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include "usbipdcpp/host/libusb/HostDevice.h"
-#include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutor.h"
 #include "usbipdcpp/host/libusb/tools.h"
 
 using namespace usbipdcpp;
@@ -240,7 +240,7 @@ DeviceOperationResult LibusbServer::unbind_host_device(libusb_device *device) {
     // 从可用列表摘除：Server::detach_available_device 锁内摘除 + 锁外发
     // on_device_released(DeviceRemoved)（后端主动解绑与物理拔出同一语义）
     if (auto detached = server.detach_available_device(target_busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(detached->handler)) {
+        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
             // 如果接口已声明，需要释放
             if (handler->interfaces_claimed_) {
                 handler->release_and_close_device();
@@ -287,7 +287,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     {
         std::shared_lock lock(server.get_devices_mutex());
         for (const auto &dev: server.get_available_devices()) {
-            if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(dev->handler)) {
+            if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(dev->handler)) {
                 if (handler->wrapped_fd_ == fd) {
                     target_busid = dev->busid;
                     break;
@@ -299,7 +299,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     // 从可用列表摘除：锁内摘除 + 锁外发 on_device_released(DeviceRemoved)
     if (!target_busid.empty()) {
         if (auto detached = server.detach_available_device(target_busid)) {
-            if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(detached->handler)) {
+            if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
                 // 如果接口已声明，需要释放
                 if (handler->interfaces_claimed_) {
                     handler->release_and_close_device();
@@ -316,7 +316,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     {
         std::shared_lock lock(server.get_devices_mutex());
         for (const auto &entry: server.get_using_devices()) {
-            if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(entry.second->handler)) {
+            if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(entry.second->handler)) {
                 if (handler->wrapped_fd_ == fd) {
                     SPDLOG_WARN("设备正在使用中，不支持解绑 (fd={})", fd);
                     return DeviceOperationResult::DeviceInUse;
@@ -330,10 +330,10 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
 
 DeviceOperationResult LibusbServer::try_remove_dead_device(const std::string &busid) {
     // 先试可用列表：Server::detach_available_device 锁内摘除 + 锁外发通知。
-    // 与旧实现的一处差别：不再"仅当 handler 是 LibusbDeviceHandler 才移除"——
+    // 与旧实现的一处差别：不再"仅当 handler 是 LibusbUrbExecutor 才移除"——
     // 摘除即视为设备消失（残留会让 Server 一直认为它可用）
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(detached->handler)) {
+        if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
             // 设备可能未打开
             if (libusb_device_handler->native_handle) {
                 libusb_close(libusb_device_handler->native_handle);
@@ -352,7 +352,7 @@ DeviceOperationResult LibusbServer::try_remove_dead_device(const std::string &bu
     // 不在可用列表：若正在使用中则触发断连（通知由会话收尾的 release_device 发）。
     // 取 handler 与通知分两步（理由见 handle_device_left：lock 外调用
     // trigger_session_stop 的 socket 操作）
-    std::shared_ptr<AbstDeviceHandler> handler;
+    std::shared_ptr<UrbExecutor> handler;
     {
         std::lock_guard lock(server.get_devices_mutex());
         auto &server_using_devices = server.get_using_devices();
@@ -360,17 +360,15 @@ DeviceOperationResult LibusbServer::try_remove_dead_device(const std::string &bu
             handler = device->second->handler;
         }
     }
-    if (handler && std::dynamic_pointer_cast<LibusbDeviceHandler>(handler)) {
+    if (handler && std::dynamic_pointer_cast<LibusbUrbExecutor>(handler)) {
         // 设备正在使用中：不能直接 close handle / unref device——挂起的
         // libusb 传输回调持有 handler 裸指针，erase 后 handler 引用计数归零
         // 即析构，回调再访问 handler 是 use-after-free；且 session 对设备
-        // 拔出毫无感知。与 handle_device_left 的拔出路径一致：置
-        // device_removed 并触发会话停止，由 session 收尾（on_disconnection）
-        // 完成取消传输、等待回调、释放接口的完整清理，随后设备按
-        // is_device_removed() 从 using 列表移除，不会移回可用列表
-        handler->on_device_removed();
+        // 拔出毫无感知。统一调用 notify_device_removed：置移除标记并停止
+        // 会话，由 session 收尾完成取消传输、等待回调、释放接口的完整清理，
+        // 随后设备按 is_device_removed() 从 using 列表移除，不会移回可用列表
         SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", busid);
-        handler->trigger_session_stop();
+        handler->notify_device_removed();
         return DeviceOperationResult::Success;
     }
 
@@ -386,7 +384,7 @@ DeviceOperationResult LibusbServer::notify_device_removed(const std::string &bus
     // 1. 先试可用列表：Server::detach_available_device 在锁内摘除设备、在锁外
     // 发 on_device_released(DeviceRemoved)
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(detached->handler)) {
+        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
             if (handler->native_handle) {
                 libusb_close(handler->native_handle);
                 handler->native_handle = nullptr;
@@ -402,7 +400,7 @@ DeviceOperationResult LibusbServer::notify_device_removed(const std::string &bus
 
     // 2. 不在可用列表：若正在使用中则触发断连（通知由会话收尾的 release_device 发）。
     // 取 handler 与通知分两步（理由见 handle_device_left）
-    std::shared_ptr<AbstDeviceHandler> handler;
+    std::shared_ptr<UrbExecutor> handler;
     {
         std::lock_guard lock(server.get_devices_mutex());
         auto &using_devices = server.get_using_devices();
@@ -411,9 +409,8 @@ DeviceOperationResult LibusbServer::notify_device_removed(const std::string &bus
         }
     }
     if (handler) {
-        handler->on_device_removed();
         SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", busid);
-        handler->trigger_session_stop();
+        handler->notify_device_removed();
         return DeviceOperationResult::Success;
     }
 
@@ -527,7 +524,7 @@ void LibusbServer::handle_device_left(const std::string &busid) {
     // 1. 先试可用列表：Server::detach_available_device 在锁内摘除设备、在锁外
     // 发 on_device_released(DeviceRemoved)——后端不直接操作容器、也不自己发通知
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbDeviceHandler>(detached->handler)) {
+        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
             // 设备可能未打开
             if (handler->native_handle) {
                 libusb_close(handler->native_handle);
@@ -550,7 +547,7 @@ void LibusbServer::handle_device_left(const std::string &busid) {
     // 取 handler 与通知分两步：trigger_session_stop 会触碰 Session 的 socket
     // 锁，不应与设备列表锁嵌套（同 Server 的「回调在锁外发出」约定）；shared_ptr
     // 副本保证锁外调用期间 handler 不会被释放
-    std::shared_ptr<AbstDeviceHandler> handler;
+    std::shared_ptr<UrbExecutor> handler;
     {
         std::lock_guard lock(server.get_devices_mutex());
         auto &using_devices = server.get_using_devices();
@@ -559,11 +556,9 @@ void LibusbServer::handle_device_left(const std::string &busid) {
         }
     }
     if (handler) {
-        // 通过 AbstDeviceHandler 接口通知（后端无关）
-        handler->on_device_removed();
-        // 强制关闭 Session
+        // 通过 UrbExecutor 接口通知（后端无关），同时停止会话
         SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", busid);
-        handler->trigger_session_stop();
+        handler->notify_device_removed();
     }
 }
 
@@ -637,7 +632,7 @@ usbipdcpp::error_code LibusbServer::start(const asio::ip::tcp::endpoint &ep) {
             } catch (const std::exception &e) {
                 // 事件循环异常（如 libusb 内部状态损坏）后无法恢复：所有
                 // 传输回调都依赖本循环派发，循环死了 session 的断连清理
-                // （on_disconnection 等 pending 归零）会永久等待，优雅退出
+                // （stop 等 pending 归零）会永久等待，优雅退出
                 // 无从谈起。用 std::exit 快速失败是唯一安全选择（替代方案
                 // "退出线程"会让所有会话卡死，比崩溃更糟）；退出码留给
                 // 宿主进程的监控/看门狗处理
@@ -668,10 +663,10 @@ usbipdcpp::error_code LibusbServer::start(const asio::ip::tcp::endpoint &ep) {
 
 void LibusbServer::stop() {
     stop_hotplug_monitor();
-    // 顺序有讲究：server.stop()（打断 session → on_disconnection 等待
+    // 顺序有讲究：server.stop()（打断 session → stop 等待
     // libusb 传输回调）必须在事件线程停止之前——session 的断连清理依赖
     // 事件线程持续处理回调（cancel 后回调在事件线程触发，pending 计数
-    // 才能归零），先停事件线程会让 on_disconnection 永久等待。事件线程
+    // 才能归零），先停事件线程会让 stop 永久等待。事件线程
     // 在最后 interrupt + join。hotplug deregister 不等待正在执行的回调，
     // 但回调只操作 devices_mutex 保护的列表，与下方清理互斥
     server.stop();
@@ -682,7 +677,7 @@ void LibusbServer::stop() {
         auto &server_using_devices = server.get_using_devices();
         auto &server_available_devices = server.get_available_devices();
         for (auto i = server_available_devices.begin(); i != server_available_devices.end(); ++i) {
-            if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbDeviceHandler>((*i)->handler)) {
+            if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>((*i)->handler)) {
                 if (libusb_device_handler->interfaces_claimed_) {
                     libusb_device_handler->release_and_close_device();
                 }
@@ -697,7 +692,7 @@ void LibusbServer::stop() {
         for (auto using_dev_i = server_using_devices.begin(); using_dev_i != server_using_devices.end();
              ++using_dev_i) {
             if (auto libusb_device_handler =
-                        std::dynamic_pointer_cast<LibusbDeviceHandler>(using_dev_i->second->handler)) {
+                        std::dynamic_pointer_cast<LibusbUrbExecutor>(using_dev_i->second->handler)) {
                 if (libusb_device_handler->interfaces_claimed_) {
                     libusb_device_handler->release_and_close_device();
                 }

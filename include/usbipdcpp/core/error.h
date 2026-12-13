@@ -21,7 +21,7 @@ enum class ErrorType {
     // 本会话必须中止，但不代表设备被物理移除：默认的 DisconnectOnAnyError
     // 策略下任何 libusb 提交失败都会用它断连（例如客户端构造的非法请求），
     // 此时设备本身完好，会话结束后仍要放回可用列表。设备是否真的消失由
-    // AbstDeviceHandler::is_device_removed() 单独表达，libusb 后端只在
+    // UrbExecutor::is_device_removed() 单独表达，libusb 后端只在
     // LIBUSB_ERROR_NO_DEVICE / LIBUSB_TRANSFER_NO_DEVICE 时才置位
     NO_DEVICE,
     SOCKET_EOF,

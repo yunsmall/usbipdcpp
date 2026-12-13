@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <endian.h>
 #include <fcntl.h>
+#include <mutex>
 #include <pthread.h>
 #include <span>
 #include <sys/ioctl.h>
@@ -12,10 +14,11 @@
 
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
 #include "usbipdcpp/core/transfer/OutRequestSizing.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
+#include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/utils.h"
 
 // 必须在 Internal.h 之前包含：Internal.h 里的内核 ch9.h 宏会破坏
@@ -113,15 +116,19 @@ private:
     /// 设备 handler 提交完成消息用的应答接口；不对外暴露
     class Responder;
 
-    /// 一条等待完成的传输（合成 IN 请求或 EP0 控制请求）
+    /// 一条等待完成的传输（合成 IN 请求、EP0 控制请求或 OUT 请求）。
+    /// 每个端点槽位复用：worker 串行处理，同一端点同时只有一笔在途。
     struct PendingCompletion {
-        std::mutex mutex;
         std::condition_variable cv;
+        std::uint32_t id = 0;
         std::uint8_t endpoint = 0;
+        bool active = false;
         bool done = false;
         bool aborted = false;
         TransferCompletion completion;
     };
+
+    /// pending 槽位数：USB 端点地址硬上限（EP0 + 15 IN + 15 OUT）
 
     /// 一个已启用的 UDC 数据端点及其 worker
     struct EndpointRuntime {
@@ -151,10 +158,10 @@ private:
     void run_in_worker(EndpointRuntime *runtime);
     void run_out_worker(EndpointRuntime *runtime);
 
-    std::shared_ptr<PendingCompletion> register_pending(std::uint32_t id, std::uint8_t endpoint,
-                                                        const EndpointRuntime *runtime);
-    void remove_pending(std::uint32_t id);
-    bool wait_completion(const std::shared_ptr<PendingCompletion> &pending, TransferCompletion &completion);
+    PendingCompletion *register_pending(std::uint32_t id, std::uint8_t endpoint,
+                                        const EndpointRuntime *runtime);
+    void remove_pending(PendingCompletion &pending);
+    bool wait_completion(PendingCompletion &pending, TransferCompletion &completion);
     void abort_pending(const std::vector<std::uint8_t> &endpoints);
     void on_completion(TransferCompletion &&completion);
     void request_stop();
@@ -189,7 +196,9 @@ private:
     std::vector<std::uint8_t> ep0_storage_;
 
     std::mutex pending_mutex_;
-    std::unordered_map<std::uint32_t, std::shared_ptr<PendingCompletion>> pending_;
+    /// 每个端点一个固定完成槽位；字段由 pending_mutex_ 保护，cv 常驻复用。
+    /// 用 EndpointArray 按地址直接索引，不做哈希/节点分配。
+    EndpointArray<PendingCompletion> pending_slots_;
 
     std::vector<std::unique_ptr<EndpointRuntime>> endpoints_;
     std::unique_ptr<Responder> responder_;
@@ -290,8 +299,7 @@ void Gadget::Impl::start(usbipdcpp::error_code &ec) {
 
     // 先绑会话再起事件线程：事件一到达 responder 就必须已经注册到设备上
     // raw-gadget 背后是真实 UDC，等时节拍由控制器帧时钟提供
-    device_->handler->set_iso_pacing(IsoPacing::Hardware);
-    device_->handler->on_new_connection(*responder_, ec);
+    device_->handler->start(*responder_, IsoPacing::Hardware, ec);
     if (ec) {
         SPDLOG_ERROR("raw-gadget: 设备会话建立失败：{}", ec.message());
         responder_.reset();
@@ -323,14 +331,10 @@ void Gadget::Impl::stop() {
 
     if (device_ && device_->handler) {
         error_code ec;
-        device_->handler->on_disconnection(ec);
+        device_->handler->stop(ec);
     }
 
     close_device();
-    {
-        std::lock_guard lock(pending_mutex_);
-        pending_.clear();
-    }
     responder_.reset();
     current_configuration_ = 0;
     stopping_.store(false, std::memory_order_release);
@@ -441,14 +445,14 @@ void Gadget::Impl::handle_control(const usb_ctrlrequest &ctrl) {
             reinterpret_cast<const std::byte *>(out_data.data()), out_data.size());
     const auto submit_ec = submit_to_device(request, payload, false, {}, ep, {});
     if (submit_ec) {
-        remove_pending(id);
+        remove_pending(*pending);
         SPDLOG_ERROR("控制请求 0x{:02x} 处理失败：{}", setup.request, submit_ec.message());
         ep0_stall();
         return;
     }
 
     TransferCompletion completion;
-    if (!wait_completion(pending, completion)) {
+    if (!wait_completion(*pending, completion)) {
         return; // stop() 打断
     }
 
@@ -669,7 +673,7 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
     disable_cancellation();
     const UsbEndpoint endpoint = runtime->endpoint;
     const auto request_length =
-            std::max<std::uint32_t>(endpoint.max_packet_size, min_in_request_length);
+            std::max<std::uint32_t>(endpoint.max_packet_size, options_.in_request_length);
     // 数据区提前分配并作为 payload 存储交给模型：IN 数据直接写进 ioctl
     // 缓冲，EP_WRITE 时不再从中转缓冲拷贝
     std::vector<std::uint8_t> io_storage(sizeof(usb_raw_ep_io) + request_length);
@@ -701,13 +705,13 @@ void Gadget::Impl::run_in_worker(EndpointRuntime *runtime) {
                 reinterpret_cast<std::byte *>(buffer), request_length);
         const auto submit_ec = submit_to_device(request, {}, false, {}, endpoint, storage);
         if (submit_ec) {
-            remove_pending(id);
+            remove_pending(*pending);
             SPDLOG_ERROR("IN 端点 0x{:02x} 提交失败：{}", endpoint.address, submit_ec.message());
             break;
         }
 
         TransferCompletion completion;
-        if (!wait_completion(pending, completion)) {
+        if (!wait_completion(*pending, completion)) {
             if (runtime->stop.load(std::memory_order_acquire) ||
                 stopping_.load(std::memory_order_acquire)) {
                 break;
@@ -821,7 +825,7 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
                 reinterpret_cast<const std::byte *>(buffer), static_cast<std::size_t>(got));
         const auto submit_ec = submit_to_device(request, payload, true, {}, endpoint, storage);
         if (submit_ec) {
-            remove_pending(id);
+            remove_pending(*pending);
             SPDLOG_ERROR("OUT 端点 0x{:02x} 处理失败：{}", endpoint.address, submit_ec.message());
             break;
         }
@@ -830,7 +834,7 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
         // UDC ACK，这里等的是设备侧处理（ECM/RNDIS 挂起模式要到 take_frame()
         // 才应答，等待同时给主机侧背压）。完成里带下一笔请求长度提示
         TransferCompletion completion;
-        if (!wait_completion(pending, completion)) {
+        if (!wait_completion(*pending, completion)) {
             if (runtime->stop.load(std::memory_order_acquire) ||
                 stopping_.load(std::memory_order_acquire)) {
                 break;
@@ -839,7 +843,8 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
         }
 
         const auto next_length =
-                out_request_length_or_packet(completion.next_out_transfer_length, mps, max_out_request_length);
+                out_request_length_or_packet(completion.next_out_transfer_length, mps,
+                                             options_.max_out_request_length);
         if (next_length != buffer_length) {
             buffer_length = next_length;
             io_storage.resize(sizeof(usb_raw_ep_io) + buffer_length);
@@ -848,62 +853,71 @@ void Gadget::Impl::run_out_worker(EndpointRuntime *runtime) {
     }
 }
 
-std::shared_ptr<Gadget::Impl::PendingCompletion> Gadget::Impl::register_pending(std::uint32_t id,
-                                                                   std::uint8_t endpoint,
-                                                                   const EndpointRuntime *runtime) {
-    auto pending = std::make_shared<PendingCompletion>();
-    pending->endpoint = endpoint;
+Gadget::Impl::PendingCompletion *Gadget::Impl::register_pending(std::uint32_t id,
+                                                                std::uint8_t endpoint,
+                                                                const EndpointRuntime *runtime) {
     std::lock_guard lock(pending_mutex_);
     if (stopping_.load(std::memory_order_acquire) ||
         (runtime && runtime->stop.load(std::memory_order_acquire))) {
         return nullptr;
     }
-    pending_.emplace(id, pending);
-    return pending;
+    auto *slot = pending_slots_.at(endpoint);
+    if (slot == nullptr) {
+        SPDLOG_ERROR("raw-gadget: 非法端点地址 0x{:02x}", endpoint);
+        return nullptr;
+    }
+    auto &pending = *slot;
+    if (pending.active) {
+        // 每个端点同时只允许一笔在途；出现重叠说明 worker 状态机写错了
+        SPDLOG_ERROR("raw-gadget: 端点 0x{:02x} 已有在途请求", endpoint);
+        return nullptr;
+    }
+    pending.id = id;
+    pending.endpoint = endpoint;
+    pending.done = false;
+    pending.aborted = false;
+    pending.active = true;
+    return &pending;
 }
 
-void Gadget::Impl::remove_pending(std::uint32_t id) {
+void Gadget::Impl::remove_pending(PendingCompletion &pending) {
     std::lock_guard lock(pending_mutex_);
-    pending_.erase(id);
+    pending.active = false;
 }
 
-bool Gadget::Impl::wait_completion(const std::shared_ptr<PendingCompletion> &pending,
-                             TransferCompletion &completion) {
-    std::unique_lock lock(pending->mutex);
-    pending->cv.wait(lock, [&pending] { return pending->done || pending->aborted; });
-    if (!pending->done) {
+bool Gadget::Impl::wait_completion(PendingCompletion &pending, TransferCompletion &completion) {
+    std::unique_lock lock(pending_mutex_);
+    pending.cv.wait(lock, [&pending] { return pending.done || pending.aborted; });
+    pending.active = false;
+    if (!pending.done) {
         return false;
     }
-    completion = std::move(pending->completion);
+    completion = std::move(pending.completion);
     return true;
 }
 
 void Gadget::Impl::abort_pending(const std::vector<std::uint8_t> &endpoints) {
-    std::vector<std::shared_ptr<PendingCompletion>> aborted;
     std::vector<std::uint32_t> ids;
     {
         std::lock_guard lock(pending_mutex_);
-        for (auto it = pending_.begin(); it != pending_.end();) {
-            const bool match = endpoints.empty() ||
-                               std::find(endpoints.begin(), endpoints.end(), it->second->endpoint) !=
-                                       endpoints.end();
-            if (!match) {
-                ++it;
+        for (auto &pending: pending_slots_.slots()) {
+            if (!pending.active) {
                 continue;
             }
-            ids.push_back(it->first);
-            aborted.push_back(std::move(it->second));
-            it = pending_.erase(it);
+            const bool match = endpoints.empty() ||
+                               std::find(endpoints.begin(), endpoints.end(), pending.endpoint) !=
+                                       endpoints.end();
+            if (!match) {
+                continue;
+            }
+            ids.push_back(pending.id);
+            pending.aborted = true;
+            pending.active = false;
+            pending.cv.notify_all();
         }
     }
-    for (auto &pending: aborted) {
-        {
-            std::lock_guard lock(pending->mutex);
-            pending->aborted = true;
-        }
-        pending->cv.notify_all();
-    }
-    // 让设备侧把还挂在通道里的合成 IN 请求撤掉（同步取消，不会再产生完成）
+    // 让设备侧把还挂在通道里的合成 IN 请求撤掉（同步取消，不会再产生完成）。
+    // 必须在释放 pending_mutex_ 后调用：取消可能同步回到 on_completion。
     if (!ids.empty() && device_ && device_->handler) {
         for (auto id: ids) {
             device_->handler->cancel_transfer(id, 0);
@@ -912,31 +926,23 @@ void Gadget::Impl::abort_pending(const std::vector<std::uint8_t> &endpoints) {
 }
 
 void Gadget::Impl::on_completion(TransferCompletion &&completion) {
-    std::shared_ptr<PendingCompletion> pending;
-    {
-        std::lock_guard lock(pending_mutex_);
-        const auto it = pending_.find(completion.id);
-        if (it == pending_.end()) {
-            // OUT 端点没有等待者：数据阶段主机已经 ACK，状态无法再回报；
-            // 控制/IN 的完成在等待方取消后到达也走这里
-            if (completion.status != 0) {
-                SPDLOG_TRACE("丢弃无人等待的完成 id={} status={}", completion.id,
-                             static_cast<std::int32_t>(completion.status));
-            }
-            return;
+    std::lock_guard lock(pending_mutex_);
+    for (auto &pending: pending_slots_.slots()) {
+        if (!pending.active || pending.id != completion.id) {
+            continue;
         }
-        pending = it->second;
-        pending_.erase(it);
+        pending.completion = std::move(completion);
+        pending.done = true;
+        pending.active = false;
+        pending.cv.notify_one();
+        return;
     }
-    {
-        std::lock_guard lock(pending->mutex);
-        if (pending->aborted) {
-            return;
-        }
-        pending->completion = std::move(completion);
-        pending->done = true;
+    // OUT 端点没有等待者：数据阶段主机已经 ACK，状态无法再回报；
+    // 控制/IN 的完成在等待方取消后到达也走这里
+    if (completion.status != 0) {
+        SPDLOG_TRACE("丢弃无人等待的完成 id={} status={}", completion.id,
+                     static_cast<std::int32_t>(completion.status));
     }
-    pending->cv.notify_one();
 }
 
 void Gadget::Impl::request_stop() {

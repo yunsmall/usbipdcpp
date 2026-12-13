@@ -219,4 +219,24 @@ static_assert(sizeof(AsEpGeneralDesc) == AS_EP_DESC_GENERAL_LEN, "EP_GENERAL 端
 // ==================== UAC 版本 ====================
 constexpr std::uint16_t UAC_BCD_1_00 = 0x0100;
 
+/**
+ * @brief UAC 设备配置：AudioControl 拓扑与 Feature Unit 行为
+ */
+struct UacDeviceConfig {
+    /// 输入终端类型。默认麦克风；扬声器方向传 TT_USB_STREAMING
+    std::uint16_t input_terminal_type = ITT_MICROPHONE;
+    /// 输出终端类型（仅扬声器方向使用）
+    std::uint16_t output_terminal_type = ITT_SPEAKER;
+    /// 声道数（1 或 2）。0 表示从 AudioSource/AudioSink 推断
+    std::uint8_t channels = 0;
+    /// Feature Unit 是否提供静音控制
+    bool feature_unit_mute = true;
+    /// Feature Unit 是否提供音量控制
+    bool feature_unit_volume = true;
+    /// 音量范围下限（1/256 dB 单位，默认 -42dB）
+    std::int16_t volume_min_db256 = -0x2A00;
+    /// 音量范围上限（1/256 dB 单位，默认 0dB）
+    std::int16_t volume_max_db256 = 0;
+};
+
 } // namespace usbipdcpp::device

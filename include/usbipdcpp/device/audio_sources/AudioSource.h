@@ -22,9 +22,9 @@ struct AudioChunk {
 
 /// 音频帧源抽象接口
 /// 实现类负责生成/读取 PCM 数据，UacHandler 负责打包成 UAC 协议发送
-class USBIPDCPP_API AudioSource {
+class USBIPDCPP_CORE_API AudioSource {
 public:
-    virtual ~AudioSource() = default;
+    virtual ~AudioSource();
 
     /// 返回源支持的所有格式列表
     virtual std::vector<AudioFormatInfo> supported_formats() const = 0;

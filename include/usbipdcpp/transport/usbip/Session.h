@@ -19,7 +19,7 @@
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 
 namespace usbipdcpp {
-class AbstDeviceHandler;
+class UrbExecutor;
 }
 
 namespace usbipdcpp::usbip {
@@ -86,7 +86,7 @@ public:
 
     /**
      * @brief 置停止标志位，shutdown + cancel 打断挂起的阻塞读，并唤醒 sender 线程。
-     * 仅供 Server 停止流程、AbstDeviceHandler::trigger_session_stop 和语言绑定调用。
+     * 仅供 Server 停止流程、UrbExecutor::trigger_session_stop 和语言绑定调用。
      * 内部不会关闭线程，只会通知线程关闭
      */
     void immediately_stop();
@@ -169,7 +169,7 @@ private:
     //传输过程中不允许为空，传输过程中禁止任何写入。不允许在非网络线程读，除非加锁
     std::shared_ptr<UsbDevice> current_import_device = nullptr;
     //直接持有 handler，避免通过 device 中转
-    std::shared_ptr<AbstDeviceHandler> current_handler = nullptr;
+    std::shared_ptr<UrbExecutor> current_handler = nullptr;
     //上面变量的值的锁
     std::shared_mutex current_import_device_data_mutex;
 

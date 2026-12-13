@@ -16,6 +16,20 @@ struct GadgetOptions {
     UdcOptions udc{};
     /// 配置后向 UDC 声明的取电电流；与配置描述符的 bMaxPower 保持一致
     std::uint16_t max_power_ma = 500;
+    /**
+     * @brief 每个 IN 端点 worker 的单笔请求长度（字节）
+     *
+     * 一次 EP_WRITE 尽量发满这个长度，减少每包一次完成等待和线程唤醒；
+     * 0 = 按端点包长。上限受端点可用缓冲和主机 URB 长度约束。
+     */
+    std::uint32_t in_request_length = 16 * 1024;
+    /**
+     * @brief 单笔 OUT 请求的长度上限（字节）
+     *
+     * 设备类给出 next_out_transfer_length 提示时，实际请求长度会向下对齐到
+     * 端点包长并 capped 到这个上限；没有提示时仍按一个包处理。
+     */
+    std::uint32_t max_out_request_length = 64 * 1024;
 };
 
 /**

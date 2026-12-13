@@ -2,7 +2,7 @@
 
 #include <utility>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 
 namespace usbipdcpp::loopback {
 
@@ -46,8 +46,7 @@ void Connection::start(usbipdcpp::error_code &ec) {
     stop_requested_.store(false, std::memory_order_release);
     usbipdcpp::error_code connect_ec;
     // 回环没有总线帧时钟，等时传输需要软件模拟帧节奏
-    device_->handler->set_iso_pacing(IsoPacing::Software);
-    device_->handler->on_new_connection(*responder_, connect_ec);
+    device_->handler->start(*responder_, IsoPacing::Software, connect_ec);
     if (connect_ec) {
         ec = connect_ec;
         return;
@@ -61,8 +60,8 @@ void Connection::stop() {
     }
     if (device_ && device_->handler) {
         usbipdcpp::error_code ec;
-        // on_disconnection 返回后设备保证不再提交完成（TransferResponder 契约）
-        device_->handler->on_disconnection(ec);
+        // stop 返回后设备保证不再提交完成（TransferResponder 契约）
+        device_->handler->stop(ec);
     }
 }
 

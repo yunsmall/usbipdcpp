@@ -1,21 +1,21 @@
 #pragma once
 
+// HID 游戏手柄：16 按钮 + D-pad + 4 模拟轴，支持中断 OUT/SET_REPORT 震动。
+
 #include <array>
 #include <atomic>
-#include <condition_variable>
-#include <cstddef>
 #include <cstdint>
-#include <mutex>
-#include <span>
-#include <thread>
+#include <initializer_list>
 #include <vector>
 
-#include "usbipdcpp/device/HidVirtualInterfaceHandler.h"
+#include "usbipdcpp/Export.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/devices/HidVirtualInterfaceHandler.h"
 
 namespace usbipdcpp::device {
 
 /**
- * @brief USB HID 游戏手柄虚拟设备处理器
+ * @brief HID 游戏手柄
  *
  * 标准手柄布局：16 按钮 + D-pad + 4 模拟轴（X/Y/Z/Rz）。
  * 报告格式（11 字节）：
@@ -25,19 +25,24 @@ namespace usbipdcpp::device {
  *   [5-6]  Y 轴（int16 LE）
  *   [7-8]  Z 轴（int16 LE）
  *   [9-10] Rz 轴（int16 LE）
+ *
+ * 震动/力反馈手柄通过中断 OUT 端点或控制 SET_REPORT 下发左右马达强度
+ * （0-255），两条路径共用同一套解析。
  */
-class USBIPDCPP_API GamepadHandler : public HidVirtualInterfaceHandler {
+class USBIPDCPP_DEVICE_API GamepadHandler : public HidVirtualInterfaceHandler {
 public:
-    static constexpr uint8_t NUM_BUTTONS = 16;
-    static constexpr uint8_t NUM_AXES = 4;
+    static constexpr std::uint8_t NUM_BUTTONS = 16;
+    static constexpr std::uint8_t NUM_AXES = 4;
     static constexpr std::size_t REPORT_SIZE = 2 + 1 + NUM_AXES * 2; // 11 字节
-    static constexpr std::size_t OUTPUT_REPORT_SIZE = 2; // 左/右震动马达强度（0-255）
-    static constexpr int16_t AXIS_MIN = -32768;
-    static constexpr int16_t AXIS_MAX = 32767;
-    static constexpr int16_t AXIS_CENTER = 0;
+    static constexpr std::size_t OUTPUT_REPORT_SIZE = 2;             // 左/右马达强度 0-255
+    static constexpr std::int16_t AXIS_MIN = -32768;
+    static constexpr std::int16_t AXIS_MAX = 32767;
+    static constexpr std::int16_t AXIS_CENTER = 0;
 
-    /// D-pad 方向
-    enum class HatDirection : uint8_t {
+    /**
+     * @brief D-pad 方向
+     */
+    enum class HatDirection : std::uint8_t {
         North = 0,
         NorthEast = 1,
         East = 2,
@@ -49,118 +54,138 @@ public:
         Center = 0x0F,
     };
 
-    explicit GamepadHandler(UsbInterface &handle_interface);
-    ~GamepadHandler() override = default;
+    /**
+     * @brief 构造函数
+     * @param interface 包含中断 IN 端点（可选中断 OUT 端点）的 USB 接口
+     */
+    explicit GamepadHandler(UsbInterface &interface);
 
     /**
      * @brief 创建标准的 HID 游戏手柄接口（描述符模板，未绑定 handler）
      *
      * 接口定义：HID 类（03/00/00），一个中断 IN 端点；传了 out_ep 时再
-     * 带一个中断 OUT 端点。市面上的震动/力反馈手柄通常用中断 OUT 下发
-     * 马达强度（输出频繁，不适合走控制 SET_REPORT）；普通无输出报告
-     * 的手柄不需要 OUT 端点。
+     * 带一个中断 OUT 端点。震动/力反馈手柄通常用中断 OUT 下发马达强度
+     * （输出频繁，不适合走控制 SET_REPORT）；普通无输出报告的手柄不需要
+     * OUT 端点。
      * @param in_ep 中断 IN 端点地址（设备→主机，手柄报告）
      * @param out_ep 中断 OUT 端点地址（主机→设备，震动输出报告）；0 = 不带
      * @return 未绑定 handler 的 UsbInterface
      */
-    static UsbInterface make_interface(std::uint8_t in_ep, std::uint8_t out_ep = 0) {
-        std::vector<UsbEndpoint> endpoints{
-                UsbEndpoint{.address = in_ep,
-                            .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
-                            .max_packet_size = 16, // 11 字节报告 + 对齐余量
-                            .interval = 8}};
-        if (out_ep != 0) {
-            endpoints.push_back(UsbEndpoint{
-                    .address = out_ep,
-                    .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
-                    .max_packet_size = 8, // 2 字节震动报告 + 对齐余量
-                    .interval = 8});
-        }
-        UsbInterface i{
-                .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
-                .interface_subclass = 0x00,
-                .interface_protocol = 0x00,
-                .endpoints = {std::move(endpoints)},
-        };
-        return i;
-    }
+    static UsbInterface make_interface(std::uint8_t in_ep = 0x81, std::uint8_t out_ep = 0);
 
-    // ========== HidVirtualInterfaceHandler 接口实现 ==========
+    /**
+     * @brief 设置按钮状态
+     * @param index 按钮索引（0..15）
+     * @param pressed true=按下，false=释放
+     */
+    void set_button(std::uint8_t index, bool pressed);
 
-    void on_new_connection(TransferResponder &current_session, error_code &ec) override;
-    void on_disconnection(error_code &ec) override;
+    /**
+     * @brief 查询按钮是否按下
+     * @param index 按钮索引（0..15）
+     * @return 是否按下；索引越界返回 false
+     */
+    bool get_button(std::uint8_t index) const;
 
-    std::uint16_t get_report_descriptor_size() override;
-    data_type get_report_descriptor() override;
-    data_type request_get_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
-                                 std::uint32_t *p_status) override;
-    void request_set_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length, const data_type &data,
-                            std::uint32_t *p_status) override;
+    /**
+     * @brief 按下一组按钮，其余全部释放
+     * @param indices 按钮索引列表
+     */
+    void press_buttons(std::initializer_list<std::uint8_t> indices);
 
-    /// 中断 OUT 输出报告：主机经 OUT 端点下发震动强度时调用（有 OUT 端点时）
-    void on_output_report_received(std::span<const std::uint8_t> data) override;
-
-    /// 当前左/右马达强度（0-255，主机最近一次 Output report 的值）
-    [[nodiscard]] std::uint8_t get_rumble_left() const {
-        return rumble_left_.load();
-    }
-    [[nodiscard]] std::uint8_t get_rumble_right() const {
-        return rumble_right_.load();
-    }
-
-    // ========== 按钮 API ==========
-
-    /// 设置按钮状态（0~15）
-    void set_button(uint8_t index, bool pressed);
-    bool get_button(uint8_t index) const;
-
-    /// 按下一组按钮，其余全部释放
-    void press_buttons(std::initializer_list<uint8_t> indices);
-
-    /// 释放所有按钮
+    /**
+     * @brief 释放所有按钮
+     */
     void release_all_buttons();
 
-    // ========== D-pad API ==========
-
+    /**
+     * @brief 设置 D-pad 方向
+     * @param dir 方向
+     */
     void set_hat(HatDirection dir);
+
+    /**
+     * @brief 当前 D-pad 方向
+     * @return 方向
+     */
     HatDirection get_hat() const;
 
-    // ========== 模拟轴 API ==========
+    /**
+     * @brief 设置模拟轴值
+     * @param index 轴索引（0=X、1=Y、2=Z、3=Rz）
+     * @param value 轴值（AXIS_MIN..AXIS_MAX，中心 0）
+     */
+    void set_axis(std::uint8_t index, std::int16_t value);
 
-    /// 设置轴值（0=X, 1=Y, 2=Z, 3=Rz），范围 AXIS_MIN~AXIS_MAX，中心为 0
-    void set_axis(uint8_t index, int16_t value);
-    int16_t get_axis(uint8_t index) const;
+    /**
+     * @brief 读取模拟轴值
+     * @param index 轴索引
+     * @return 轴值；索引越界返回 0
+     */
+    std::int16_t get_axis(std::uint8_t index) const;
 
-    /// 等待客户端连接
-    bool wait_for_client(int timeout_ms = -1);
+    /**
+     * @brief 当前左马达强度（0-255）
+     * @return 主机最近一次 Output report 的值
+     */
+    [[nodiscard]] std::uint8_t get_rumble_left() const {
+        return rumble_left_.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief 当前右马达强度（0-255）
+     * @return 主机最近一次 Output report 的值
+     */
+    [[nodiscard]] std::uint8_t get_rumble_right() const {
+        return rumble_right_.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief 中断 OUT 输出报告
+     * @param address 端点地址
+     * @param data 输出报告（左/右马达强度）
+     */
+    void on_out(std::uint8_t address, std::span<const std::uint8_t> data) override;
+
+    /**
+     * @brief 处理控制 GET_REPORT
+     * @param report_type 报告类型（1=Input，2=Output）
+     * @param report_id 报告 ID（手柄没有 Report ID，只接受 0）
+     * @param buffer 输出缓冲
+     * @return 报告字节数；不支持的类型/ID 返回 0（上层 STALL）
+     */
+    std::size_t on_get_report(std::uint8_t report_type, std::uint8_t report_id,
+                              std::span<std::uint8_t> buffer) override;
+
+    /**
+     * @brief 是否可接收主机 OUT 数据
+     * @param address 端点地址
+     * @return 有 OUT 端点且地址匹配时返回 true
+     */
+    [[nodiscard]] bool can_receive(std::uint8_t address, std::size_t length) const override;
+
+    /**
+     * @brief 新会话建立：按钮/轴是设备状态，立即上报当前状态
+     */
+    void on_connection() override;
+
+protected:
+    std::size_t fill_report(std::span<std::uint8_t> buffer) override;
+    void on_output_report(std::span<const std::uint8_t> data) override;
 
 private:
     struct GamepadState {
-        uint16_t buttons = 0;
-        uint8_t hat = static_cast<uint8_t>(HatDirection::Center);
-        std::array<int16_t, NUM_AXES> axes{};
+        std::uint16_t buttons = 0;
+        std::uint8_t hat = static_cast<std::uint8_t>(HatDirection::Center);
+        std::array<std::int16_t, NUM_AXES> axes{};
 
         bool operator==(const GamepadState &) const = default;
     };
 
-    data_type report_descriptor_;
-
-    // 主机下发的震动强度：控制 SET_REPORT 和中断 OUT 两条路径共用
+    GamepadState state_;
+    std::uint8_t out_ep_ = 0;
     std::atomic<std::uint8_t> rumble_left_{0};
     std::atomic<std::uint8_t> rumble_right_{0};
-
-    void apply_output_report(const std::uint8_t *data, std::size_t size);
-
-    GamepadState current_state_;
-    GamepadState last_state_;
-    mutable std::mutex state_mutex_;
-    std::condition_variable state_cv_;
-
-    std::thread send_thread_;
-    std::atomic_bool should_stop_{false};
-    std::atomic_bool client_connected_{false};
-    mutable std::mutex client_connect_mutex_;
-    std::condition_variable client_connect_cv_;
 };
 
 } // namespace usbipdcpp::device

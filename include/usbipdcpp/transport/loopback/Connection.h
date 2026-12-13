@@ -52,7 +52,7 @@ public:
     void set_completion_handler(CompletionHandler handler);
 
     /**
-     * @brief 建立设备会话：调用设备 handler 的 on_new_connection
+     * @brief 建立设备会话：调用设备 handler 的 start
      * @param ec 设备返回的错误；失败时不进入 started 状态
      */
     void start(usbipdcpp::error_code &ec);
@@ -60,7 +60,7 @@ public:
     /**
      * @brief 断开设备会话并等待设备侧清理完成
      *
-     * 调用 handler->on_disconnection；返回后设备不得再提交完成（TransferResponder
+     * 调用 handler->stop；返回后设备不得再提交完成（TransferResponder
      * 的契约）。可重复调用；stop 后可以再次 start（模拟重连）。
      */
     void stop();
@@ -78,16 +78,11 @@ public:
     }
 
     /**
-     * @brief 提交一条 URB（payload 由 source 提供，调用返回前读完）
-     * @param request 请求描述
-     * @param source 本次请求的字节源；本函数返回后 source 不再被引用
-     * @return 设备处理返回的错误；端点不存在时会投递一条 ENOENT 完成并返回空
-     */
-    /**
      * @brief 提交一条 URB（payload 在内存里）
      * @param request 请求描述
      * @param payload OUT 方向的 payload；IN 方向为空
      * @param iso_descriptors 等时包描述符
+     * @return 设备处理返回的错误；端点不存在时会投递一条 ENOENT 完成并返回空
      */
     usbipdcpp::error_code submit_urb(const TransferRequest &request, std::span<const std::byte> payload,
                                      std::span<const IsoPacketDescriptor> iso_descriptors = {});

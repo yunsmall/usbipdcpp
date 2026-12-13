@@ -1,86 +1,57 @@
 #include "usbipdcpp/device/devices/AbsoluteMouseHandler.h"
 
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <random>
+#include <thread>
+
+#include "usbipdcpp/device/descriptors/AbsoluteMouseReportDescriptor.h"
 
 namespace usbipdcpp::device {
-AbsoluteMouseHandler::AbsoluteMouseHandler(UsbInterface &handle_interface, int screen_width,
-                                           int screen_height) :
-    HidVirtualInterfaceHandler(handle_interface), screen_x2_(screen_width), screen_y2_(screen_height),
-    screen_width_(screen_width), screen_height_(screen_height) {
-    // 绝对坐标模式的报告描述符（6字节报告）
-    report_descriptor_ = {
-            // Usage Page (Generic Desktop)
-            0x05, 0x01,
-            // Usage (Mouse)
-            0x09, 0x02,
-            // Collection (Application)
-            0xA1, 0x01,
-            // Usage (Pointer)
-            0x09, 0x01,
-            // Collection (Physical)
-            0xA1, 0x00,
 
-            // 按钮 (3个按键)
-            0x05,
-            0x09, // Usage Page (Button)
-            0x19,
-            0x01, // Usage Minimum (Button 1)
-            0x29,
-            0x03, // Usage Maximum (Button 3)
-            0x15,
-            0x00, // Logical Minimum (0)
-            0x25,
-            0x01, // Logical Maximum (1)
-            0x95,
-            0x03, // Report Count (3)
-            0x75,
-            0x01, // Report Size (1)
-            0x81,
-            0x02, // Input (Data,Var,Abs)
+AbsoluteMouseHandler::AbsoluteMouseHandler(UsbInterface &interface, int screen_width, int screen_height) :
+    HidVirtualInterfaceHandler(interface, std::span<const std::uint8_t>(absolute_mouse_report_descriptor,
+                                                            absolute_mouse_report_descriptor_size)),
+    screen_x2_(screen_width), screen_y2_(screen_height), screen_width_(screen_width),
+    screen_height_(screen_height) {
+}
 
-            // 填充 (5 bits)
-            0x95, 0x05, 0x81, 0x03,
+AbsoluteMouseHandler::~AbsoluteMouseHandler() = default;
 
-            // X/Y 绝对坐标
-            0x05,
-            0x01, // Usage Page (Generic Desktop)
-            0x09,
-            0x30, // Usage (X)
-            0x09,
-            0x31, // Usage (Y)
-            0x16, 0x00,
-            0x00, // Logical Minimum (0)
-            0x26, 0xFF,
-            0x7F, // Logical Maximum (32767)
-            0x75,
-            0x10, // Report Size (16)
-            0x95,
-            0x02, // Report Count (2)
-            0x81,
-            0x02, // Input (Data,Var,Abs)
-
-            // 滚轮
-            0x09,
-            0x38, // Usage (Wheel)
-            0x15,
-            0x81, // Logical Minimum (-127)
-            0x25,
-            0x7F, // Logical Maximum (127)
-            0x75,
-            0x08, // Report Size (8)
-            0x95,
-            0x01, // Report Count (1)
-            0x81,
-            0x06, // Input (Data,Var,Rel)
-
-            0xC0, // End Collection (Physical)
-            0xC0, // End Collection (Application)
+UsbInterface AbsoluteMouseHandler::make_interface(std::uint8_t in_ep) {
+    return UsbInterface{
+            .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
+            .interface_subclass = 0x00,
+            .interface_protocol = 0x00,
+            .interface_number = 0,
+            .endpoints = {{
+                    UsbEndpoint{.address = in_ep,
+                                .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                                .max_packet_size = 8,
+                                .interval = 1},
+            }},
     };
 }
 
+void AbsoluteMouseHandler::on_connection() {
+    HidVirtualInterfaceHandler::on_connection();
+    // 新连接重新放行用户线程的移动循环（move/humanized_move 在连接期间查
+    // stop_motion_，断连时能及时退出）。断开后立刻重连时旧移动线程可能还没
+    // 看到停止标志、继续操作新连接——这是可接受行为：绝对坐标与连接无关，
+    // 旧循环写入的位置对新会话同样有效
+    stop_motion_.store(false, std::memory_order_release);
+}
+
+void AbsoluteMouseHandler::on_disconnection() {
+    // 通知移动循环退出，避免断连后线程还在 sleep 并写状态
+    stop_motion_.store(true, std::memory_order_release);
+    HidVirtualInterfaceHandler::on_disconnection();
+}
+
 void AbsoluteMouseHandler::set_screen_size(int width, int height) {
+    std::lock_guard lock(state_mutex_);
     screen_x2_ = screen_x1_ + width;
     screen_y2_ = screen_y1_ + height;
     screen_width_ = width;
@@ -88,6 +59,7 @@ void AbsoluteMouseHandler::set_screen_size(int width, int height) {
 }
 
 void AbsoluteMouseHandler::set_screen_bounds(int x1, int y1, int x2, int y2) {
+    std::lock_guard lock(state_mutex_);
     screen_x1_ = x1;
     screen_y1_ = y1;
     screen_x2_ = x2;
@@ -97,244 +69,189 @@ void AbsoluteMouseHandler::set_screen_bounds(int x1, int y1, int x2, int y2) {
 }
 
 int AbsoluteMouseHandler::get_screen_width() const {
+    std::lock_guard lock(state_mutex_);
     return screen_width_;
 }
+
 int AbsoluteMouseHandler::get_screen_height() const {
+    std::lock_guard lock(state_mutex_);
     return screen_height_;
 }
+
 int AbsoluteMouseHandler::get_screen_x1() const {
+    std::lock_guard lock(state_mutex_);
     return screen_x1_;
 }
+
 int AbsoluteMouseHandler::get_screen_y1() const {
+    std::lock_guard lock(state_mutex_);
     return screen_y1_;
 }
+
 int AbsoluteMouseHandler::get_screen_x2() const {
+    std::lock_guard lock(state_mutex_);
     return screen_x2_;
 }
+
 int AbsoluteMouseHandler::get_screen_y2() const {
+    std::lock_guard lock(state_mutex_);
     return screen_y2_;
 }
 
 std::pair<std::int16_t, std::int16_t> AbsoluteMouseHandler::screen_to_hid(int screen_x, int screen_y) const {
-    double relative_x = static_cast<double>(screen_x - screen_x1_);
-    double relative_y = static_cast<double>(screen_y - screen_y1_);
-    double hid_x_double = relative_x * HID_MAX / screen_width_;
-    double hid_y_double = relative_y * HID_MAX / screen_height_;
-    int hid_x_int = std::clamp(static_cast<int>(std::round(hid_x_double)), 0, static_cast<int>(HID_MAX));
-    int hid_y_int = std::clamp(static_cast<int>(std::round(hid_y_double)), 0, static_cast<int>(HID_MAX));
+    std::lock_guard lock(state_mutex_);
+    // 屏幕坐标先减去屏幕左上角，再线性缩放到 HID 的 0..32767（描述符的
+    // Logical Maximum），四舍五入并钳位，避免越界值溢出 16 位有符号
+    const double relative_x = static_cast<double>(screen_x - screen_x1_);
+    const double relative_y = static_cast<double>(screen_y - screen_y1_);
+    const double hid_x_double = relative_x * HID_MAX / screen_width_;
+    const double hid_y_double = relative_y * HID_MAX / screen_height_;
+    const int hid_x_int = std::clamp(static_cast<int>(std::round(hid_x_double)), 0, static_cast<int>(HID_MAX));
+    const int hid_y_int = std::clamp(static_cast<int>(std::round(hid_y_double)), 0, static_cast<int>(HID_MAX));
     return {static_cast<std::int16_t>(hid_x_int), static_cast<std::int16_t>(hid_y_int)};
 }
 
 std::pair<int, int> AbsoluteMouseHandler::hid_to_screen(std::int16_t hid_x, std::int16_t hid_y) const {
-    double screen_x_double = static_cast<double>(hid_x) * screen_width_ / HID_MAX;
-    double screen_y_double = static_cast<double>(hid_y) * screen_height_ / HID_MAX;
-    int screen_x = static_cast<int>(std::round(screen_x_double)) + screen_x1_;
-    int screen_y = static_cast<int>(std::round(screen_y_double)) + screen_y1_;
-    return {screen_x, screen_y};
+    std::lock_guard lock(state_mutex_);
+    const double screen_x_double = static_cast<double>(hid_x) * screen_width_ / HID_MAX;
+    const double screen_y_double = static_cast<double>(hid_y) * screen_height_ / HID_MAX;
+    return {static_cast<int>(std::round(screen_x_double)) + screen_x1_,
+            static_cast<int>(std::round(screen_y_double)) + screen_y1_};
 }
-
-void AbsoluteMouseHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
-    HidVirtualInterfaceHandler::on_new_connection(current_session, ec);
-
-    // 锁内置位再唤醒（与 on_disconnection 同源的标准 CV 模式）：
-    // 无锁置位会让 wait_for_client 的 CV 分支等满超时才醒来
-    {
-        std::lock_guard lock(client_connect_mutex_);
-        client_connected_ = true;
-    }
-    client_connected_.notify_all();
-    client_connect_cv_.notify_all();
-
-    // 新连接重新放行用户线程的移动循环（move/humanized_move 在连接期间查
-    // should_stop_，断连时能及时退出）。断开后立刻重连时旧移动线程可能还没
-    // 看到停止标志、继续操作新连接——这是可接受行为：绝对坐标与连接无关，
-    // 旧循环写入的位置对新会话同样有效
-    should_stop_ = false;
-    state_changed_ = true;
-
-    send_thread_ = std::thread([this]() {
-        while (!should_stop_) {
-            std::unique_lock lock(state_mutex_);
-            state_cv_.wait(lock, [this]() { return state_changed_ || should_stop_; });
-            if (should_stop_)
-                break;
-
-            send_current_state();
-            state_changed_ = false;
-        }
-    });
-}
-
-void AbsoluteMouseHandler::on_disconnection(error_code &ec) {
-    // 锁内置位再唤醒（标准 CV 模式）：无锁置位 + notify 会丢失唤醒，
-    // send_thread_ 永久睡眠导致 join 卡死（与 KeyboardHandler 同源）
-    {
-        std::lock_guard lock(state_mutex_);
-        should_stop_ = true;
-    }
-    state_cv_.notify_all();
-    if (send_thread_.joinable()) {
-        send_thread_.join();
-    }
-    client_connected_ = false;
-    client_connected_.notify_all();
-
-    HidVirtualInterfaceHandler::on_disconnection(ec);
-}
-
-std::uint16_t AbsoluteMouseHandler::get_report_descriptor_size() {
-    return static_cast<std::uint16_t>(report_descriptor_.size());
-}
-
-data_type AbsoluteMouseHandler::get_report_descriptor() {
-    return report_descriptor_;
-}
-
-void AbsoluteMouseHandler::send_current_state() {
-    std::array<std::uint8_t, 6> report{};
-
-    if (left_button_)
-        report[0] |= 0x01;
-    if (right_button_)
-        report[0] |= 0x02;
-    if (middle_button_)
-        report[0] |= 0x04;
-
-    report[1] = hid_x_ & 0xFF;
-    report[2] = (hid_x_ >> 8) & 0xFF;
-    report[3] = hid_y_ & 0xFF;
-    report[4] = (hid_y_ >> 8) & 0xFF;
-    report[5] = static_cast<std::uint8_t>(wheel_);
-
-    send_input_report(report);
-    wheel_ = 0; // 滚轮发送后归零
-}
-
-void AbsoluteMouseHandler::notify_state_change() {
-    state_changed_ = true;
-    state_cv_.notify_one();
-}
-
-// ========== 屏幕坐标 API ==========
 
 void AbsoluteMouseHandler::set_position(int x, int y) {
-    auto [hid_x, hid_y] = screen_to_hid(x, y);
+    const auto [hid_x, hid_y] = screen_to_hid(x, y);
     set_position_raw(hid_x, hid_y);
+}
+
+void AbsoluteMouseHandler::set_position_raw(std::int16_t x, std::int16_t y) {
+    {
+        std::lock_guard lock(state_mutex_);
+        // HID 报告只有 16 位无符号逻辑范围 0..32767，超范围值钳位
+        hid_x_ = static_cast<std::int16_t>(std::clamp(static_cast<int>(x), 0, static_cast<int>(HID_MAX)));
+        hid_y_ = static_cast<std::int16_t>(std::clamp(static_cast<int>(y), 0, static_cast<int>(HID_MAX)));
+    }
+    mark_dirty();
+}
+
+void AbsoluteMouseHandler::move_raw(std::int16_t from_x, std::int16_t from_y, std::int16_t to_x,
+                                    std::int16_t to_y, int duration_ms,
+                                    std::function<void(std::int16_t, std::int16_t)> callback) {
+    // 每 10ms 一步：主机按报告间隔采样，步数太密会产生大量无意义报告
+    const int steps = std::max(1, duration_ms / 10);
+    const double dx = static_cast<double>(to_x - from_x) / steps;
+    const double dy = static_cast<double>(to_y - from_y) / steps;
+
+    for (int i = 1; i <= steps && !stop_motion_.load(std::memory_order_acquire); ++i) {
+        const auto x = static_cast<std::int16_t>(from_x + dx * i);
+        const auto y = static_cast<std::int16_t>(from_y + dy * i);
+        set_position_raw(x, y);
+        if (callback) {
+            callback(x, y);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 void AbsoluteMouseHandler::move(int from_x, int from_y, int to_x, int to_y, int duration_ms,
                                 std::function<void(int, int)> callback) {
-    auto [from_hid_x, from_hid_y] = screen_to_hid(from_x, from_y);
-    auto [to_hid_x, to_hid_y] = screen_to_hid(to_x, to_y);
-    move_raw(from_hid_x, from_hid_y, to_hid_x, to_hid_y, duration_ms, [this, callback](std::int16_t x, std::int16_t y) {
-        if (callback) {
-            auto [sx, sy] = hid_to_screen(x, y);
-            callback(sx, sy);
-        }
-    });
+    const auto [from_hid_x, from_hid_y] = screen_to_hid(from_x, from_y);
+    const auto [to_hid_x, to_hid_y] = screen_to_hid(to_x, to_y);
+    move_raw(from_hid_x, from_hid_y, to_hid_x, to_hid_y, duration_ms,
+             [this, callback](std::int16_t x, std::int16_t y) {
+                 if (callback) {
+                     const auto [sx, sy] = hid_to_screen(x, y);
+                     callback(sx, sy);
+                 }
+             });
 }
 
 void AbsoluteMouseHandler::humanized_move(int from_x, int from_y, int to_x, int to_y, int duration_ms,
                                           std::function<void(int, int)> callback) {
-    auto [from_hid_x, from_hid_y] = screen_to_hid(from_x, from_y);
-    auto [to_hid_x, to_hid_y] = screen_to_hid(to_x, to_y);
+    const auto [from_hid_x, from_hid_y] = screen_to_hid(from_x, from_y);
+    const auto [to_hid_x, to_hid_y] = screen_to_hid(to_x, to_y);
 
-    // 混合 random_device 和时间戳确保随机性
     std::random_device rd;
-    auto now = std::chrono::high_resolution_clock::now();
-    auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    // 混合 random_device 和时间戳确保每次调用的随机序列不同
+    const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::high_resolution_clock::now().time_since_epoch())
+                               .count();
     std::seed_seq seed{rd(), static_cast<std::uint32_t>(nanos), static_cast<std::uint32_t>(nanos >> 32)};
     std::mt19937 gen(seed);
-    // 抖动幅度：约 3-8 像素的随机偏移
-    std::uniform_real_distribution<double> jitter_dist(-300.0, 300.0);
-    // 速度变化范围加大
+    // 速度变化范围加大、约 5% 概率停顿，模拟真人节奏
     std::uniform_real_distribution<double> speed_dist(0.7, 1.3);
-    // 停顿概率约 5%
     std::uniform_int_distribution<int> pause_dist(0, 100);
     std::uniform_int_distribution<int> pause_len_dist(15, 80);
+    // 抖动幅度：约 3-8 像素的随机偏移（HID 坐标）
+    std::uniform_real_distribution<double> jitter_target(-200.0, 200.0);
 
-    double mid_x = (from_hid_x + to_hid_x) / 2.0;
-    double mid_y = (from_hid_y + to_hid_y) / 2.0;
-    double distance = std::sqrt(std::pow(to_hid_x - from_hid_x, 2) + std::pow(to_hid_y - from_hid_y, 2));
-    // 贝塞尔曲线控制点偏移：确保有明显的弯曲
-    double offset_factor = std::min(distance * 0.25, 5000.0);
-    // 控制点放在线段垂直方向偏移，保证弯曲而非只是微调
-    double dx = to_hid_x - from_hid_x;
-    double dy = to_hid_y - from_hid_y;
-    double len = std::sqrt(dx * dx + dy * dy);
-    // 垂直方向单位向量
-    double perp_x = (len > 0) ? -dy / len : 0;
-    double perp_y = (len > 0) ? dx / len : 0;
+    const double mid_x = (from_hid_x + to_hid_x) / 2.0;
+    const double mid_y = (from_hid_y + to_hid_y) / 2.0;
+    const double distance = std::sqrt(std::pow(to_hid_x - from_hid_x, 2) + std::pow(to_hid_y - from_hid_y, 2));
+    // 贝塞尔控制点偏移：确保路径有明显弯曲而不是直线微调；控制点放在
+    // 线段垂直方向，再叠加一点沿线方向的随机偏移
+    const double offset_factor = std::min(distance * 0.25, 5000.0);
+    const double dx = to_hid_x - from_hid_x;
+    const double dy = to_hid_y - from_hid_y;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    const double perp_x = len > 0 ? -dy / len : 0;
+    const double perp_y = len > 0 ? dx / len : 0;
     std::uniform_real_distribution<double> perp_dist(-offset_factor, offset_factor);
-    double perp1 = perp_dist(gen);
-    double perp2 = perp_dist(gen);
-    // 沿线段方向也加一些偏移
     std::uniform_real_distribution<double> along_dist(-distance * 0.1, distance * 0.1);
-    double ctrl1_x = (from_hid_x + mid_x) / 2.0 + perp1 * perp_x + along_dist(gen) * dx / (len > 0 ? len : 1);
-    double ctrl1_y = (from_hid_y + mid_y) / 2.0 + perp1 * perp_y + along_dist(gen) * dy / (len > 0 ? len : 1);
-    double ctrl2_x = (mid_x + to_hid_x) / 2.0 + perp2 * perp_x + along_dist(gen) * dx / (len > 0 ? len : 1);
-    double ctrl2_y = (mid_y + to_hid_y) / 2.0 + perp2 * perp_y + along_dist(gen) * dy / (len > 0 ? len : 1);
+    const double ctrl1_x = (from_hid_x + mid_x) / 2.0 + perp_dist(gen) * perp_x +
+                           along_dist(gen) * dx / (len > 0 ? len : 1);
+    const double ctrl1_y = (from_hid_y + mid_y) / 2.0 + perp_dist(gen) * perp_y +
+                           along_dist(gen) * dy / (len > 0 ? len : 1);
+    const double ctrl2_x = (mid_x + to_hid_x) / 2.0 + perp_dist(gen) * perp_x +
+                           along_dist(gen) * dx / (len > 0 ? len : 1);
+    const double ctrl2_y = (mid_y + to_hid_y) / 2.0 + perp_dist(gen) * perp_y +
+                           along_dist(gen) * dy / (len > 0 ? len : 1);
 
-    // GCC 10+ 对按值返回 std::pair 有 -Wpsabi note（C++17 起 pair 传参 ABI
-    // 变化提示），改用局部聚合结构——调用点的结构化绑定照常工作
-    struct BezierPoint {
-        double x;
-        double y;
-    };
-    // 三次贝塞尔曲线: B(t) = (1-t)^3*P0 + 3*(1-t)^2*t*P1 + 3*(1-t)*t^2*P2 + t^3*P3
-    auto bezier = [&](double t) -> BezierPoint {
-        double u = 1.0 - t;
-        double x = u * u * u * from_hid_x + 3 * u * u * t * ctrl1_x + 3 * u * t * t * ctrl2_x + t * t * t * to_hid_x;
-        double y = u * u * u * from_hid_y + 3 * u * u * t * ctrl1_y + 3 * u * t * t * ctrl2_y + t * t * t * to_hid_y;
-        return {x, y};
+    // 三次贝塞尔曲线：B(t) = (1-t)^3*P0 + 3*(1-t)^2*t*P1 +
+    // 3*(1-t)*t^2*P2 + t^3*P3
+    auto bezier = [&](double t) {
+        const double u = 1.0 - t;
+        return std::pair<double, double>{
+                u * u * u * from_hid_x + 3 * u * u * t * ctrl1_x + 3 * u * t * t * ctrl2_x + t * t * t * to_hid_x,
+                u * u * u * from_hid_y + 3 * u * u * t * ctrl1_y + 3 * u * t * t * ctrl2_y + t * t * t * to_hid_y,
+        };
     };
 
-    // 增加步数使运动更平滑
     const int base_steps = std::max(1, duration_ms / 5);
     double t = 0.0;
     double current_speed = 1.0;
-    // 抖动用连续随机游走，避免逐帧独立跳变
+    // 抖动用连续随机游走，避免逐帧独立跳变产生明显锯齿；每 10-30 步
+    // 重新生成目标偏移
     double jitter_x_current = 0.0;
     double jitter_y_current = 0.0;
-    std::uniform_real_distribution<double> jitter_step(-50.0, 50.0);
-    std::uniform_real_distribution<double> jitter_target(-200.0, 200.0);
     double jitter_x_target = jitter_target(gen);
     double jitter_y_target = jitter_target(gen);
     int jitter_retarget_counter = 0;
 
-    while (t < 1.0 && !should_stop_) {
-        // 速度变化更平滑
-        double speed_target = speed_dist(gen);
+    while (t < 1.0 && !stop_motion_.load(std::memory_order_acquire)) {
+        const double speed_target = speed_dist(gen);
         current_speed = current_speed * 0.7 + speed_target * 0.3;
-        double dt = current_speed / base_steps;
-        t = std::min(t + dt, 1.0);
+        t = std::min(t + current_speed / base_steps, 1.0);
 
-        // 抖动：平滑游走向目标偏移，到达后重新生成目标
         jitter_x_current += (jitter_x_target - jitter_x_current) * 0.1;
         jitter_y_current += (jitter_y_target - jitter_y_current) * 0.1;
-        jitter_retarget_counter++;
-        if (jitter_retarget_counter > 10 + gen() % 20) {
+        if (++jitter_retarget_counter > 10 + static_cast<int>(gen() % 20)) {
             jitter_x_target = jitter_target(gen);
             jitter_y_target = jitter_target(gen);
             jitter_retarget_counter = 0;
         }
 
-        auto [bezier_x, bezier_y] = bezier(t);
-        double final_x = bezier_x + jitter_x_current;
-        double final_y = bezier_y + jitter_y_current;
-
-        std::int16_t x = static_cast<std::int16_t>(
-                std::clamp(static_cast<int>(std::round(final_x)), 0, static_cast<int>(HID_MAX)));
-        std::int16_t y = static_cast<std::int16_t>(
-                std::clamp(static_cast<int>(std::round(final_y)), 0, static_cast<int>(HID_MAX)));
-
+        const auto [bezier_x, bezier_y] = bezier(t);
+        const auto x = static_cast<std::int16_t>(std::clamp(
+                static_cast<int>(std::round(bezier_x + jitter_x_current)), 0, static_cast<int>(HID_MAX)));
+        const auto y = static_cast<std::int16_t>(std::clamp(
+                static_cast<int>(std::round(bezier_y + jitter_y_current)), 0, static_cast<int>(HID_MAX)));
         set_position_raw(x, y);
         if (callback) {
-            auto [sx, sy] = hid_to_screen(x, y);
+            const auto [sx, sy] = hid_to_screen(x, y);
             callback(sx, sy);
         }
-
-        // 约5%概率停顿
+        // 约 5% 概率随机停顿，模拟真人手部动作
         if (pause_dist(gen) < 5) {
             std::this_thread::sleep_for(std::chrono::milliseconds(pause_len_dist(gen)));
         }
@@ -347,60 +264,32 @@ void AbsoluteMouseHandler::humanized_move(int from_x, int from_y, int to_x, int 
     }
 }
 
-// ========== HID 原始坐标 API ==========
-
-void AbsoluteMouseHandler::set_position_raw(std::int16_t x, std::int16_t y) {
-    std::lock_guard lock(state_mutex_);
-    hid_x_ = static_cast<std::int16_t>(std::clamp(static_cast<int>(x), 0, static_cast<int>(HID_MAX)));
-    hid_y_ = static_cast<std::int16_t>(std::clamp(static_cast<int>(y), 0, static_cast<int>(HID_MAX)));
-    notify_state_change();
-}
-
-void AbsoluteMouseHandler::move_raw(std::int16_t from_x, std::int16_t from_y, std::int16_t to_x, std::int16_t to_y,
-                                    int duration_ms, std::function<void(std::int16_t, std::int16_t)> callback) {
-    const int steps = std::max(1, duration_ms / 10);
-    const double dx = static_cast<double>(to_x - from_x) / steps;
-    const double dy = static_cast<double>(to_y - from_y) / steps;
-
-    for (int i = 1; i <= steps; ++i) {
-        if (should_stop_)
-            break;
-
-        std::int16_t x = static_cast<std::int16_t>(from_x + dx * i);
-        std::int16_t y = static_cast<std::int16_t>(from_y + dy * i);
-
-        set_position_raw(x, y);
-        if (callback)
-            callback(x, y);
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+void AbsoluteMouseHandler::set_button(bool &field, bool pressed) {
+    {
+        std::lock_guard lock(state_mutex_);
+        field = pressed;
     }
+    mark_dirty();
 }
-
-// ========== 按钮 API ==========
 
 void AbsoluteMouseHandler::set_left_button(bool pressed) {
-    std::lock_guard lock(state_mutex_);
-    left_button_ = pressed;
-    notify_state_change();
+    set_button(left_button_, pressed);
 }
 
 void AbsoluteMouseHandler::set_right_button(bool pressed) {
-    std::lock_guard lock(state_mutex_);
-    right_button_ = pressed;
-    notify_state_change();
+    set_button(right_button_, pressed);
 }
 
 void AbsoluteMouseHandler::set_middle_button(bool pressed) {
-    std::lock_guard lock(state_mutex_);
-    middle_button_ = pressed;
-    notify_state_change();
+    set_button(middle_button_, pressed);
 }
 
 void AbsoluteMouseHandler::set_wheel(std::int8_t delta) {
-    std::lock_guard lock(state_mutex_);
-    wheel_ = delta;
-    notify_state_change();
+    {
+        std::lock_guard lock(state_mutex_);
+        wheel_ = delta;
+    }
+    mark_dirty();
 }
 
 void AbsoluteMouseHandler::left_click(int x, int y, int delay_ms) {
@@ -430,8 +319,6 @@ void AbsoluteMouseHandler::double_click(int x, int y, int delay_ms) {
     left_click(x, y, delay_ms / 2);
 }
 
-// ========== 拖动 API ==========
-
 void AbsoluteMouseHandler::drag(int from_x, int from_y, int to_x, int to_y, int duration_ms,
                                 std::function<void(int, int)> callback) {
     set_position(from_x, from_y);
@@ -448,7 +335,32 @@ void AbsoluteMouseHandler::humanized_drag(int from_x, int from_y, int to_x, int 
     set_left_button(false);
 }
 
-// ========== 状态查询 ==========
+std::size_t AbsoluteMouseHandler::fill_report(std::span<std::uint8_t> buffer) {
+    // 6 字节报告，布局见 AbsoluteMouseReportDescriptor.h：
+    // [0] 按钮位图，[1-2] X 16 位小端，[3-4] Y 16 位小端，[5] 滚轮
+    std::array<std::uint8_t, 6> report{};
+    if (left_button_) {
+        report[0] |= 0x01;
+    }
+    if (right_button_) {
+        report[0] |= 0x02;
+    }
+    if (middle_button_) {
+        report[0] |= 0x04;
+    }
+    const auto x = static_cast<std::uint16_t>(hid_x_);
+    const auto y = static_cast<std::uint16_t>(hid_y_);
+    report[1] = static_cast<std::uint8_t>(x & 0xFF);
+    report[2] = static_cast<std::uint8_t>(x >> 8);
+    report[3] = static_cast<std::uint8_t>(y & 0xFF);
+    report[4] = static_cast<std::uint8_t>(y >> 8);
+    report[5] = static_cast<std::uint8_t>(wheel_);
+    wheel_ = 0;
+
+    const auto length = std::min(buffer.size(), report.size());
+    std::copy_n(report.begin(), length, buffer.begin());
+    return length;
+}
 
 AbsoluteMouseHandler::ButtonState AbsoluteMouseHandler::get_button_state() const {
     std::lock_guard lock(state_mutex_);
@@ -460,13 +372,4 @@ AbsoluteMouseHandler::ButtonState AbsoluteMouseHandler::get_button_state() const
     };
 }
 
-bool AbsoluteMouseHandler::wait_for_client(int timeout_ms) {
-    if (timeout_ms < 0) {
-        client_connected_.wait(false);
-        return true;
-    }
-    std::unique_lock lock(client_connect_mutex_);
-    return client_connect_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                                       [this] { return client_connected_.load(); });
-}
 } // namespace usbipdcpp::device

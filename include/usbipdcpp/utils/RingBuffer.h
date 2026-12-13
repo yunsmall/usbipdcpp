@@ -1,19 +1,45 @@
 #pragma once
 
-#include <vector>
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 
 #include "usbipdcpp/Export.h"
 
 namespace usbipdcpp {
 
 /**
- * @brief 环形缓冲区，支持延迟分配
+ * @brief 环形缓冲区算法：只引用外部存储，不拥有内存
+ *
+ * 内存由调用方持有：
+ * - 零堆构建：设备类成员 `std::array<std::uint8_t, N>`，运行期不分配；
+ * - 普通构建：初始化/连接建立阶段分配的 `std::vector`。
+ *
+ * 本类只维护 head/tail/count 和读写算法。`rebind()` 用于换一块存储
+ * （容量调整），会丢弃旧数据，必须只在初始化或断连时调用。
  */
 class USBIPDCPP_CORE_API RingBuffer {
 public:
-    explicit RingBuffer(std::size_t capacity = 64 * 1024);
+    /**
+     * @brief 绑定外部存储
+     * @param storage 缓冲区内存，生命周期必须覆盖本对象
+     */
+    explicit RingBuffer(std::span<std::uint8_t> storage);
+
+    /**
+     * @brief 换一块存储并清空（容量调整/重新连接时使用）
+     * @param storage 新的缓冲区内存
+     */
+    void rebind(std::span<std::uint8_t> storage);
+
+    /**
+     * @brief 换一块已包含数据的存储（动态扩容时使用）
+     *
+     * 新存储的前 initial_size 字节必须已经是按逻辑顺序排列的数据。
+     * @param storage 新的缓冲区内存
+     * @param initial_size 有效字节数
+     */
+    void rebind(std::span<std::uint8_t> storage, std::size_t initial_size);
 
     /**
      * @brief 写入数据
@@ -22,6 +48,14 @@ public:
      * @return 实际写入的字节数
      */
     std::size_t write(const std::uint8_t *data, std::size_t size);
+
+    /**
+     * @brief 从头部插入数据（pull 模型生成的快照优先发送）
+     * @param data 数据指针
+     * @param size 数据大小
+     * @return 实际插入的字节数；容量不足时保留 data 的头部
+     */
+    std::size_t prepend(const std::uint8_t *data, std::size_t size);
 
     /**
      * @brief 读取数据
@@ -70,22 +104,15 @@ public:
     [[nodiscard]] bool full() const;
 
     /**
-     * @brief 清空缓冲区
+     * @brief 清空缓冲区（不释放存储）
      */
     void clear();
 
-    /**
-     * @brief 调整缓冲区容量
-     * @param new_capacity 新容量
-     */
-    void resize(std::size_t new_capacity);
-
 private:
-    std::vector<std::uint8_t> buffer_;
-    std::size_t capacity_;
+    std::span<std::uint8_t> storage_;
     std::size_t head_ = 0;
     std::size_t tail_ = 0;
     std::size_t count_ = 0;
 };
 
-}
+} // namespace usbipdcpp

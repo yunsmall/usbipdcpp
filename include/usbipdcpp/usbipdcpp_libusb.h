@@ -7,4 +7,4 @@
 // USB/IP 自带的 LibusbServer 在 usbip_libusb 组件里，需要时单独包含
 // "usbipdcpp/transport/usbip/LibusbServer.h" 并链接 usbipdcpp::usbip_libusb。
 #include "usbipdcpp/host/libusb/HostDevice.h"
-#include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutor.h"

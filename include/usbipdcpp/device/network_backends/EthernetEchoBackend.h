@@ -14,7 +14,7 @@ namespace usbipdcpp::device {
 /// 访问设备侧服务"）
 /// 纯用户态以太网帧处理（无平台网络 API 依赖）：主机 attach 网卡并配置同网段
 /// IP 后，可 ping 通设备侧 IP，`nc <设备IP> <tcp_port>` 连上 TCP echo 服务
-class USBIPDCPP_API EthernetEchoBackend : public NetworkBackend {
+class USBIPDCPP_DEVICE_API EthernetEchoBackend : public NetworkBackend {
 public:
     /**
      * @param mac 设备侧 MAC 地址（应答帧源地址）

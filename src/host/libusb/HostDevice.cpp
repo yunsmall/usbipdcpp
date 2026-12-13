@@ -6,7 +6,7 @@
 
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutor.h"
 #include "usbipdcpp/host/libusb/tools.h"
 
 namespace usbipdcpp::libusb {
@@ -140,12 +140,12 @@ std::shared_ptr<UsbDevice> make_host_device(libusb_device *dev, const HostDevice
             speed);
 
     // handler 持有设备引用所有权（析构时 unref）
-    current_device->with_handler<LibusbDeviceHandler>(dev, options.handler_config);
+    current_device->with_handler<LibusbUrbExecutor>(dev, options.handler_config);
     dev_guard.release();
     return current_device;
 }
 
-std::shared_ptr<UsbDevice> make_host_device_from_fd(intptr_t fd, const LibusbDeviceHandlerConfig &config,
+std::shared_ptr<UsbDevice> make_host_device_from_fd(intptr_t fd, const LibusbUrbExecutorConfig &config,
                                                     HostDeviceError &err) {
     err = HostDeviceError::None;
     if (fd < 0) {
@@ -202,7 +202,7 @@ std::shared_ptr<UsbDevice> make_host_device_from_fd(intptr_t fd, const LibusbDev
             dev_num, speed);
 
     // Android 模式：传入 fd（每次连接时重新 wrap）
-    current_device->with_handler<LibusbDeviceHandler>(fd, config);
+    current_device->with_handler<LibusbUrbExecutor>(fd, config);
     return current_device;
 }
 

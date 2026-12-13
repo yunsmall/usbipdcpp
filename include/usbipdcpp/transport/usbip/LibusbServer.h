@@ -4,7 +4,7 @@
 #include <functional>
 #include <libusb-1.0/libusb.h>
 
-#include "usbipdcpp/host/libusb/LibusbDeviceHandlerConfig.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutorConfig.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 
 namespace usbipdcpp::usbip {
@@ -32,10 +32,10 @@ struct LibusbServerConfig {
     bool skip_hub = true; ///< 跳过 hub 设备（bDeviceClass == 0x09）
     bool auto_bind_hotplug = false; ///< 热插拔时自动绑定新设备
 
-    /// 创建 LibusbDeviceHandler 时传入的行为配置。默认严格策略：任何
+    /// 创建 LibusbUrbExecutor 时传入的行为配置。默认严格策略：任何
     /// libusb_submit_transfer 失败都断开会话（与内核 stub 的悲观处理一致）；
     /// Android 等设备在 ISO 提交偶发 IO 时可改为 DisconnectOnDeviceGone
-    libusb::LibusbDeviceHandlerConfig device_handler_config;
+    libusb::LibusbUrbExecutorConfig device_handler_config;
 
     /**
      * @brief 设备绑定过滤器：返回 true 表示不导出该设备（跳过绑定）
@@ -241,7 +241,7 @@ public:
      * 与虚拟设备共用同一监听端口：物理设备经 bind_* 进入 server 的
      * available_devices，虚拟设备用 `get_server().add_device(虚拟 UsbDevice)`
      * 加进同一个 Server 即可——Server 对设备后端无感知（UsbDevice 统一承载
-     * LibusbDeviceHandler / VirtualDeviceHandler）。
+     * LibusbUrbExecutor / VirtualDeviceUrbBridge）。
      *
      * @warning 混用时注意 busid 唯一性：客户端按 busid attach，重复 busid
      *          会命中不确定的设备。虚拟设备默认 busid 常为 "1-1"，与真实

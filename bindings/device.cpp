@@ -2,11 +2,11 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 #include "usbipdcpp/core/Device.h"
-#include "usbipdcpp/core/handler/DeviceHandler.h"
 #include "usbipdcpp/core/Interface.h"
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/Version.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 
 namespace py = pybind11;
 
@@ -42,13 +42,23 @@ void bind_device(py::module_ &m) {
         })
         .def_readwrite("ep0_in", &usbipdcpp::UsbDevice::ep0_in)
         .def_readwrite("ep0_out", &usbipdcpp::UsbDevice::ep0_out)
-        .def_readwrite("handler", &usbipdcpp::UsbDevice::handler)
-        .def("set_handler", [](usbipdcpp::UsbDevice &self, std::shared_ptr<usbipdcpp::AbstDeviceHandler> handler) {
-            self.handler = handler;
-        })
+        .def("set_device_handler",
+             [](usbipdcpp::UsbDevice &self, const std::shared_ptr<usbipdcpp::device::DeviceHandler> &handler) {
+                 if (!handler) {
+                     self.handler.reset();
+                     return;
+                 }
+                 // 与 C++ 的 with_device_handler 相同：设备模型外面套 URB 桥，
+                 // UsbDevice::handler 存的是传输端实现
+                 self.handler = usbipdcpp::detail::attach_device_handler(self, handler);
+             },
+             py::arg("handler"),
+             "绑定 设备级处理器并替换成 URB 传输桥（对应 C++ with_device_handler）")
         .def("add_interface", [](usbipdcpp::UsbDevice &self, const usbipdcpp::UsbInterface &intf) {
             self.interfaces.push_back(intf);
         }, py::arg("interface"))
+        .def("assign_interface_numbers", &usbipdcpp::UsbDevice::assign_interface_numbers,
+             "按数组下标给所有接口的 interface_number 依次赋值 0,1,2...")
         .def("get_interface", [](usbipdcpp::UsbDevice &self, std::size_t index) -> usbipdcpp::UsbInterface & {
             return self.interfaces.at(index);
         }, py::arg("index"), py::return_value_policy::reference_internal);

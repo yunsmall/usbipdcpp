@@ -13,7 +13,7 @@ namespace usbipdcpp::device {
 /// 仅支持 16 位有符号 PCM，频率需为整数 Hz（保证 1 秒内恰好整周期，循环拼接处无相位跳变）。
 /// 支持多个采样率（SET_CUR 可切换），采样率需为 8kHz 整数倍
 /// （高速等时传输下每 microframe 数据量需为整数字节）。
-class USBIPDCPP_API SineWaveSource : public AudioSource {
+class USBIPDCPP_DEVICE_API SineWaveSource : public AudioSource {
 public:
     /// @param frequency_hz 正弦频率（整数 Hz，默认 440）
     /// @param sample_rates 支持的采样率列表（Hz，默认 {48000}），首个为初始采样率

@@ -18,9 +18,9 @@ namespace usbipdcpp::device {
  * 后端产生要发回主机的帧时通过 send_to_host 回调推给 handler。
  * 回调方向都是"进"（消费方主动驱动），不设拉取模型——网卡数据面是异步事件流。
  */
-class USBIPDCPP_API NetworkBackend {
+class USBIPDCPP_CORE_API NetworkBackend {
 public:
-    virtual ~NetworkBackend() = default;
+    virtual ~NetworkBackend();
 
     /**
      * @brief 主机通过 USB 发来一帧以太网帧（bulk OUT 收流线程调用）
@@ -32,15 +32,12 @@ public:
     virtual void send_frame(const std::uint8_t *data, std::size_t size) = 0;
 
     /// 断连/流停止时清空缓冲，保证下次连接不残留旧数据（默认空实现）
-    virtual void reset() {}
+    virtual void reset();
 
     /// 设置发往主机的回调（EcmDataInterfaceHandler 构造时注入，内部使用）
     /// @note 回调会与后端的收帧线程并发访问，注入/清空都持锁；handler 析构
     /// 时清空回调会等待正在执行的回调返回，避免回调访问已销毁的 handler
-    void set_send_to_host(std::function<void(const std::uint8_t *, std::size_t)> callback) {
-        std::lock_guard lock(send_to_host_mutex_);
-        send_to_host_ = std::move(callback);
-    }
+    void set_send_to_host(std::function<void(const std::uint8_t *, std::size_t)> callback);
 
     // ========== 帧统计（调试/示例展示用，原子计数，任意线程可查） ==========
 

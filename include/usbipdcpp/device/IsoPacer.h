@@ -26,7 +26,7 @@ class TransferScheduler;
  * 延迟应答，有真实控制器的后端用硬件节拍立即处理。接口只覆盖等时数据面，
  * bulk/interrupt 不经过这里。
  */
-class USBIPDCPP_API IsoPacer {
+class USBIPDCPP_CORE_API IsoPacer {
 public:
     /// URB 处理回调：handler 在这里填充或消费数据并提交响应
     using Processor = std::function<void(TransferResponder &responder, const UsbEndpoint &ep,
@@ -74,10 +74,10 @@ public:
 /**
  * @brief 硬件节拍：控制器按 SOF 给节拍，提交即处理
  *
- * 同端点的一帧只有一个 URB 在途，串行由传输层保证（DcdGadget 在完成
+ * 同端点的一帧只有一个 URB 在途，串行由传输层保证（DcdBackend 在完成
  * 事件里才提交下一帧），因此这里不需要排队和 on_urb_done 放行。
  */
-class USBIPDCPP_API HardwareIsoPacer final : public IsoPacer {
+class USBIPDCPP_CORE_API HardwareIsoPacer final : public IsoPacer {
 public:
     [[nodiscard]] IsoPacing pacing() const override {
         return IsoPacing::Hardware;
@@ -93,7 +93,7 @@ public:
 };
 
 /// 软件节拍：把等时 URB 交给 TransferScheduler 按数据时长延迟处理
-class USBIPDCPP_API SoftwareIsoPacer final : public IsoPacer {
+class USBIPDCPP_CORE_API SoftwareIsoPacer final : public IsoPacer {
 public:
     explicit SoftwareIsoPacer(TransferScheduler &scheduler);
 

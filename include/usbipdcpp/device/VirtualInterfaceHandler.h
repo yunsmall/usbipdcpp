@@ -1,217 +1,378 @@
 #pragma once
 
-#include <array>
-#include <atomic>
-#include <deque>
-#include <mutex>
+// 设备类的端点接口。
+//
+// 设备类只实现端点语义：IN 请求、OUT 数据、等时帧、控制请求。所有回调都在
+// 适配器的服务上下文里执行，必须快速返回；异步数据通过 notify_in_ready()/
+// notify_out_ready() 推进。
+
+#include <chrono>
+#include <cstdint>
 #include <optional>
+#include <span>
+#include <string>
 #include <system_error>
 
-#include "usbipdcpp/utils/EndpointTable.h"
-#include "usbipdcpp/core/transfer/TransferOperator.h"
+#include "usbipdcpp/Export.h"
 #include "usbipdcpp/core/Endpoint.h"
 #include "usbipdcpp/core/Interface.h"
-#include "usbipdcpp/core/handler/InterfaceHandler.h"
 #include "usbipdcpp/core/SetupPacket.h"
-#include "usbipdcpp/device/InChannel.h"
-
-namespace usbipdcpp {
-class StringPool;
-}
+#include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/UsbClassConstants.h"
+#include "usbipdcpp/device/EndpointTypes.h"
+#include "usbipdcpp/device/MsOsDescriptor.h"
+#include "usbipdcpp/utils/StringPool.h"
 
 namespace usbipdcpp::device {
 
-class VirtualDeviceHandler;
+class DeviceHandler;
 
 /**
- * @brief 虚拟设备接口处理器基类：响应接口级标准/类请求与数据面传输
- *
- * @note 实现静态工厂 make_interface 时禁止在函数内绑定 handler：
- *       handler 构造持接口引用，而 make_interface 里的接口对象是局部/临时对象，
- *       返回（拷贝/移动）后引用立即悬垂（ECM 曾因在 make_interface 里绑定而崩溃）。
- *       make_interface 只返回描述符正确的 UsbInterface；handler 由调用方在
- *       设备级处理器创建后（接口入 device->interfaces、地址稳定）通过
- *       device_handler->bind_interface<T>(index, ...) 绑定。
- *
- * @par 连接生命周期与设备状态（子类实现 on_new_connection / on_disconnection 时）
- *      客户端连接、断开只表示会话更替，不是 USB 总线复位：usbip 服务端导出的
- *      是同一台物理设备，客户端连上来不会重新上电或复位它。所以这两个回调里：
- *      - **必须清**：与本会话绑定的资源——通道里的挂起 URB 和缓冲、后台线程/
- *        定时器、流式游标/帧时钟/限速统计、指向旧 Session 的指针。它们引用的是
- *        已经析构的 Session，留着会泄漏或 use-after-free。
- *      - **不能清**：设备/类状态——配置值、接口 alternate setting、端点 halt、
- *        HID 的协议/idle rate、UVC 的 PROBE/COMMIT、RNDIS 的状态机/包过滤、
- *        UAC 的 mute/volume、远端唤醒、U1/U2、SET_SEL、SET_ISOCH_DELAY。
- *        真实设备跨连接保留这些值，只由主机的标准/类请求（SET_CONFIGURATION、
- *        SET_INTERFACE、SET_PROTOCOL、RNDIS HALT 等）改变；在连接事件里清掉
- *        会让新主机看到一个“被偷偷复位”的设备，与标准 usbip 服务端不一致。
- *      - **例外**：上一台主机发到一半、无法续传的传输状态（如 MSC Bulk-Only
- *        的 CBW/staging）必须在断连时丢弃，否则新会话无法安全开始。这类状态
- *        不是主机可查询的设备状态，清理时要在实现处写清理由。
- *
- *      @par 子类写法
- *      会话资源的生命周期交给基类和通道 helper，不要在连接回调里改设备状态：
- *      @code
- *      void MyHandler::on_new_connection(TransferResponder &r, error_code &ec) {
- *          VirtualInterfaceHandler::on_new_connection(r, ec); // 先绑 responder
- *          channel.on_new_connection(&r);                    // 重建会话资源
- *          streaming_ = false;                               // 会话状态，复位
- *          // 不要动 alt/halt/HID 协议/UVC COMMIT/RNDIS state 等设备状态
- *      }
- *      void MyHandler::on_disconnection(error_code &ec) {
- *          channel.on_disconnection();                       // 清挂起 URB/缓冲
- *          stop_worker_and_timers();                         // 停后台活动
- *          VirtualInterfaceHandler::on_disconnection(ec);    // 最后清 responder
- *      }
- *      @endcode
- *      设备/类状态请在对应的请求处理里改：SET_CONFIGURATION/SET_INTERFACE 走
- *      request_set_interface，HID 走 request_set_protocol/request_set_idle，
- *      RNDIS 走 INITIALIZE/SET_CURRENT_PACKET_FILTER/HALT。判断标准：某个值
- *      是否会出现在新主机枚举后的 GET_* 应答里？会 → 不能在连接回调里清；
- *      只影响上一个会话的 URB/线程/缓冲 → 必须清。
- *      on_disconnection 可能在 on_new_connection 失败后的回滚路径被调用，
- *      清理必须幂等，不能假设连接一定建立成功。
+ * @brief 一个已启用端点的描述信息
  */
-class USBIPDCPP_API VirtualInterfaceHandler : public AbstInterfaceHandler {
+struct EndpointInfo {
+    /// 端点描述符（地址、属性、包长、间隔等）
+    UsbEndpoint endpoint;
+    /// 所属接口号
+    std::uint8_t interface_number = 0;
+    /// 当前 alternate setting
+    std::uint8_t alternate_setting = 0;
+    /// 处理该端点的接口实现
+    class VirtualInterfaceHandler *handler = nullptr;
+};
+
+/**
+ * @brief 设备类接口：按端点实现回调
+ *
+ * 回调运行在适配器的服务上下文里。实现不得 sleep、等待条件变量或做长块
+ * I/O；需要异步处理时丢给 worker，再用 notify_in_ready()/
+ * notify_out_ready() 通知核心。
+ */
+class USBIPDCPP_DEVICE_API VirtualInterfaceHandler {
 public:
-    explicit VirtualInterfaceHandler(UsbInterface &handle_interface,
-                                     std::unique_ptr<TransferOperator> op = nullptr) :
-        AbstInterfaceHandler(handle_interface),
-        transfer_op_(op ? std::move(op) : std::make_unique<GenericTransferOperator>()) {
+    /**
+     * @brief 从接口对象构造
+     * @param handle_interface 设备接口定义；生命周期覆盖 handler
+     */
+    explicit VirtualInterfaceHandler(UsbInterface &handle_interface) : handle_interface(&handle_interface) {
     }
 
-    // ========== 连接生命周期 API ==========
+    virtual ~VirtualInterfaceHandler() = default;
 
     /**
-     * @brief 设置所属的 DeviceHandler
-     * @param handler DeviceHandler 指针
-     * @note 一个接口 handler 只应绑定一台设备；重复绑定到不同设备会被忽略
+     * @brief 设置所属的设备级处理器
+     * @param handler 设备级处理器指针
      */
-    void set_device_handler(VirtualDeviceHandler *handler);
+    void set_device_handler(DeviceHandler *handler) noexcept {
+        device_handler = handler;
+    }
 
     /**
-     * @brief 把本接口需要的字符串登记到设备字符串池
-     * @param pool 所属设备的字符串描述符池
-     * @return 成功返回空；字符串池满返回 STRING_POOL_FULL
+     * @brief 所属接口
+     * @return 设备接口定义
+     */
+    [[nodiscard]] UsbInterface &get_interface() const noexcept {
+        return *handle_interface;
+    }
+
+    /**
+     * @brief 设置本处理器对应的接口号
      *
-     * setup_interface_handlers 在 set_device_handler 之后、on_setup_interface_handlers
-     * 之前调用。基类实现登记 iInterface；派生类重写时必须先调用父类实现，再登记
-     * 自己额外的字符串（如 ECM 的 iMACAddress）。实现需幂等：重复 setup 不能重复占索引。
-     * 调父类之前可以先做索引同步等准备（UVC 的 VC/VS 共享 iInterface 就是先
-     * sync_string_interface_from 对端，再调基类登记）。
-     *
-     * 登记额外字符串的写法：
-     * @code
-     * std::error_code register_strings(StringPool &pool) override {
-     *     if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
-     *         return ec;
-     *     }
-     *     if (extra_string_index == 0) {
-     *         auto index = pool.try_new_string(L"Vendor String");
-     *         if (!index) {
-     *             return make_error_code(ErrorType::STRING_POOL_FULL);
-     *         }
-     *         extra_string_index = *index;
-     *     }
-     *     return {};
-     * }
-     * @endcode
+     * 由 DeviceHandler 在构造时调用，供类特定描述符（如 CDC Union）使用。
+     * @param number bInterfaceNumber
      */
-    [[nodiscard]] virtual std::error_code register_strings(StringPool &pool);
+    void set_interface_number(std::uint8_t number) noexcept {
+        interface_number_ = number;
+    }
 
     /**
-     * @brief setup_interface_handlers 末尾回调
-     * @return 成功返回空；初始化失败返回具体错误，setup 会停止并原样返回
-     * @note 此时 device_handler 已设置、字符串已登记，子类可在此做初始化。
-     *       派生类必须检查并向上传递父类的返回值。
+     * @brief 本处理器对应的接口号
+     * @return bInterfaceNumber
      */
-    [[nodiscard]] virtual std::error_code on_setup_interface_handlers() {
+    [[nodiscard]] std::uint8_t interface_number() const noexcept {
+        return interface_number_;
+    }
+
+    /**
+     * @brief 新会话建立
+     *
+     * 由 URB 桥或 UDC 后端在会话开始时调用。设备类可以在这里启动自己的
+     * worker/定时器，或重置会话级状态。
+     */
+    virtual void on_connection() {
+    }
+
+    /**
+     * @brief 会话断开
+     *
+     * 返回后不得再调用 notify_in_ready()/notify_out_ready()，也不得再访问
+     * 适配器提供的缓冲。设备类应在这里停止自己的 worker/定时器。
+     */
+    virtual void on_disconnection() {
+    }
+
+    /**
+     * @brief 端点被启用（配置或 alt setting 切换后）
+     * @param info 端点信息
+     */
+    virtual void on_endpoint_enable(const EndpointInfo &info) {
+        (void) info;
+    }
+
+    /**
+     * @brief 端点被关闭
+     * @param info 端点信息
+     */
+    virtual void on_endpoint_disable(const EndpointInfo &info) {
+        (void) info;
+    }
+
+    /**
+     * @brief 端点 halt 状态变化
+     * @param info 端点信息
+     * @param halted 新的 halt 状态
+     */
+    virtual void on_endpoint_halt(const EndpointInfo &info, bool halted) {
+        (void) info;
+        (void) halted;
+    }
+
+    /**
+     * @brief 适配器在提交一笔 OUT 之前询问能否整笔接收
+     *
+     * 零堆构建的固定容量端点在整笔放得下时才返回 true；返回 false 时
+     * 适配器挂起 URB（数据留在传输缓冲里，等 notify_out_ready），等价于
+     * USB 2.0 §8.5.1 的 NAK（端点没有空间，主机稍后重试）。因此设备类
+     * 不能靠截断或丢弃来适配缓冲，只有整笔接收或明确拒绝两种结果。
+     * @param address 端点地址
+     * @param length 本笔 OUT 的字节数
+     * @return true 表示整笔可以接收
+     */
+    [[nodiscard]] virtual bool can_receive(std::uint8_t address, std::size_t length) const {
+        (void) address;
+        (void) length;
+        return true;
+    }
+
+    /**
+     * @brief 下一笔 OUT 传输还需要多少字节（可选）
+     *
+     * 协议知道当前阶段总长度时返回剩余字节数，传输后端可以一次挂多包；
+     * 返回 0 表示按端点包长处理。必须在 OUT 完成路径快速返回。
+     * @param address OUT 端点地址
+     * @return 剩余字节数；0 = 无提示
+     */
+    [[nodiscard]] virtual std::uint32_t next_out_transfer_length(std::uint8_t address) const {
+        (void) address;
+        return 0;
+    }
+
+    /**
+     * @brief IN 请求
+     * @param address 端点地址
+     * @param buffer 适配器提供的可写缓冲
+     * @return NoData / ZeroLength / Data(n)
+     */
+    virtual InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) {
+        (void) address;
+        (void) buffer;
+        return InResult::no_data();
+    }
+
+    /**
+     * @brief OUT 数据到达
+     * @param address 端点地址
+     * @param data 适配器提供的数据，只在回调期间有效
+     */
+    virtual void on_out(std::uint8_t address, std::span<const std::uint8_t> data) {
+        (void) address;
+        (void) data;
+    }
+
+    /**
+     * @brief 尝试为 IN 提供直接 I/O 源
+     *
+     * 适配器只有在自身支持直连且端点愿意直连时才会调用。返回 false 表示这次
+     * 回退到 on_in()，不是错误。
+     * @param address 端点地址
+     * @param max_length 适配器本次最多能发送的字节数
+     * @param source 输出：直接源描述
+     * @return true 表示 source 有效，适配器负责执行并调用 complete
+     */
+    virtual bool start_direct_in(std::uint8_t address, std::size_t max_length, DirectIoSource &source) {
+        (void) address;
+        (void) max_length;
+        (void) source;
+        return false;
+    }
+
+    /**
+     * @brief 尝试为 OUT 提供直接 I/O 目标
+     * @param address 端点地址
+     * @param length 适配器本次最多能接收的字节数
+     * @param sink 输出：直接目标描述
+     * @return true 表示 sink 有效，适配器负责执行并调用 complete
+     */
+    virtual bool start_direct_out(std::uint8_t address, std::size_t length, DirectIoSink &sink) {
+        (void) address;
+        (void) length;
+        (void) sink;
+        return false;
+    }
+
+    /**
+     * @brief 等时 IN：每帧调用一次，必须给出长度
+     * @param address 端点地址
+     * @param buffer 适配器提供的可写缓冲
+     * @param frame 帧信息
+     * @return 有效字节数与包状态
+     */
+    virtual IsoInResult on_iso_in(std::uint8_t address, std::span<std::uint8_t> buffer,
+                                  const IsoFrameInfo &frame) {
+        (void) address;
+        (void) buffer;
+        (void) frame;
         return {};
     }
 
     /**
-     * @brief 新的客户端连接时会调这个函数
-     * @param current_session
-     * @param ec 发生的ec
-     * @note 子类重写时必须调用父类实现，在函数开头调用，父类会设置session指针。
-     *       子类只在这里做“会话重建”：用 channel.on_new_connection(&current_session)
-     *       重绑通道、启动本会话线程、复位流式游标等会话状态；不要自己保存
-     *       responder（基类已保存），也不要动设备/类状态（alt、halt、HID 协议、
-     *       UVC PROBE/COMMIT、RNDIS 状态机等），清单和写法见类注释的
-     *       “连接生命周期与设备状态”。没有连接相关资源的接口不需要重写。
+     * @brief 等时 OUT：每帧调用一次
+     * @param address 端点地址
+     * @param data 本帧数据，只在回调期间有效
+     * @param frame 帧信息
+     * @return 本包状态（UrbStatusType，0 = 成功）；非 0 会原样写进主机的
+     *         逐包描述符。等时传输没有 STALL，包级错误只能这样上报
      */
-    void on_new_connection(TransferResponder &current_session, error_code &ec) override {
-        responder = &current_session;
-        // 端点 halt 是设备状态，不随客户端连接复位：物理设备一直挂在
-        // 服务器上，新客户端连进来不会清它的 halt。新主机枚举时的
-        // SET_CONFIGURATION/SET_INTERFACE 会按 USB 2.0 §9.4.5 清 halt
-        // （见 VirtualDeviceHandler::reset_endpoint_halt_state 的调用）。
+    virtual std::uint32_t on_iso_out(std::uint8_t address, std::span<const std::uint8_t> data,
+                                     const IsoFrameInfo &frame) {
+        (void) address;
+        (void) data;
+        (void) frame;
+        return 0;
     }
 
     /**
-     * @brief 当发生错误、客户端detach、主动关闭服务器等情况需要完全终止传输时会调用这个函数。被调用后不可以再提交消息。
-     * @note 子类重写时必须调用父类实现，在函数末尾调用，父类会清理session指针。
-     *       子类在这里清会话资源：channel.on_disconnection() 丢掉挂起 URB/缓冲，
-     *       停掉本会话启动的线程/定时器，复位流式游标；清理要幂等（回滚路径
-     *       可能在连接未完全建立时调用）。设备/类状态保留，等新主机用标准/
-     *       类请求改变（清单和写法见类注释）。
-     *       只有持有连接相关资源的接口才需要重写。
+     * @brief 一个等时 URB 对应的音频/视频时长（软件节拍用）
+     *
+     * 没有总线帧时钟的传输后端（USB/IP、usbredir、loopback）按这个时长
+     * 延迟完成等时 URB，避免主机“完成→重提交”循环失去节流。硬件帧时钟
+     * 后端（DCD/raw-gadget）忽略该值。
+     * @param address 端点地址
+     * @param bytes 本次 URB 声明的数据字节数
+     * @return 服务时长；默认 0 表示立即处理
      */
-    void on_disconnection(error_code &ec) override {
-        responder = nullptr;
+    [[nodiscard]] virtual std::chrono::microseconds iso_service_duration(std::uint8_t address,
+                                                                         std::size_t bytes) const {
+        (void) address;
+        (void) bytes;
+        return {};
     }
 
-    // ========== 数据面回调（默认回 EPIPE，功能设备必须重写） ==========
+    /**
+     * @brief 类/厂商控制请求
+     * @param setup Setup 包
+     * @param out_data OUT 数据阶段（没有则为空）
+     * @param in_buffer IN 数据阶段的可写缓冲
+     * @return 控制结果
+     */
+    virtual ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+                                     std::span<std::uint8_t> in_buffer) {
+        (void) setup;
+        (void) out_data;
+        (void) in_buffer;
+        return ControlResult::stall();
+    }
 
-    virtual void handle_bulk_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
-                                      std::uint32_t transfer_buffer_length, TransferHandle transfer, error_code &ec);
-    virtual void handle_interrupt_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
-                                           std::uint32_t transfer_buffer_length, TransferHandle transfer,
-                                           error_code &ec);
-    virtual void handle_isochronous_transfer(std::uint32_t seqnum, const UsbEndpoint &ep, std::uint32_t transfer_flags,
-                                             std::uint32_t transfer_buffer_length, TransferHandle transfer,
-                                             int num_iso_packets, error_code &ec);
+    /**
+     * @brief 接口/端点 recipient 的标准请求（可选）
+     *
+     * 设备核心在默认处理之前先询问处理器；返回 nullopt 表示按核心的默认
+     * 行为处理（配置/alt/halt 状态等）。Pipe 等通用设备用它恢复旧版的
+     * 自定义标准请求能力。设备 recipient 的标准请求不会走到这里。
+     * @param setup Setup 包
+     * @param out_data OUT 数据阶段（没有则为空）
+     * @param in_buffer IN 数据阶段的可写缓冲
+     * @return 处理结果；nullopt 表示交给核心默认处理
+     */
+    [[nodiscard]] virtual std::optional<ControlResult> on_standard_request(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) {
+        (void) setup;
+        (void) out_data;
+        (void) in_buffer;
+        return std::nullopt;
+    }
 
-    virtual void handle_non_standard_request_type_control_urb(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                              std::uint32_t transfer_flags,
-                                                              std::uint32_t transfer_buffer_length,
-                                                              const SetupPacket &setup, TransferHandle transfer,
-                                                              std::error_code &ec);
-    virtual void handle_non_standard_request_type_control_urb_to_endpoint(std::uint32_t seqnum, const UsbEndpoint &ep,
-                                                                          std::uint32_t transfer_flags,
-                                                                          std::uint32_t transfer_buffer_length,
-                                                                          const SetupPacket &setup,
-                                                                          TransferHandle transfer, std::error_code &ec);
+    // ========== 标准请求钩子 ==========
+    //
+    // 这里有两类钩子，职责不同，不要混用：
+    //
+    // 1. request_*（旧版风格）：核心把请求交给设备类，设备类负责校验、更新
+    //    自己的状态并用 p_status 决定应答，核心不参与判断。
+    //    核心仍会调用的只有：接口 recipient 的 GET_STATUS / SET_FEATURE /
+    //    CLEAR_FEATURE、接口/端点 recipient 的 GET_DESCRIPTOR、端点的
+    //    SYNCH_FRAME。
+    //
+    // 2. on_*（新增）：核心已经处理完请求、设备状态已改变，设备类只同步
+    //    自己的类状态，不能改变应答。on_configuration 对应 SET_CONFIGURATION，
+    //    on_alt_setting 对应 SET_INTERFACE，on_endpoint_* 对应端点启停/halt。
+    //
+    // 配置/alt/halt/端点表归核心所有。request_get_interface、
+    // request_set_interface、request_endpoint_get_status、
+    // request_endpoint_set_feature、request_endpoint_clear_feature 核心
+    // 不再调用（重写它们不会生效），保留仅为旧版源码兼容。
 
-    // ========== 标准请求回调（默认实现：未实现即回成功/EPIPE，子类按需重写）==========
-    // 默认实现都很简单，放头文件内联：头文件即文档，子类无需跳去 cpp 看默认行为。
-    
-    // 接口级 feature 请求一律 STALL：USB 2.0 Table 9-6 只给 Device 和 Endpoint
-    // 定义了标准 feature selector，接口没有合法的 selector；§9.4 规定不支持
-    // 或无效的请求必须在 Data/Status 阶段回 STALL。
-    // 端点级 feature 由下面的 halt 状态机处理（§9.4.5）。
-
+    /**
+     * @brief 接口 feature 请求（核心对接口 recipient 的 CLEAR_FEATURE 调用）
+     *
+     * 默认 STALL：接口没有合法的标准 feature selector。
+     * @param feature_selector feature 选择子
+     * @param p_status 输出状态
+     */
     virtual void request_clear_feature(std::uint16_t feature_selector, std::uint32_t *p_status) {
-        (void)feature_selector;
+        (void) feature_selector;
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     }
-    virtual void request_endpoint_clear_feature(std::uint16_t feature_selector, std::uint8_t ep_address,
-                                                std::uint32_t *p_status);
 
-    virtual std::uint8_t request_get_interface(std::uint32_t *p_status) {
-        // 返回当前 alternate setting（设备级在 SET_INTERFACE 成功时已更新）。
-        // 对齐内核 f->get_alt：接口无 get_alt 回调时返回 0（只支持 alt 0）
-        *p_status = 0;
-        return handle_interface.current_altsetting;
+    /**
+     * @brief 端点 feature 请求（核心不调用）
+     *
+     * 端点 halt 状态归核心所有，SET/CLEAR_FEATURE(ENDPOINT_HALT) 由核心处理
+     * 并通过 on_endpoint_halt 通知。本函数仅为旧版源码兼容保留。
+     * @param feature_selector feature 选择子
+     * @param ep_address 端点地址
+     * @param p_status 输出状态
+     */
+    virtual void request_endpoint_clear_feature(std::uint16_t feature_selector, std::uint8_t ep_address,
+                                                std::uint32_t *p_status) {
+        (void) feature_selector;
+        (void) ep_address;
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     }
+
+    /**
+     * @brief GET_INTERFACE（核心不调用）
+     *
+     * alt 状态归核心所有，GET_INTERFACE 由核心直接应答。本函数仅为旧版
+     * 源码兼容保留，重写不会生效。
+     * @param p_status 输出状态
+     * @return 当前 alt setting
+     */
+    virtual std::uint8_t request_get_interface(std::uint32_t *p_status) {
+        *p_status = 0;
+        return handle_interface->current_altsetting;
+    }
+
+    /**
+     * @brief SET_INTERFACE（核心不调用）
+     *
+     * alt 状态归核心所有，SET_INTERFACE 由核心校验并切换端点，成功后通过
+     * on_alt_setting 通知。本函数仅为旧版源码兼容保留，重写不会生效。
+     * @param alternate_setting 目标 alt
+     * @param p_status 输出状态
+     */
     virtual void request_set_interface(std::uint16_t alternate_setting, std::uint32_t *p_status) {
-        // 只接受设备定义里存在的 alt（endpoints 外层下标即 alt 号）：请求不存在的
-        // alt 回 EPIPE，否则 GET_INTERFACE 返回的值与端点集合不一致（假装成功
-        // 会让主机驱动读到矛盾的接口状态）。alt 0 是接口的默认设置，恒存在
-        // （USB 2.0 §9.6.5）：无端点的接口（bNumEndpoints=0）endpoints 为空，
-        // 但 SET_INTERFACE(0) 仍必须成功。对齐内核 composite：接口无 set_alt/
-        // get_alt 回调时只支持 alt 0，请求其他 alt 回 STALL
-        if (alternate_setting == 0 || alternate_setting < handle_interface.endpoints.size()) {
+        if (alternate_setting == 0 || alternate_setting < handle_interface->endpoints.size()) {
             *p_status = 0;
         }
         else {
@@ -219,160 +380,267 @@ public:
         }
     }
 
+    /**
+     * @brief 接口 GET_STATUS（核心对接口 recipient 的 GET_STATUS 调用）
+     *
+     * 默认回 0（无特殊状态）。
+     * @param p_status 输出状态
+     * @return 状态字
+     */
     virtual std::uint16_t request_get_status(std::uint32_t *p_status) {
-        // GET_STATUS 回 0：主机栈（如 Windows）对状态查询有基础依赖，
-        // 回 0 是"无特殊状态"的宽松响应（对齐内核 GET_STATUS 无 get_status
-        // 回调时返回 0 的语义）
         *p_status = 0;
         return 0;
     }
-    virtual std::uint16_t request_endpoint_get_status(std::uint8_t ep_address, std::uint32_t *p_status);
 
     /**
-     * @brief this function is not necessary for all device,
-     * HID device is required to implement this function
-     * @param type
-     * @param language_id
-     * @param descriptor_length
-     * @param p_status
-     * @return
+     * @brief 端点 GET_STATUS（核心不调用）
+     *
+     * 端点 halt 状态归核心所有，GET_STATUS 由核心直接应答。本函数仅为旧版
+     * 源码兼容保留。
+     * @param ep_address 端点地址
+     * @param p_status 输出状态
+     * @return 状态字
      */
-    virtual data_type request_get_descriptor(std::uint8_t type, std::uint8_t language_id,
-                                             std::uint16_t descriptor_length, std::uint32_t *p_status) {
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
-    }
-
-    virtual void request_set_feature(std::uint16_t feature_selector, std::uint32_t *p_status) {
-        (void)feature_selector;
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-    }
-    virtual void request_endpoint_set_feature(std::uint16_t feature_selector, std::uint8_t ep_address,
-                                              std::uint32_t *p_status);
-
-    // ========== 取消 ==========
-
-    /**
-     * @brief 尝试取消本接口挂起的传输（不发应答）
-     * @param transfer_id 要取消的传输 id
-     * @return 是否真的取消了挂起的传输（false 表示已完成或不在本接口）
-     * @note 设备级 cancel_transfer 遍历所有接口汇总结果；具体应答由传输
-     *       适配器负责，多接口设备不需要每个接口各自应答。
-     *       只有会挂起主机 URB 的接口（使用 In/Out 通道或自己的挂起队列）
-     *       才需要重写；不挂起 URB 的接口保持默认返回 false 即可。
-     */
-    virtual bool cancel_pending_urb(std::uint32_t transfer_id) {
-        (void) transfer_id;
-        return false;
-    }
-
-    /**
-     * @brief Only use for isochronous transfer, so give a default empty implement.
-     * @param ep_address
-     * @param p_status
-     * @return
-     */
-    virtual std::uint16_t request_endpoint_sync_frame(std::uint8_t ep_address, std::uint32_t *p_status) {
-        // 未实现：对齐 composite 对 SYNC_FRAME 的 STALL 行为
+    virtual std::uint16_t request_endpoint_get_status(std::uint8_t ep_address, std::uint32_t *p_status) {
+        (void) ep_address;
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
         return 0;
     }
 
-
-    /// 类描述符（挂在配置描述符的接口描述符之后），默认空表示没有类描述符
-    [[nodiscard]] virtual data_type get_class_specific_descriptor() {
+    /**
+     * @brief 接口 recipient 的 GET_DESCRIPTOR（核心调用）
+     *
+     * 接口/端点 recipient 的类描述符只有设备类知道（HID 0x21/0x22、UAC/UVC
+     * 的 CS_INTERFACE/CS_ENDPOINT），核心找到对应 handler 后先调用本函数，
+     * 没有结果再调用 class_specific_descriptor_data()。
+     * @param type 描述符类型
+     * @param language_id wValue 低字节（类描述符里是描述符索引）
+     * @param descriptor_length 主机请求长度
+     * @param p_status 输出状态
+     * @return 描述符字节
+     */
+    virtual data_type request_get_descriptor(std::uint8_t type, std::uint8_t language_id,
+                                             std::uint16_t descriptor_length, std::uint32_t *p_status) {
+        (void) type;
+        (void) language_id;
+        (void) descriptor_length;
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
         return {};
     }
 
     /**
-     * @brief 端点级类特定描述符（紧跟在标准端点描述符之后）
+     * @brief 接口 feature 请求（核心对接口 recipient 的 SET_FEATURE 调用）
      *
-     * UAC/UVC 等设备类的端点需要类特定描述符；由接口 handler 按自己的类规则
-     * 生成，设备级基类只负责拼接，避免基类反向依赖具体设备类。
-     * @param ep 当前端点（地址、属性、包长）
-     * @return 追加到该端点标准描述符之后的字节，默认空
+     * 默认 STALL。
+     * @param feature_selector feature 选择子
+     * @param p_status 输出状态
      */
-    [[nodiscard]] virtual data_type get_class_specific_endpoint_descriptor(const UsbEndpoint &ep) {
-        return {};
+    virtual void request_set_feature(std::uint16_t feature_selector, std::uint32_t *p_status) {
+        (void) feature_selector;
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     }
 
     /**
-     * @brief class-specific 描述符是否放在所有 alternate setting 之后
+     * @brief 端点 feature 请求（核心不调用）
      *
-     * 默认 false：仅放 alt 0（UVC 等描述符较大的类，放所有 alt 会撑爆
-     * 配置描述符 255 字节上限导致 Windows 截断解析失败）。
-     * UAC 的 AS 接口描述符很小，且 alt 1 必须有格式描述符供驱动解析，需返回 true。
+     * 端点 halt 状态归核心所有，SET_FEATURE(ENDPOINT_HALT) 由核心处理并通过
+     * on_endpoint_halt 通知。本函数仅为旧版源码兼容保留。
+     * @param feature_selector feature 选择子
+     * @param ep_address 端点地址
+     * @param p_status 输出状态
      */
-    [[nodiscard]] virtual bool put_class_specific_descriptor_in_all_alts() const {
-        return false;
-    }
-
-    // ========== TransferOperator ==========
-
-    TransferOperator *get_transfer_operator() {
-        return transfer_op_.get();
+    virtual void request_endpoint_set_feature(std::uint16_t feature_selector, std::uint8_t ep_address,
+                                              std::uint32_t *p_status) {
+        (void) feature_selector;
+        (void) ep_address;
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
     }
 
     /**
-     * @brief 查询端点是否处于 HALT 状态
+     * @brief 等时端点 SYNCH_FRAME（核心调用）
      *
-     * 数据面（VirtualDeviceHandler::dispatch_urb）据此回 STALL：真实设备上
-     * halt 端点的 URB 直接以 -EPIPE 完成，不再由设备处理（USB 2.0 §9.4.5）
-     * @param ep_address 端点地址（含方向位）
+     * 默认 STALL。
+     * @param ep_address 端点地址
+     * @param p_status 输出状态
+     * @return 帧号
      */
-    [[nodiscard]] bool is_endpoint_halted(std::uint8_t ep_address) const {
-        if (!valid_endpoint_address(ep_address)) {
-            return false;
+    virtual std::uint16_t request_endpoint_sync_frame(std::uint8_t ep_address, std::uint32_t *p_status) {
+        (void) ep_address;
+        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
+        return 0;
+    }
+
+    /**
+     * @brief 配置变化通知（对应 SET_CONFIGURATION）
+     *
+     * 核心已经应用完配置（端点已按新配置启停、接口已回 alt 0）后才调用；
+     * 设备类只同步自己的类状态（如停流、复位协议状态机），不能改变应答。
+     * 总线复位也会以 configuration=0 调用。
+     * @param configuration 新配置值，0 表示未配置
+     */
+    virtual void on_configuration(std::uint8_t configuration) {
+        (void) configuration;
+    }
+
+    /**
+     * @brief 接口 alternate setting 变化通知（对应 SET_INTERFACE）
+     *
+     * 核心已经校验并切换完端点后才调用；设备类在这里开流/停流、复位流状态，
+     * 不能改变应答。配置变化不会调用本函数——那是 on_configuration 的职责。
+     * @param interface_number 接口号
+     * @param alternate_setting 新的 alt setting
+     */
+    virtual void on_alt_setting(std::uint8_t interface_number, std::uint8_t alternate_setting) {
+        (void) interface_number;
+        (void) alternate_setting;
+    }
+
+    /**
+     * @brief 接口的类特定描述符
+     *
+     * 紧跟在接口描述符之后输出（HID 报告描述符、CDC 功能描述符等）。由
+     * 设备核心提供缓冲，处理器直接在锁内拷入，避免把内部缓存指针暴露给
+     * 调用方，也不需要每次调用分配堆内存。
+     * @param out 输出缓冲
+     * @return 实际写入的字节数；0 表示没有类特定描述符
+     */
+    [[nodiscard]] virtual std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+        (void) out;
+        return 0;
+    }
+
+    /**
+     * @brief 端点的类特定描述符
+     *
+     * 紧跟在端点描述符之后输出（UVC/UAC 的 CS_ENDPOINT 等）。
+     * @param endpoint 端点描述符
+     * @param out 输出缓冲
+     * @return 实际写入的字节数；0 表示没有
+     */
+    [[nodiscard]] virtual std::size_t copy_class_specific_endpoint_descriptor(
+            const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const {
+        (void) endpoint;
+        (void) out;
+        return 0;
+    }
+
+    /**
+     * @brief 类特定描述符的 GET_DESCRIPTOR 请求
+     *
+     * 主机可以用标准 GET_DESCRIPTOR 读取 CS_INTERFACE / CS_ENDPOINT 等
+     * 类描述符（UAC 的 AS 格式、UVC 的 VC/VS 描述符）。设备核心按
+     * wIndex 找到接口或端点对应的处理器后调用本函数。
+     * @param type 描述符类型（wValue 高字节，如 CS_INTERFACE）
+     * @param index 描述符索引（wValue 低字节）
+     * @param out 输出缓冲，长度等于 wLength
+     * @return 写入 out 的字节数；0 表示不支持（核心回 STALL）
+     */
+    virtual std::size_t class_specific_descriptor_data(std::uint8_t type, std::uint8_t index,
+                                                       std::span<std::uint8_t> out) {
+        (void) index;
+        if (type != CS_INTERFACE) {
+            return 0;
         }
-        return endpoint_halted[endpoint_slot(ep_address)].load(std::memory_order_relaxed);
+        return copy_class_specific_descriptor(out);
     }
 
     /**
-     * @brief 清除本接口所有端点的 HALT 状态
+     * @brief 登记本接口用到的字符串
      *
-     * USB 2.0 §9.4.5：SetConfiguration() 和 SetInterface() 成功后端点 Halt
-     * 必须清零，即使请求的配置/接口与当前相同。设备级在标准请求成功后调用。
+     * 设备初始化时由 DeviceHandler 调用一次。默认实现把
+     * interface_string_to_register() 分配进池并记录 iInterface 索引；需要
+     * 额外字符串（MAC、厂商自定义字符串等）的子类先调用基类实现，再自行
+     * 用 pool.try_new_string() 分配并保存索引。
+     * @param pool 设备字符串池
+     * @return 成功返回空；池满返回错误
      */
-    void reset_endpoint_halt_state();
-
-    void set_transfer_operator(std::unique_ptr<TransferOperator> op) {
-        // 注意：HID 等基于 GenericTransfer 的类（handle_control_urb、
-        // handle_interrupt_transfer、send_input_report 里的
-        // GenericTransfer::from_handle）硬性依赖 handle 是 GenericTransfer。
-        // 默认 GenericTransferOperator 符合此假设；仅存储类（MSC 的
-        // StorageTransferOperator，走 Bulk 不经 from_handle）例外。除非你
-        // 清楚自己在做什么，否则不要给依赖 GenericTransfer 的接口换非
-        // Generic 的 op，否则 from_handle 强转是未定义行为
-        transfer_op_ = std::move(op);
-    }
-
-    // ========== 工具函数 ==========
-
-    [[nodiscard]] virtual std::uint8_t get_string_interface_value() const {
-        return string_interface;
-    }
-
-    /// 取 iInterface 指向的字符串；还没登记（未 setup）时返回 interface_string_to_register() 的默认名
-    [[nodiscard]] virtual std::wstring get_string_interface() const;
+    [[nodiscard]] virtual std::error_code register_strings(StringPool &pool);
 
     /**
-     * @brief 登记到设备字符串池的接口名（iInterface 的内容）
-     * @return 默认名字；需要自定义接口名的 handler（如 UAC 各接口、用户自定义 handler）重写本函数
-     * @note 在 register_strings（setup_interface_handlers）时读取一次
+     * @brief 本接口 iInterface 要登记的默认文本
+     * @return 字符串；空表示没有 iInterface
      */
     [[nodiscard]] virtual std::wstring interface_string_to_register() const {
         return L"Usbipdcpp Virtual Interface";
     }
 
     /**
-     * @brief 使 iInterface 与另一个 handler 一致（USBCCGP 移除 IAD 后，同功能接口靠 iInterface 分组）
-     * @param other 另一个接口 handler
-     * @note 必须在本 handler 登记字符串之前调用（register_strings 里、基类实现
-     *       之前）。对方已登记则复制其索引；对方尚未登记（索引为 0）时保持原值，
-     *       由先登记的一方分配、后登记的一方复制，因此双方都调用即可与顺序无关。
-     *       登记之后调用会把自己已占用的索引丢掉，别的地方还在用该索引时就对不上了
+     * @brief 类特定描述符是否要放进所有 alt setting
+     *
+     * 默认只放 alt 0（TinyUSB 做法）。UAC 的 AS 接口 alt 1 必须带格式
+     * 描述符，返回 true；UVC 等接口放所有 alt 会把配置描述符撑过 255 字节。
+     * @return true 表示每个 alt 都插入类描述符
      */
-    void sync_string_interface_from(const VirtualInterfaceHandler &other);
+    [[nodiscard]] virtual bool class_specific_descriptor_in_all_alts() const {
+        return false;
+    }
+
+    /**
+     * @brief setup_interface_handlers 末尾回调
+     *
+     * 此时接口号已确定、字符串已登记，需要把兄弟接口号写进类描述符的设备类
+     * （UVC/UAC/ECM/RNDIS）在这里重建类描述符。派生类重写时必须先调用父类
+     * 实现并向上传递返回值。
+     * @return 成功返回空；初始化失败返回具体错误
+     */
+    [[nodiscard]] virtual std::error_code on_setup_interface_handlers() {
+        return {};
+    }
+
+    /**
+     * @brief 接口描述符的 iInterface 字符串索引
+     *
+     * 索引由 register_strings() 从设备字符串池分配；0 表示没有接口字符串。
+     * UVC 的 VC/VS 需要相同的 iInterface，两个 handler 在登记时用
+     * sync_string_interface_from() 对齐。
+     * @return 字符串索引
+     */
+    [[nodiscard]] virtual std::uint8_t get_string_interface_value() const {
+        return string_interface;
+    }
+
+    /**
+     * @brief 取 iInterface 指向的字符串
+     * @return 已登记时返回池中的字符串；还没登记时返回 interface_string_to_register() 的默认名
+     */
+    [[nodiscard]] virtual std::wstring get_string_interface() const;
+
+    /**
+     * @brief 与同功能的另一个接口共享 iInterface 索引
+     *
+     * USBCCGP 移除 IAD 后靠相同 iInterface 把 VC/VS 归为同一功能。双方都
+     * 在 register_strings() 里、分配自己的字符串之前调用本函数即可与顺序
+     * 无关：先登记的一方分配，后登记的一方复制。登记之后再调用无效。
+     * @param other 另一个接口处理器
+     */
+    void sync_string_interface_from(const VirtualInterfaceHandler &other) noexcept {
+        if (other.string_interface != 0) {
+            string_interface = other.string_interface;
+        }
+    }
+
+    /**
+     * @brief 设备装配时要求的 MS OS 描述符
+     *
+     * Windows 依赖 MS OS Compatible ID 给 RNDIS 等设备绑定内置驱动。
+     * 设备类返回非空值时，DeviceHandler::setup_interface_handlers()
+     * 在装配阶段自动启用；调用方之后仍可显式覆盖。
+     * @return MS OS 描述符；不需要返回 nullopt
+     */
+    [[nodiscard]] virtual std::optional<MsOsDescriptor> required_ms_os_descriptor() const {
+        return std::nullopt;
+    }
+
+    /**
+     * @brief 接口关联描述符（IAD）
+     *
+     * 复合功能（CDC/UAC/UVC）的第一个接口返回它，核心在接口描述符之前输出。
+     * bFirstInterface 由核心回填，实现方不需要关心接口号。
+     * @return IAD；单接口功能返回 nullopt
+     */
+    [[nodiscard]] virtual std::optional<IadDesc> interface_association() const {
+        return std::nullopt;
+    }
 
 protected:
     /**
@@ -382,14 +650,51 @@ protected:
      */
     StringPool &get_string_pool() const;
 
-    TransferResponder *responder = nullptr;
-    VirtualDeviceHandler *device_handler = nullptr;
-    std::unique_ptr<TransferOperator> transfer_op_;
+    /**
+     * @brief 通知核心：该端点有新的 IN 数据
+     *
+     * 可在任意线程调用。USB/IP 适配器会重试挂起的 URB；UDC 后端会唤醒 USB
+     * 任务。
+     * @param address 端点地址
+     */
+    void notify_in_ready(std::uint8_t address);
 
-    /// 端点 halt 状态（下标 = 端点号 + 方向位压缩后的 0..31）。数据面在
-    /// 会话接收线程读、标准请求在同一线程写，但调度线程也可能路径经过
-    /// dispatch 之外的检查，用 atomic 避免数据竞争
-    std::array<std::atomic_bool, EndpointArray<bool>::capacity> endpoint_halted{};
+    /**
+     * @brief 通知核心：该端点从不可接收变为可接收
+     * @param address 端点地址
+     */
+    void notify_out_ready(std::uint8_t address);
+
+    /**
+     * @brief 通知核心：控制请求现在可以重新询问了
+     *
+     * 只在 on_control() 返回 ControlResult::deferred() 后调用；适配器会拿同一
+     * 份 setup 和 IN 缓冲重新调用 on_control()。
+     */
+    void notify_control_ready();
+
+    /**
+     * @brief 报告端点所属传输阶段失败，请求核心 STALL 该端点
+     *
+     * 端点 halt 状态由 DeviceHandler 统一管理；设备类只报告“这个端点归属
+     * 我的传输失败”，不能直接改写核心状态。核心会校验端点确实属于本处理器，
+     * 再置 halt 并通知传输层让在途/挂起的 URB 以 STALL 结束。典型场景是
+     * BOT 1.0 §6.6.1/§6.7 的 Bulk-In/Bulk-Out 错误处理。
+     * @param address 端点地址
+     */
+    void report_endpoint_stall(std::uint8_t address);
+
+    /**
+     * @brief 查询端点 halt 状态
+     * @param address 端点地址
+     * @return 是否处于 halt
+     */
+    [[nodiscard]] bool is_endpoint_halted(std::uint8_t address) const;
+
+protected:
+    /// 接口定义（由构造函数传入）
+    UsbInterface *handle_interface = nullptr;
+    DeviceHandler *device_handler = nullptr;
 
     /// 接口字符串索引：setup 阶段由 register_strings 分配、sync_string_interface_from 复制，
     /// 导出后只读；0 表示还没登记到设备池
@@ -397,6 +702,11 @@ protected:
 
     /// 设备字符串池（register_strings 时设置）；未登记时为空
     StringPool *string_pool = nullptr;
+
+private:
+    std::uint8_t interface_number_ = 0;
+
+    friend class DeviceHandler;
 };
 
 } // namespace usbipdcpp::device

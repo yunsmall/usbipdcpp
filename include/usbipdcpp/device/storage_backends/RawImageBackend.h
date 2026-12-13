@@ -19,7 +19,7 @@ namespace usbipdcpp::device {
  * 文件不存在时自动创建并填零到 initial_blocks 大小。
  * 文件已存在时根据实际大小估算块数（文件大小 / 512）。
  */
-class USBIPDCPP_API RawImageBackend : public StorageBackend {
+class USBIPDCPP_DEVICE_API RawImageBackend : public StorageBackend {
 public:
     /**
      * @param path           镜像文件路径

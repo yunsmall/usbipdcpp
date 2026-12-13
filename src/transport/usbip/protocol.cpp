@@ -6,7 +6,7 @@
 #include <asio.hpp>
 #include <spdlog/spdlog.h>
 #include <variant>
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/transport/usbip/DeviceWire.h"
 
 
@@ -556,7 +556,7 @@ usbipdcpp::usbip::UsbIpCommand::OpCmdVariant usbipdcpp::usbip::UsbIpCommand::get
 }
 
 usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_cmd_from_socket(
-        asio::ip::tcp::socket &sock, AbstDeviceHandler *handler, usbipdcpp::error_code &ec) {
+        asio::ip::tcp::socket &sock, UrbExecutor *handler, usbipdcpp::error_code &ec) {
     auto command = read_u32(sock, ec);
     if (ec) {
         normalize_read_error(ec);
@@ -596,8 +596,11 @@ usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_c
             request.number_of_packets = cmd.number_of_packets;
             request.interval = cmd.interval;
             request.setup = cmd.setup;
+            // USB/IP 的等时请求总带逐包描述符；长度为 0 的包是合法的，
+            // 桥不能把它当成“描述符缺失”去按 max_packet_size 顶替
+            request.iso_descriptors_provided = num_iso > 0;
 
-            auto *leaf_op = handler->get_transfer_operator()->get_operator_for_ep(real_ep);
+            auto *leaf_op = handler->transfer_operator()->get_operator_for_ep(real_ep);
             void *raw = leaf_op->alloc_transfer_handle(request);
             if (!raw) [[unlikely]] {
                 ec = std::make_error_code(std::errc::no_buffer_space);

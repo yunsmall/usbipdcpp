@@ -25,7 +25,7 @@ class TransferScheduler;
  * - 驱动线程调用 poll() 与 next_deadline()；同一驱动内 poll() 必须串行；
  * - stop() 返回后不得再调用 poll()；驱动对象须活到 stop() 返回。
  */
-class USBIPDCPP_API IsoSchedulerDriver {
+class USBIPDCPP_CORE_API IsoSchedulerDriver {
 public:
     virtual ~IsoSchedulerDriver() = default;
 
@@ -56,10 +56,10 @@ public:
  *
  * 不依赖 asio；按 poll() 返回的下次 deadline 定时唤醒驱动线程。PC 上没有
  * 额外安装驱动时使用；RTOS 应用希望用自己的定时器时，给
- * VirtualDeviceHandler::set_iso_scheduler_driver 传 RTOS 实现即可，本类
+ * VirtualDeviceUrbBridge::set_iso_scheduler_driver 传 RTOS 实现即可，本类
  * 不会被构造。
  */
-class USBIPDCPP_API ThreadIsoSchedulerDriver final : public IsoSchedulerDriver {
+class USBIPDCPP_CORE_API ThreadIsoSchedulerDriver final : public IsoSchedulerDriver {
 public:
     ThreadIsoSchedulerDriver() = default;
     ~ThreadIsoSchedulerDriver() override;

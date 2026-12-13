@@ -1,6 +1,7 @@
 #include "usbipdcpp/device/VirtualFunction.h"
 
-#include "usbipdcpp/device/MSOSSimpleVirtualDeviceHandler.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 
 namespace usbipdcpp::device {
 
@@ -40,11 +41,15 @@ std::error_code locate_function_interfaces(UsbDevice &device, std::uint8_t first
 
 } // namespace
 
-std::shared_ptr<VirtualDeviceHandler> ensure_virtual_device_handler(UsbDevice &device) {
-    if (device.handler) {
-        return std::dynamic_pointer_cast<VirtualDeviceHandler>(device.handler);
+std::shared_ptr<DeviceHandler> ensure_virtual_device_handler(UsbDevice &device) {
+    if (!device.handler) {
+        return device.with_device_handler<DeviceHandler>();
     }
-    return device.with_handler<MSOSSimpleVirtualDeviceHandler>();
+    auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(device.handler);
+    if (!bridge) {
+        return {};
+    }
+    return std::dynamic_pointer_cast<DeviceHandler>(bridge->device_handler());
 }
 
 std::error_code attach_function(UsbDevice &device, VirtualFunction &function,

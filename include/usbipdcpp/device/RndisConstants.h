@@ -143,8 +143,9 @@ struct RndisInitCmplt {
     std::uint32_t af_list_offset; // 0：无地址族列表
     std::uint32_t af_list_size;
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, request_id, status, major_version, minor_version,
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, request_id, status, major_version, minor_version,
                             device_flags, medium, max_packets_per_transfer, max_transfer_size,
                             packet_alignment_factor, af_list_offset, af_list_size);
     }
@@ -173,8 +174,9 @@ struct RndisQueryCmplt {
     std::uint32_t information_buffer_length;
     std::uint32_t information_buffer_offset; // 16：数据紧跟 24 字节头
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, request_id, status, information_buffer_length,
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, request_id, status, information_buffer_length,
                             information_buffer_offset);
     }
 };
@@ -199,8 +201,9 @@ struct RndisSetCmplt {
     std::uint32_t request_id;
     std::uint32_t status;
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, request_id, status);
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, request_id, status);
     }
 };
 static_assert(sizeof(RndisSetCmplt) == 16, "RNDIS_MSG_SET_C 固定 16 字节");
@@ -212,8 +215,9 @@ struct RndisResetCmplt {
     std::uint32_t status;
     std::uint32_t addressing_reset; // 1 = 地址/状态信息已复位
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, status, addressing_reset);
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, status, addressing_reset);
     }
 };
 static_assert(sizeof(RndisResetCmplt) == 16, "RNDIS_MSG_RESET_C 固定 16 字节");
@@ -225,8 +229,9 @@ struct RndisKeepaliveCmplt {
     std::uint32_t request_id;
     std::uint32_t status;
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, request_id, status);
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, request_id, status);
     }
 };
 static_assert(sizeof(RndisKeepaliveCmplt) == 16, "RNDIS_MSG_KEEPALIVE_C 固定 16 字节");
@@ -239,8 +244,9 @@ struct RndisIndicateStatusMsg {
     std::uint32_t status_buffer_length; // 0
     std::uint32_t status_buffer_offset; // 0
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, status, status_buffer_length, status_buffer_offset);
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, status, status_buffer_length, status_buffer_offset);
     }
 };
 static_assert(sizeof(RndisIndicateStatusMsg) == 20, "RNDIS_MSG_INDICATE 固定 20 字节");
@@ -268,8 +274,9 @@ struct RndisPacketHeader {
     std::uint32_t vc_handle;
     std::uint32_t reserved;
 
-    void append_to(data_type &d) const {
-        vector_append_to_le(d, message_type, message_length, data_offset, data_length, oob_data_offset,
+    template<typename Container>
+    bool append_to(Container &d) const {
+        return append_le(d,message_type, message_length, data_offset, data_length, oob_data_offset,
                             oob_data_length, num_oob_data_elements, per_packet_info_offset,
                             per_packet_info_length, vc_handle, reserved);
     }
@@ -287,7 +294,7 @@ static_assert(sizeof(RndisPacketHeader) == 44, "RNDIS_MSG_PACKET 头固定 44 �
 
 /// RESPONSE_AVAILABLE 通知：中断 IN 端点发 8 字节（两个 LE32：{1, 0}），
 /// 主机据此 GET_ENCAPSULATED_RESPONSE 取走排队响应（对齐内核 resp_avail 回调）
-inline data_type make_rndis_response_available_notification() {
+inline std::array<std::uint8_t, 8> make_rndis_response_available_notification() {
     return {1, 0, 0, 0, 0, 0, 0, 0};
 }
 } // namespace usbipdcpp::device

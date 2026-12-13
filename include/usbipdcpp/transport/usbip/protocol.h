@@ -205,7 +205,7 @@ namespace UsbIpCommand {
      * @return 获取到的命令
      */
     USBIPDCPP_USBIP_API usbipdcpp::usbip::UsbIpCommand::CmdVariant
-    get_cmd_from_socket(asio::ip::tcp::socket &sock, AbstDeviceHandler *handler,
+    get_cmd_from_socket(asio::ip::tcp::socket &sock, UrbExecutor *handler,
                         usbipdcpp::error_code &ec);
 } // namespace UsbIpCommand
 

@@ -11,6 +11,10 @@ void bind_interface(py::module_ &m) {
             .def_readwrite("interface_class", &usbipdcpp::UsbInterface::interface_class)
             .def_readwrite("interface_subclass", &usbipdcpp::UsbInterface::interface_subclass)
             .def_readwrite("interface_protocol", &usbipdcpp::UsbInterface::interface_protocol)
+            // 复合设备里接口号不一定等于数组下标；接口级控制请求按
+            // bInterfaceNumber 路由，必须可写
+            .def_readwrite("interface_number", &usbipdcpp::UsbInterface::interface_number)
+            .def_readwrite("current_altsetting", &usbipdcpp::UsbInterface::current_altsetting)
             .def_property_readonly("endpoints",
                                    [](const usbipdcpp::UsbInterface &self) { return self.current_endpoints(); })
             .def(

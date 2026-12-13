@@ -1,485 +1,284 @@
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
-#include <chrono>
-#include <thread>
+#include <algorithm>
+#include <array>
 
-#include <spdlog/spdlog.h>
+#include "usbipdcpp/device/descriptors/KeyboardReportDescriptor.h"
 
 namespace usbipdcpp::device {
 
-KeyboardHandler::KeyboardHandler(UsbInterface &handle_interface) :
-    HidVirtualInterfaceHandler(handle_interface) {
-    // 两个独立报告，通过 Report ID 区分（兼容 Boot Protocol）
-    report_descriptor_ = {
-            // ===== Report ID 1: 标准键盘 =====
-            // Usage Page (Generic Desktop)
-            0x05,
-            0x01,
-            // Usage (Keyboard)
-            0x09,
-            0x06,
-            // Collection (Application)
-            0xA1,
-            0x01,
-            // Report ID (1)
-            0x85,
-            0x01,
-            // Usage Page (Key Codes)
-            0x05,
-            0x07,
-            // Usage Minimum (224 = Left Ctrl)
-            0x19,
-            0xE0,
-            // Usage Maximum (231 = Right GUI)
-            0x29,
-            0xE7,
-            // Logical Minimum (0)
-            0x15,
-            0x00,
-            // Logical Maximum (1)
-            0x25,
-            0x01,
-            // Report Size (1)
-            0x75,
-            0x01,
-            // Report Count (8)
-            0x95,
-            0x08,
-            // Input (Data,Var,Abs) — 修饰键字节
-            0x81,
-            0x02,
-            // Report Size (8)
-            0x75,
-            0x08,
-            // Report Count (1)
-            0x95,
-            0x01,
-            // Input (Const) — 保留字节
-            0x81,
-            0x01,
-            // Usage Page (Key Codes)
-            0x05,
-            0x07,
-            // Usage Minimum (0)
-            0x19,
-            0x00,
-            // Usage Maximum (101)
-            0x29,
-            0x65,
-            // Logical Minimum (0)
-            0x15,
-            0x00,
-            // Logical Maximum (101)
-            0x25,
-            0x65,
-            // Report Size (8)
-            0x75,
-            0x08,
-            // Report Count (6)
-            0x95,
-            0x06,
-            // Input (Data,Var,Abs) — 按键码
-            0x81,
-            0x00,
-            // HID 1.11 §6.2.2 报告描述符：LED Usage Page 0x08，
-            // Num Lock(1)..Kana(5) 见 HUT 1.6 §12（LED Page）
-            // Usage Page (LEDs)
-            0x05,
-            0x08,
-            // Usage Minimum (1 = Num Lock)
-            0x19,
-            0x01,
-            // Usage Maximum (5 = Kana)
-            0x29,
-            0x05,
-            // Logical Minimum (0)
-            0x15,
-            0x00,
-            // Logical Maximum (1)
-            0x25,
-            0x01,
-            // Report Count (5)
-            0x95,
-            0x05,
-            // Report Size (1)
-            0x75,
-            0x01,
-            // Output (Data,Var,Abs) — LED 状态位：主机用 SET_REPORT 下发，
-            // 内核 usbhid 据此创建 capslock/numlock 等 LED class 设备
-            0x91,
-            0x02,
-            // Report Count (1)
-            0x95,
-            0x01,
-            // Report Size (3)
-            0x75,
-            0x03,
-            // Output (Const) — 补齐到一个字节（HID 1.11 键盘 LED 报告）
-            0x91,
-            0x01,
-            // End Collection (Keyboard)
-            0xC0,
-            // ===== Report ID 2: Consumer Control =====
-            // Usage Page (Consumer)
-            0x05,
-            0x0C,
-            // Usage (Consumer Control)
-            0x09,
-            0x01,
-            // Collection (Application)
-            0xA1,
-            0x01,
-            // Report ID (2)
-            0x85,
-            0x02,
-            // Usage Min (0)
-            0x19,
-            0x00,
-            // Usage Max (0x03FF)
-            0x2A,
-            0xFF,
-            0x03,
-            // Logical Min (0)
-            0x15,
-            0x00,
-            // Logical Max (0x03FF)
-            0x26,
-            0xFF,
-            0x03,
-            // Report Size (16)
-            0x75,
-            0x10,
-            // Report Count (1)
-            0x95,
-            0x01,
-            // Input (Data,Arr,Abs)
-            0x81,
-            0x00,
-            // End Collection (Consumer Control)
-            0xC0,
+KeyboardHandler::KeyboardHandler(UsbInterface &interface) :
+    HidVirtualInterfaceHandler(interface, std::span<const std::uint8_t>(keyboard_report_descriptor,
+                                                            keyboard_report_descriptor_size)) {
+}
+
+UsbInterface KeyboardHandler::make_interface(std::uint8_t in_ep) {
+    return UsbInterface{
+            .interface_class = static_cast<std::uint8_t>(ClassCode::HID),
+            .interface_subclass = 0x01, // Boot Interface Subclass
+            .interface_protocol = 0x01, // Keyboard
+            .interface_number = 0,
+            .endpoints = {{
+                    UsbEndpoint{
+                            .address = in_ep,
+                            .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
+                            .max_packet_size = 16,
+                            .interval = 10,
+                    },
+            }},
     };
 }
 
-void KeyboardHandler::on_new_connection(TransferResponder &current_session, error_code &ec) {
-    HidVirtualInterfaceHandler::on_new_connection(current_session, ec);
-
-    // 锁内置位再唤醒（与 on_disconnection 同源的标准 CV 模式）：
-    // 无锁置位会让 wait_for_client 的 CV 分支等满超时才醒来
-    {
-        std::lock_guard lock(client_connect_mutex_);
-        client_connected_ = true;
-    }
-    client_connected_.notify_all();
-    client_connect_cv_.notify_all();
-
-    should_stop_ = false;
+void KeyboardHandler::on_connection() {
+    // 新会话不复位 boot_protocol_/idle_speed_：物理设备一直挂在服务器上，
+    // 这两个状态由主机请求改变，跨会话保留
     {
         std::lock_guard lock(state_mutex_);
-        current_state_ = KeyboardState{};
-        last_state_ = KeyboardState{};
+        state_ = KeyboardState{};
+        keyboard_dirty_ = true; // 新会话先发一帧空报告，避免主机保留旧按键状态
+        consumer_usage_ = 0;
+        consumer_dirty_ = false;
     }
-    // boot_protocol_ / idle_speed_ 是 HID 设备状态：新客户端连接不会复位
-    // 设备（物理设备一直挂在服务器上），它们由主机的 SET_PROTOCOL /
-    // SET_IDLE 改变，跨会话保留。
-
-    send_thread_ = std::thread([this]() {
-        while (!should_stop_) {
-            std::unique_lock lock(state_mutex_);
-            state_cv_.wait(lock, [this]() { return current_state_ != last_state_ || should_stop_; });
-            if (should_stop_)
-                break;
-
-            bool kb_changed =
-                    (current_state_.modifier != last_state_.modifier) || (current_state_.keys != last_state_.keys);
-            bool consumer_set = (current_state_.consumer_usage != 0);
-
-            // Report ID 1: 标准键盘（9 字节含 Report ID）
-            // Boot 协议下改用 HID 1.11 Appendix B.1 的固定 8 字节报告：
-            // 修饰键、保留字节、6 个按键码，不带 Report ID
-            if (kb_changed) {
-                if (boot_protocol_.load()) {
-                    std::array<std::uint8_t, 8> report{};
-                    report[0] = current_state_.modifier;
-                    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-                        report[2 + i] = current_state_.keys[i];
-                    }
-                    send_input_report(report);
-                }
-                else {
-                    std::array<std::uint8_t, 9> report{};
-                    report[0] = REPORT_ID_KEYBOARD;
-                    report[1] = current_state_.modifier;
-                    report[2] = 0; // 保留字节
-                    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-                        report[3 + i] = current_state_.keys[i];
-                    }
-                    send_input_report(report);
-                }
-            }
-            // Report ID 2: Consumer Control（3 字节含 Report ID），单次触发后自动清零。
-            // Boot 协议没有 Consumer 报告，直接丢弃（仍要清零，避免状态卡住）
-            if (consumer_set) {
-                if (!boot_protocol_.load()) {
-                    std::array<std::uint8_t, 3> report{};
-                    report[0] = REPORT_ID_CONSUMER;
-                    uint16_t usage = current_state_.consumer_usage;
-                    report[1] = usage & 0xFF;
-                    report[2] = (usage >> 8) & 0xFF;
-                    send_input_report(report);
-                }
-                current_state_.consumer_usage = 0;
-            }
-
-            last_state_ = current_state_;
-        }
-    });
+    HidVirtualInterfaceHandler::on_connection();
 }
 
-void KeyboardHandler::on_disconnection(error_code &ec) {
-    // 锁内置位再唤醒（标准 CV 模式）：无锁置位 + notify 会丢失唤醒——
-    // send_thread_ 在 wait 的"检查谓词→睡眠"窗口错过 notify 后永久睡眠，
-    // 下面的 join() 卡死（压测复现）
-    {
-        std::lock_guard lock(state_mutex_);
-        should_stop_ = true;
-    }
-    state_cv_.notify_all();
-    if (send_thread_.joinable())
-        send_thread_.join();
-    client_connected_ = false;
-    HidVirtualInterfaceHandler::on_disconnection(ec);
-}
-
-std::uint16_t KeyboardHandler::get_report_descriptor_size() {
-    return static_cast<std::uint16_t>(report_descriptor_.size());
-}
-
-data_type KeyboardHandler::get_report_descriptor() {
-    return report_descriptor_;
-}
-
-data_type KeyboardHandler::request_get_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
-                                              std::uint32_t *p_status) {
-    if (static_cast<HIDReportType>(type) == HIDReportType::Input) {
-        std::lock_guard lock(state_mutex_);
-        if (boot_protocol_.load()) {
-            // Boot 协议：固定 8 字节、无 Report ID（HID 1.11 Appendix B.1）
-            data_type result(8, 0);
-            result[0] = current_state_.modifier;
+std::size_t KeyboardHandler::fill_report(std::span<std::uint8_t> buffer) {
+    if (keyboard_dirty_) {
+        keyboard_dirty_ = false;
+        // 键盘和 Consumer 在同一次状态变化里都可能待发：一次 IN 只能送一份。
+        // 基类 mark_dirty 会通过 has_pending_report() 继续排干 Consumer 报告
+        if (boot_protocol_.load(std::memory_order_relaxed)) {
+            // Boot 协议固定 8 字节、无 Report ID（HID 1.11 Appendix B.1）：
+            // [修饰键][保留][6 个按键码]
+            std::array<std::uint8_t, 8> report{};
+            report[0] = state_.modifier;
             for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-                result[2 + i] = current_state_.keys[i];
+                report[2 + i] = state_.keys[i];
             }
-            return result;
+            const auto length = std::min(buffer.size(), report.size());
+            std::copy_n(report.begin(), length, buffer.begin());
+            return length;
         }
-        if (report_id == REPORT_ID_CONSUMER) {
-            // Consumer Control 报告（3 字节含 Report ID）
-            data_type result(3, 0);
-            result[0] = REPORT_ID_CONSUMER;
-            uint16_t consumer = current_state_.consumer_usage;
-            result[1] = consumer & 0xFF;
-            result[2] = (consumer >> 8) & 0xFF;
-            return result;
-        }
-        // 默认返回键盘报告（9 字节含 Report ID）
-        data_type result(9, 0);
-        result[0] = REPORT_ID_KEYBOARD;
-        result[1] = current_state_.modifier;
-        result[2] = 0;
+        // Report 协议：Report ID 1（标准键盘，9 字节含 Report ID）：
+        // [ID][修饰键][保留][6 个按键码]
+        std::array<std::uint8_t, 9> report{};
+        report[0] = REPORT_ID_KEYBOARD;
+        report[1] = state_.modifier;
+        report[2] = 0;
         for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-            result[3 + i] = current_state_.keys[i];
+            report[3 + i] = state_.keys[i];
         }
-        return result;
+        const auto length = std::min(buffer.size(), report.size());
+        std::copy_n(report.begin(), length, buffer.begin());
+        return length;
     }
-    if (static_cast<HIDReportType>(type) == HIDReportType::Output) {
-        // HID 1.11 §7.2.1：GET_REPORT 是强制请求；键盘定义了 Output 报告
-        // （LED，Report ID 1）时必须返回当前值，没定义 Output 报告的 ID 才 STALL
-        if (report_id == REPORT_ID_KEYBOARD) {
-            *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
-            return {led_status_.load()};
+
+    if (consumer_dirty_) {
+        consumer_dirty_ = false;
+        const auto usage = consumer_usage_;
+        consumer_usage_ = 0;
+        if (boot_protocol_.load(std::memory_order_relaxed)) {
+            // Boot 协议没有 Consumer 报告，丢弃这次按键
+            return 0;
         }
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        // Report ID 2（Consumer Control，3 字节含 Report ID）：单次触发后
+        // 自动清零，不表示按住状态
+        const std::array<std::uint8_t, 3> report{
+                REPORT_ID_CONSUMER,
+                static_cast<std::uint8_t>(usage & 0xFF),
+                static_cast<std::uint8_t>(usage >> 8),
+        };
+        const auto length = std::min(buffer.size(), report.size());
+        std::copy_n(report.begin(), length, buffer.begin());
+        return length;
     }
-    *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-    return {};
+
+    return 0;
 }
 
-void KeyboardHandler::request_set_report(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
-                                         const data_type &data, std::uint32_t *p_status) {
-    // 主机发送的输出报告：LED 状态。data 可能含 Report ID 前缀
-    if (static_cast<HIDReportType>(type) == HIDReportType::Output && !data.empty()) {
-        led_status_ = (length > 1 && data[0] <= 0x02) ? data[1] : data[0];
-        *p_status = 0;
-        return;
+bool KeyboardHandler::has_pending_report() const {
+    // 调用时 state_mutex_ 已由基类持有
+    return keyboard_dirty_ || consumer_dirty_;
+}
+
+std::size_t KeyboardHandler::on_get_report(std::uint8_t report_type, std::uint8_t report_id,
+                                           std::span<std::uint8_t> buffer) {
+    constexpr std::uint8_t report_type_output = 2;
+    constexpr std::uint8_t report_type_input = 1;
+    // HID 1.11 §7.2.1：键盘的 Output 报告只有 Report ID 1（LED 位图）
+    if (report_type == report_type_output) {
+        if (report_id != REPORT_ID_KEYBOARD || buffer.empty()) {
+            return 0;
+        }
+        buffer[0] = led_status_.load(std::memory_order_relaxed);
+        return 1;
     }
-    HidVirtualInterfaceHandler::request_set_report(type, report_id, length, data, p_status);
-}
-
-data_type KeyboardHandler::request_get_idle(std::uint8_t type, std::uint8_t report_id, std::uint16_t length,
-                                            std::uint32_t *p_status) {
-    // HID 1.11 §7.2.3：GET_IDLE 的 wLength 为 1，数据就是 idle rate 一个字节
-    // （0 = 无限）。多返回的字节会被主机按 wLength 截掉，只有低字节有效
-    return {static_cast<std::uint8_t>(idle_speed_.load() & 0xFF)};
-}
-
-void KeyboardHandler::request_set_idle(std::uint8_t speed, std::uint32_t *p_status) {
-    idle_speed_ = speed;
-    *p_status = 0;
-}
-
-std::uint8_t KeyboardHandler::request_get_protocol(std::uint32_t *p_status) {
-    *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
-    return boot_protocol_.load() ? static_cast<std::uint8_t>(HIDProtocolType::Boot)
-                                 : static_cast<std::uint8_t>(HIDProtocolType::Report);
-}
-
-void KeyboardHandler::request_set_protocol(std::uint16_t type, std::uint32_t *p_status) {
-    // HID 1.11 §7.2.6：Boot 子类接口必须支持 0/1 两种协议，切换后输入报告
-    // 立刻改用对应格式（Boot = Appendix B.1 的 8 字节报告）
-    if (type <= static_cast<std::uint16_t>(HIDProtocolType::Report)) {
-        boot_protocol_ = (type == static_cast<std::uint16_t>(HIDProtocolType::Boot));
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
+    // Input 报告直接按当前按键状态构造，不能走 fill_report：它会清 dirty
+    // 标志，把待发的中断报告吞掉。调用方（HID 基类）已持有 state_mutex_
+    if (report_type == report_type_input) {
+        if (boot_protocol_.load(std::memory_order_relaxed)) {
+            const std::array<std::uint8_t, 8> report{state_.modifier, 0, state_.keys[0], state_.keys[1],
+                                                     state_.keys[2],   state_.keys[3], state_.keys[4],
+                                                     state_.keys[5]};
+            const auto length = std::min(buffer.size(), report.size());
+            std::copy_n(report.begin(), length, buffer.begin());
+            return length;
+        }
+        const std::array<std::uint8_t, 9> report{
+                REPORT_ID_KEYBOARD, state_.modifier, 0,           state_.keys[0], state_.keys[1],
+                state_.keys[2],     state_.keys[3], state_.keys[4], state_.keys[5],
+        };
+        const auto length = std::min(buffer.size(), report.size());
+        std::copy_n(report.begin(), length, buffer.begin());
+        return length;
     }
-    else {
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-    }
+    // Feature 报告未定义；交给基类按输入报告形式应答（GET_REPORT 是强制请求，
+    // 不能因为未知类型直接让主机挂住）
+    return HidVirtualInterfaceHandler::on_get_report(report_type, report_id, buffer);
 }
 
-// ========== 按键 API ==========
+void KeyboardHandler::on_output_report(std::span<const std::uint8_t> data) {
+    // 键盘 LED 报告：可能是 [LED] 或 [ReportID, LED]。Report ID 1 是键盘
+    // 输出报告（LED 位定义见 KeyboardLED），非 1 的 ID 没有定义输出报告
+    std::uint8_t leds = 0;
+    if (data.size() >= 2 && data[0] == REPORT_ID_KEYBOARD) {
+        leds = data[1];
+    }
+    else if (!data.empty()) {
+        leds = data[0];
+    }
+    led_status_.store(leds, std::memory_order_relaxed);
+}
 
 void KeyboardHandler::press_key(std::uint8_t keycode) {
-    if (keycode == 0)
-        return;
-
-    std::lock_guard lock(state_mutex_);
-    // 检查是否已按下
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        if (current_state_.keys[i] == keycode)
-            return;
-    }
-    // 插入到第一个空闲槽位
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        if (current_state_.keys[i] == 0) {
-            current_state_.keys[i] = keycode;
-            state_cv_.notify_one();
+    bool changed = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        if (std::find(state_.keys.begin(), state_.keys.end(), keycode) != state_.keys.end()) {
             return;
         }
+        auto slot = std::find(state_.keys.begin(), state_.keys.end(), std::uint8_t{0});
+        if (slot == state_.keys.end()) {
+            return;
+        }
+        *slot = keycode;
+        keyboard_dirty_ = true;
+        mark_dirty_locked();
+        changed = true;
     }
-    SPDLOG_WARN("键盘按键已满（{} 键），忽略 0x{:02X}", MAX_KEYS, keycode);
+    if (changed) {
+        notify_in_ready(in_ep_);
+    }
 }
 
 void KeyboardHandler::release_key(std::uint8_t keycode) {
-    if (keycode == 0)
-        return;
-
-    std::lock_guard lock(state_mutex_);
-    bool found = false;
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        if (current_state_.keys[i] == keycode) {
-            current_state_.keys[i] = 0;
-            found = true;
-            break;
+    bool changed = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        auto slot = std::find(state_.keys.begin(), state_.keys.end(), keycode);
+        if (slot != state_.keys.end()) {
+            *slot = 0;
+            keyboard_dirty_ = true;
+            mark_dirty_locked();
+            changed = true;
         }
     }
-    if (!found)
-        return;
-
-    // 压缩：移除空洞
-    std::size_t write = 0;
-    for (std::size_t read = 0; read < MAX_KEYS; ++read) {
-        if (current_state_.keys[read] != 0) {
-            current_state_.keys[write++] = current_state_.keys[read];
-        }
+    if (changed) {
+        notify_in_ready(in_ep_);
     }
-    for (std::size_t i = write; i < MAX_KEYS; ++i) {
-        current_state_.keys[i] = 0;
-    }
-    state_cv_.notify_one();
 }
 
 void KeyboardHandler::release_all() {
-    std::lock_guard lock(state_mutex_);
-    bool changed = current_state_.modifier != 0;
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        if (current_state_.keys[i] != 0) {
-            changed = true;
-            current_state_.keys[i] = 0;
-        }
+    {
+        std::lock_guard lock(state_mutex_);
+        state_ = KeyboardState{};
+        keyboard_dirty_ = true;
+        mark_dirty_locked();
     }
-    current_state_.modifier = 0;
-    if (changed)
-        state_cv_.notify_one();
+    notify_in_ready(in_ep_);
 }
 
 void KeyboardHandler::press_keys(std::initializer_list<std::uint8_t> keycodes) {
-    std::lock_guard lock(state_mutex_);
-    // 先清零
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        current_state_.keys[i] = 0;
-    }
-    std::size_t idx = 0;
-    for (auto kc: keycodes) {
-        if (kc != 0 && idx < MAX_KEYS) {
-            current_state_.keys[idx++] = kc;
+    bool changed = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        for (const auto keycode: keycodes) {
+            if (std::find(state_.keys.begin(), state_.keys.end(), keycode) != state_.keys.end()) {
+                continue;
+            }
+            auto slot = std::find(state_.keys.begin(), state_.keys.end(), std::uint8_t{0});
+            if (slot == state_.keys.end()) {
+                break;
+            }
+            *slot = keycode;
+            changed = true;
+        }
+        if (changed) {
+            keyboard_dirty_ = true;
+            mark_dirty_locked();
         }
     }
-    state_cv_.notify_one();
+    if (changed) {
+        notify_in_ready(in_ep_);
+    }
 }
 
 bool KeyboardHandler::is_key_pressed(std::uint8_t keycode) const {
     std::lock_guard lock(state_mutex_);
-    for (std::size_t i = 0; i < MAX_KEYS; ++i) {
-        if (current_state_.keys[i] == keycode)
-            return true;
-    }
-    return false;
+    return std::find(state_.keys.begin(), state_.keys.end(), keycode) != state_.keys.end();
 }
 
-// ========== 修饰键 API ==========
-
 void KeyboardHandler::set_modifier(std::uint8_t mask) {
-    std::lock_guard lock(state_mutex_);
-    auto old = current_state_.modifier;
-    current_state_.modifier |= mask;
-    if (current_state_.modifier != old)
-        state_cv_.notify_one();
+    bool changed = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        const auto next = static_cast<std::uint8_t>(state_.modifier | mask);
+        if (next != state_.modifier) {
+            state_.modifier = next;
+            keyboard_dirty_ = true;
+            mark_dirty_locked();
+            changed = true;
+        }
+    }
+    if (changed) {
+        notify_in_ready(in_ep_);
+    }
 }
 
 void KeyboardHandler::clear_modifier(std::uint8_t mask) {
-    std::lock_guard lock(state_mutex_);
-    auto old = current_state_.modifier;
-    current_state_.modifier &= ~mask;
-    if (current_state_.modifier != old)
-        state_cv_.notify_one();
+    bool changed = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        const auto next = static_cast<std::uint8_t>(state_.modifier & ~mask);
+        if (next != state_.modifier) {
+            state_.modifier = next;
+            keyboard_dirty_ = true;
+            mark_dirty_locked();
+            changed = true;
+        }
+    }
+    if (changed) {
+        notify_in_ready(in_ep_);
+    }
 }
 
 std::uint8_t KeyboardHandler::get_modifier() const {
     std::lock_guard lock(state_mutex_);
-    return current_state_.modifier;
+    return state_.modifier;
 }
-
-// ========== 媒体键 API ==========
 
 void KeyboardHandler::press_media_key(std::uint16_t usage) {
-    std::lock_guard lock(state_mutex_);
-    current_state_.consumer_usage = usage;
-    state_cv_.notify_one();
+    {
+        std::lock_guard lock(state_mutex_);
+        consumer_usage_ = usage;
+        consumer_dirty_ = true;
+        mark_dirty_locked();
+    }
+    notify_in_ready(in_ep_);
 }
-
-// ========== LED 状态 ==========
 
 std::uint8_t KeyboardHandler::get_led_status() const {
-    return led_status_.load();
-}
-
-bool KeyboardHandler::wait_for_client(int timeout_ms) {
-    if (timeout_ms < 0) {
-        client_connected_.wait(false);
-        return true;
-    }
-    std::unique_lock lock(client_connect_mutex_);
-    return client_connect_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                                       [this] { return client_connected_.load(); });
+    return led_status_.load(std::memory_order_relaxed);
 }
 
 } // namespace usbipdcpp::device

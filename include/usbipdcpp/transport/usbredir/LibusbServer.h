@@ -15,7 +15,7 @@ namespace usbipdcpp::usbredir {
  * @brief 把本机物理 USB 设备通过 usbredir 导出的完整服务器
  *
  * 内部组合了 make_host_device、一条 libusb 事件线程和 usbredir::Server：
- * - 事件循环负责派发 libusb 传输完成（LibusbDeviceHandler 自身不带循环）
+ * - 事件循环负责派发 libusb 传输完成（LibusbUrbExecutor 自身不带循环）
  * - 有 hotplug 时自动监听拔出，调用 notify_device_removed 并通知应用
  * - 没有 hotplug（Android/termux）时，拔出在下一次传输失败时被发现
  *

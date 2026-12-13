@@ -176,6 +176,14 @@ public:
         return entries_.size();
     }
 
+    [[nodiscard]] static constexpr std::size_t capacity() noexcept {
+        return Capacity;
+    }
+
+    [[nodiscard]] bool full() const noexcept {
+        return entries_.full();
+    }
+
     [[nodiscard]] bool empty() const noexcept {
         return entries_.empty();
     }

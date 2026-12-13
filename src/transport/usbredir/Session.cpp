@@ -12,7 +12,7 @@
 #include <asio/write.hpp>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/core/handler/DeviceHandler.h"
+#include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
 
 namespace usbipdcpp::usbredir::detail {
@@ -208,8 +208,7 @@ void Session::run() {
 
     error_code connect_ec;
     // usbredir 没有总线帧时钟，等时传输需要软件模拟帧节奏
-    device_->handler->set_iso_pacing(IsoPacing::Software);
-    device_->handler->on_new_connection(*this, connect_ec);
+    device_->handler->start(*this, IsoPacing::Software, connect_ec);
     if (connect_ec) {
         SPDLOG_ERROR("usbredir: 设备会话建立失败：{}", connect_ec.message());
         {
@@ -253,7 +252,7 @@ void Session::run() {
 
     if (device_ && device_->handler) {
         error_code disconnect_ec;
-        device_->handler->on_disconnection(disconnect_ec);
+        device_->handler->stop(disconnect_ec);
     }
 
     {

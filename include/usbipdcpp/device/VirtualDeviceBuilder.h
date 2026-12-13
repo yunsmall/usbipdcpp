@@ -11,9 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/Export.h"
-#include "usbipdcpp/device/VirtualDeviceHandler.h"
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 
 namespace usbipdcpp::device {
@@ -37,16 +37,16 @@ struct VirtualDeviceBuildResult {
 /**
  * @brief 虚拟设备构建器 — 用功能（VirtualFunction）声明设备，自动处理装配细节
  *
- * 负责：按功能顺序拼接接口并连续编号、仲裁设备级类信息、创建/校验设备级
- * handler、逐个功能绑定、统一调用一次 setup_interface_handlers，并校验
- * 端点地址冲突和功能能力要求。调用方不再接触 interface_number、
- * bind_interface、set_xxx_handler、setup 顺序和 IAD 登记。
+ * 按功能顺序拼接接口并连续编号、仲裁设备级类信息、创建/校验
+ * 设备级处理器、逐个功能绑定、统一调用一次 setup_interface_handlers，并校验
+ * 端点地址冲突。调用方不再接触 interface_number、bind_interface、
+ * setup 顺序和 IAD 登记。
  *
- * 单接口功能和多接口功能走同一入口；需要特殊 handler 或厂商私有逻辑时，
- * 用 with_device_handler 注入设备级 handler，或直接使用 make_interface +
+ * 单接口功能和多接口功能走同一入口；需要特殊处理器或厂商私有逻辑时，
+ * 用 with_device_handler 注入设备级处理器，或直接使用 make_interface +
  * attach_function 的低级 API。
  */
-class USBIPDCPP_API VirtualDeviceBuilder {
+class USBIPDCPP_DEVICE_API VirtualDeviceBuilder {
 public:
     /**
      * @param busid 设备 busid（如 "1-1"）
@@ -77,7 +77,12 @@ public:
     VirtualDeviceBuilder &set_device_class(std::uint8_t class_code, std::uint8_t subclass = 0,
                                            std::uint8_t protocol = 0);
 
-    /// 添加功能（按添加顺序决定接口顺序）
+    /**
+     * @brief 添加功能
+     * @param function 功能对象
+     * @return 本 builder（链式调用）
+     * @note 按添加顺序决定接口顺序
+     */
     VirtualDeviceBuilder &add(std::unique_ptr<VirtualFunction> function);
 
     /// 添加功能（就地构造）
@@ -87,24 +92,23 @@ public:
     }
 
     /**
-     * @brief 注入自定义设备级 handler
+     * @brief 注入自定义设备级处理器
      *
-     * 默认使用 MSOSSimpleVirtualDeviceHandler（Simple 的超集，未配置 MS OS
-     * 时行为与 Simple 相同）。自定义类型必须派生自 VirtualDeviceHandler；
-     * 功能要求的能力（如 MS OS 描述符）不支持时 build 返回
-     * DEVICE_FEATURE_UNSUPPORTED。
-     * @tparam T handler 类型
-     * @tparam Args 传给 handler 构造函数的参数（第一个参数固定是 UsbDevice&）
+     * 默认使用 DeviceHandler。自定义类型必须派生自
+     * DeviceHandler；功能要求的能力（如 MS OS 描述符）不支持时 build
+     * 返回 DEVICE_FEATURE_UNSUPPORTED。
+     * @tparam T 处理器类型
+     * @tparam Args 传给处理器构造函数的参数（第一个参数固定是 UsbDevice&）
      */
     template<typename T, typename... Args>
     VirtualDeviceBuilder &with_device_handler(Args &&...args) {
-        static_assert(std::is_base_of_v<VirtualDeviceHandler, T>,
-                      "device handler must derive from VirtualDeviceHandler");
+        static_assert(std::is_base_of_v<DeviceHandler, T>,
+                      "device handler must derive from DeviceHandler");
         device_handler_factory =
                 [state = std::make_tuple(std::forward<Args>(args)...)](UsbDevice &device)
-                mutable -> std::shared_ptr<AbstDeviceHandler> {
+                mutable -> std::shared_ptr<DeviceHandler> {
             return std::apply(
-                    [&device](auto &...stored) -> std::shared_ptr<AbstDeviceHandler> {
+                    [&device](auto &...stored) -> std::shared_ptr<DeviceHandler> {
                         return std::make_shared<T>(device, std::move(stored)...);
                     },
                     state);
@@ -137,7 +141,7 @@ private:
     DeviceClassInfo device_class;
 
     std::vector<std::unique_ptr<VirtualFunction>> functions;
-    std::function<std::shared_ptr<AbstDeviceHandler>(UsbDevice &)> device_handler_factory;
+    std::function<std::shared_ptr<DeviceHandler>(UsbDevice &)> device_handler_factory;
 };
 
 } // namespace usbipdcpp::device

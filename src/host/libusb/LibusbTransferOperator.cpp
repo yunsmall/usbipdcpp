@@ -6,7 +6,7 @@
 #include <libusb.h>
 #include <spdlog/spdlog.h>
 
-#include "usbipdcpp/host/libusb/LibusbDeviceHandler.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutor.h"
 #include "usbipdcpp/core/constant.h"
 
 using namespace usbipdcpp;
@@ -121,7 +121,7 @@ IsoPacketDescriptor LibusbTransferOperator::get_iso_descriptor(void *handle, int
             .offset = offset,
             .length = iso.length,
             .actual_length = iso.actual_length,
-            .status = static_cast<std::uint32_t>(LibusbDeviceHandler::trxstat2error(iso.status)),
+            .status = static_cast<std::uint32_t>(LibusbUrbExecutor::trxstat2error(iso.status)),
     };
 }
 
@@ -140,7 +140,7 @@ bool LibusbTransferOperator::set_iso_descriptor(void *handle, int index, const I
         return false;
     }
     auto &iso = trx->iso_packet_desc[index];
-    iso.status = LibusbDeviceHandler::error2trxstat(static_cast<int>(desc.status));
+    iso.status = LibusbUrbExecutor::error2trxstat(static_cast<int>(desc.status));
     iso.actual_length = desc.actual_length;
     iso.length = desc.length;
     return true;

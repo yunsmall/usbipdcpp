@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "usbipdcpp/Export.h"
@@ -37,6 +38,53 @@ struct DcdCapabilities {
 };
 
 /**
+ * @brief DCD 后端的构造参数
+ */
+struct DcdOptions {
+    /// 合成 IN 请求的长度：一次让设备模型尽量多产出数据，减少调度次数。
+    /// 等时端点固定一帧一包，不受这个值影响
+    std::uint32_t in_request_length = 4096;
+    /// OUT 请求长度的单笔上限，最大 0xFFFF（DcdXfer 长度是 16 位）。
+    /// 0 = 每个 OUT 端点只挂一个 max_packet_size 的请求（默认；与 TinyUSB
+    /// 的保守模式一致，嵌入式平台内存占用最小）。非零时端点启用后按该长度
+    /// 预挂缓冲，并按包长向下对齐。
+    ///
+    /// 大帧协议需要显式调大：RNDIS/ECM 建议 MTU 量级（如 2048），MSC 建议
+    /// 块大小或几 KB。每个非等时 OUT 端点都会占用这么多缓冲，ESP32-S3 这类
+    /// 应用可用堆只有约 200KB 的平台禁止使用 0xFFFF 这类默认值。
+    std::uint32_t max_out_request_length = 0;
+    /// 硬件事件队列容量（限制在 2..64）。必须大于一次 poll 处理的事件数，
+    /// 给中断批量投递留余量；溢出会丢弃事件并停止会话
+    std::size_t event_queue_capacity = 32;
+    /// 每次 poll 最多处理的事件数，避免单个端点持续产生事件时霸占任务
+    std::size_t max_events_per_poll = 16;
+    /// 每次 poll 最多处理的设备模型完成消息数
+    std::size_t max_completions_per_poll = 16;
+
+    /**
+     * @brief 中断里投递事件后调用的唤醒钩子
+     *
+     * 在 post_*（setup、传输完成、总线复位等）把事件写进队列之后调用，
+     * 用来唤醒等待中的 USB 任务。回调运行在中断上下文，必须 ISR 安全：
+     * 禁止阻塞、禁止分配内存；队列溢出时也会调用，让任务醒来看到
+     * stop_requested()。
+     */
+    void (*notify_from_isr)(void *context) noexcept = nullptr;
+
+    /**
+     * @brief 设备模型完成消息到达时调用的唤醒钩子
+     *
+     * 设备模型可能在其他任务/线程里提交完成消息，此时该回调在提交线程
+     * 调用，必须线程安全；如果是 FreeRTOS，这里用普通的 xSemaphoreGive /
+     * vTaskNotifyGive，不要用 ...FromISR 版本。
+     */
+    void (*notify_task)(void *context) noexcept = nullptr;
+
+    /// 两个唤醒钩子共用的上下文（一般是任务句柄或信号量指针）
+    void *notify_context = nullptr;
+};
+
+/**
  * @brief 一次传输请求
  */
 struct DcdXfer {
@@ -51,12 +99,12 @@ struct DcdXfer {
  * @brief MCU USB 设备控制器（DCD）需要实现的最小硬件接口
  *
  * 语义对齐 TinyUSB 的 DCD：传输统一用 ep_xfer 启动，完成通过
- * DcdGadget::post_xfer_complete 投递；EP0 和数据端点没有区别，也没有阻塞
+ * DcdBackend::post_xfer_complete 投递；EP0 和数据端点没有区别，也没有阻塞
  * 等待完成的函数。
  *
  * 线程约定：
- * - init/deinit/ep_* 都在调用 DcdGadget::poll() 的 USB 任务里执行；
- * - 硬件事件通过 DcdGadget::post_* 投递，post_* 可在中断里调用，
+ * - init/deinit/ep_* 都在调用 DcdBackend::poll() 的 USB 任务里执行；
+ * - 硬件事件通过 DcdBackend::post_* 投递，post_* 可在中断里调用，
  *   这里的函数都不允许在中断里调用。
  *
  * 端点参数使用设备模型里的 UsbEndpoint，address 已带方向位。
@@ -65,7 +113,7 @@ class USBIPDCPP_DCD_API DcdOps {
 public:
     virtual ~DcdOps() = default;
 
-    /// 控制器能力；DcdGadget 按它选择关闭端点和 SET_ADDRESS 的时序
+    /// 控制器能力；DcdBackend 按它选择关闭端点和 SET_ADDRESS 的时序
     virtual DcdCapabilities capabilities() const {
         return {};
     }
@@ -73,9 +121,9 @@ public:
     /**
      * @brief 初始化控制器并设置设备速度
      * @param speed 设备声明的速度
-     * @return 成功返回 true；false 会让 DcdGadget::start 失败
+     * @return 成功返回 true；false 会让 DcdBackend::start 失败
      *
-     * 这里不得让主机看到设备（不要使能 D+ 上拉或调用软连接）。DcdGadget
+     * 这里不得让主机看到设备（不要使能 D+ 上拉或调用软连接）。DcdBackend
      * 还要先绑定设备 handler 才能处理枚举，软连接统一由 connect(true) 控制。
      * 若厂商 SDK 的初始化内部会自动连接（如 TinyUSB 的 dcd_init），适配层
      * 必须在 init 末尾主动断开，否则主机可能在 handler 就绪前开始枚举。
@@ -100,7 +148,7 @@ public:
      * @brief 切换设备地址（只改地址，不发送状态阶段）
      * @param address 新地址（不含方向位）
      *
-     * 状态阶段由 DcdGadget 统一发送；调用时机由
+     * 状态阶段由 DcdBackend 统一发送；调用时机由
      * DcdCapabilities::address_before_status 决定。
      */
     virtual void set_address(std::uint8_t address) = 0;
@@ -111,7 +159,7 @@ public:
      * @return 成功返回 true
      *
      * 等时端点由这里按 attributes 配置（部分控制器需要单独分配等时包缓冲，
-     * 也在这里一并完成）。等时传输的节拍由驱动器的 SOF 决定：DcdGadget 每次
+     * 也在这里一并完成）。等时传输的节拍由驱动器的 SOF 决定：DcdBackend 每次
      * 只提交一帧的包，后端必须在下一次 SOF/微帧把它发出去。
      */
     virtual bool ep_open(const UsbEndpoint &endpoint) = 0;
