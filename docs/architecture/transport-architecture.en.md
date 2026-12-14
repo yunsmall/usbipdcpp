@@ -18,6 +18,7 @@ flowchart TD
 
     subgraph device["device: virtual device stack"]
         Bridge["VirtualDeviceUrbBridge"]
+        Dcd["DCD (UDC backend, MCU)"]
         Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
         Sch["TransferScheduler"]
@@ -28,7 +29,6 @@ flowchart TD
         Redir["usbredir (implemented)"]
         Loop["loopback (implemented)"]
         Raw["raw-gadget (implemented, Linux)"]
-        Dcd["DCD (implemented, MCU)"]
     end
 
     subgraph host["host: host-side executors"]
@@ -69,7 +69,7 @@ Dependencies are strictly one-way:
 - `host/libusb` depends on `core` only. It submits URBs to real hardware and
   never sees a wire format.
 
-Current paths before the directory reorganization:
+Current paths:
 
 | Module | Current paths |
 |---|---|
@@ -81,6 +81,7 @@ Current paths before the directory reorganization:
 | transport/usbip | `include/usbipdcpp/transport/usbip/` (namespace `usbipdcpp::usbip`) |
 | transport/loopback | `include/usbipdcpp/transport/loopback/` (namespace `usbipdcpp::loopback`) |
 | transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/` (namespace `usbipdcpp::raw_gadget`, Linux only) |
+| transport/dcd | `include/usbipdcpp/transport/dcd/` (namespace `usbipdcpp::dcd`, MCU UDC backend) |
 | transport/usbredir | `include/usbipdcpp/transport/usbredir/` (namespace `usbipdcpp::usbredir`) |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
@@ -132,8 +133,9 @@ Key points:
   payload is placed into it (socket read, memcpy, DMA/endpoint buffer), then
   hands the prepared `TransferHandle` to `receive_urb`. Device models no longer
   read back from the transport.
-- **Buffer ownership stays in `TransferOperator`**: `TransferCompletion` only
-  carries a `TransferHandle`; the adapter writes it to the wire from
+- **Buffer ownership stays in `TransferOperator`**: besides the
+  `TransferHandle`, `TransferCompletion` carries the status, actual length and
+  an optional next-OUT length hint; the adapter writes it to the wire from
   `transfer_buffer`/`payload_offset` or through `send_direct`, with no extra
   copy.
 - **Zero-copy is optional**: `alloc_transfer_handle` accepts an optional
@@ -198,10 +200,12 @@ struct DirectTransferIo {
 };
 ```
 
-`StorageTransferOperator` overrides `receive_direct`/`send_direct` to use it
-(splice/sendfile between a socket fd and a file). No RTTI is used and byte-stream
-base classes carry no fd semantics; backends that cannot do zero-copy do not
-implement these methods. The second zero-copy path is `alloc_transfer_handle`
+`MscTransferOperator` (the dedicated operator for MSC endpoints) overrides
+`receive_direct`/`send_direct` to use it (splice/sendfile between a socket fd
+and a file); the device class plugs in through `start_direct_in`/
+`start_direct_out`, which return `DirectIoSource`/`DirectIoSink`. No RTTI is
+used and byte-stream base classes carry no fd semantics; backends that cannot
+do zero-copy do not implement these methods. The second zero-copy path is `alloc_transfer_handle`
 accepting caller `storage` (DCD endpoint buffers, raw-gadget ioctl buffers):
 when the operator accepts it, the transfer uses that memory directly and one
 copy is skipped.
@@ -213,6 +217,8 @@ copy is skipped.
 | Session receiver | parse commands, call `receive_urb`, handle cancellation | serialized per connection; device state guarded by each handler's own locks |
 | Session sender | dequeue RET_SUBMIT/RET_UNLINK and write the socket | queue is locked; write failure interrupts the receiver |
 | Device worker threads (HID/UAC) | produce data and call `notify_in_ready` / `notify_out_ready` | notifications may come from any thread; the bridge retries parked URBs on its service thread |
+| raw-gadget event thread / endpoint workers | EP0 control and bus events; each data endpoint has its own reader/writer | callbacks run on that thread; the bridge parks the URB on `NoData` and the worker issues no `EP_WRITE` |
+| DCD USB task (MCU) | endpoint events, IN/OUT buffer arming, SOF | callbacks run on the USB task; `notify_*` only wakes/sets flags, never touches hardware directly |
 | TransferScheduler | emulate frame pacing for parked URBs | passive queue/deadline logic (no asio, no thread); an `IsoSchedulerDriver` calls `poll()` when due — thread driver by default, RTOS timer driver can be injected; callbacks must return quickly |
 | libusb event thread | libusb completion callbacks | in-flight table uses `shared_mutex`; enqueue then wake the sender |
 
@@ -258,8 +264,13 @@ MCU builds use it.
 With raw-gadget the caller must first call `query_endpoints()` and build the
 device with the returned addresses (UDCs with fixed numbering such as dummy_hcd
 only accept their own numbers), then hand it to `raw_gadget::Gadget`; the
-transport never remaps addresses. Isochronous endpoints are not supported yet
-(the kernel raw-gadget API cannot express isochronous packet descriptors).
+transport never remaps addresses. The IN request length is controlled by
+`GadgetOptions::in_request_length` (16KB by default; larger values are rejected
+by dummy_hcd). For OUT, when the device class provides a
+`next_out_transfer_length()` hint the worker queues up to
+`max_out_request_length` (64KB by default); without a hint it queues one MPS at
+a time. Isochronous endpoints are not supported yet (the kernel raw-gadget API
+cannot express isochronous packet descriptors).
 
 The usbredir component depends only on the system `usbredirparser` (not
 usbredirhost) and is skipped when it is not found (`USBIPDCPP_BUILD_USBREDIR`).

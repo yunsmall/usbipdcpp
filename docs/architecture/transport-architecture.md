@@ -17,6 +17,7 @@ flowchart TD
 
     subgraph device["device：虚拟设备栈"]
         Bridge["VirtualDeviceUrbBridge"]
+        Dcd["DCD（UDC 后端，MCU）"]
         Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
         Sch["TransferScheduler"]
@@ -27,7 +28,6 @@ flowchart TD
         Redir["usbredir（已实现）"]
         Loop["loopback（已实现）"]
         Raw["raw-gadget（已实现，Linux）"]
-        Dcd["DCD（已实现，MCU）"]
     end
 
     subgraph host["host：主机侧执行器"]
@@ -66,7 +66,7 @@ flowchart TD
 - `transport` 依赖 `core`，可以选择性地驱动 `device` 或 `host`；
 - `host/libusb` 只依赖 `core`，它把 URB 交给真实设备，不知道线格式。
 
-当前文件路径与模块的对应（重排前的过渡状态）：
+当前文件路径与模块的对应：
 
 | 模块 | 当前路径 |
 |---|---|
@@ -78,6 +78,7 @@ flowchart TD
 | transport/usbip | `include/usbipdcpp/transport/usbip/`（命名空间 `usbipdcpp::usbip`） |
 | transport/loopback | `include/usbipdcpp/transport/loopback/`（命名空间 `usbipdcpp::loopback`） |
 | transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/`（命名空间 `usbipdcpp::raw_gadget`，仅 Linux） |
+| transport/dcd | `include/usbipdcpp/transport/dcd/`（命名空间 `usbipdcpp::dcd`，MCU UDC 后端） |
 | transport/usbredir | `include/usbipdcpp/transport/usbredir/`（命名空间 `usbipdcpp::usbredir`） |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
@@ -127,9 +128,10 @@ sequenceDiagram
   `TransferOperator` 申请一笔传输，自己决定 payload 怎么进去（socket 直接读、
   memcpy、DMA/端点缓冲），准备好后再把 `TransferHandle` 交给 `receive_urb`。
   设备模型不再反向读传输层。
-- **数据所有权在 `TransferOperator`**：`TransferCompletion` 只携带
-  `TransferHandle`；适配器通过 `transfer_buffer`/`payload_offset` 或
-  `send_direct` 把数据按自己的布局写到线上，不额外复制。
+- **数据所有权在 `TransferOperator`**：`TransferCompletion` 除了
+  `TransferHandle` 还带状态、实际长度和可选的下一笔 OUT 长度提示；适配器通过
+  `transfer_buffer`/`payload_offset` 或 `send_direct` 把数据按自己的布局写到
+  线上，不额外复制。
 - **零拷贝可选**：`alloc_transfer_handle` 接受可选的 `storage`，operator 接受时
   传输句柄直接指向这块内存；MSC 这类需要文件直读直写的路径走 operator 的
   `receive_direct`/`send_direct`。
@@ -190,11 +192,12 @@ struct DirectTransferIo {
 };
 ```
 
-`StorageTransferOperator` 覆写 `receive_direct`/`send_direct` 使用它（socket fd 与
-文件之间的 splice/sendfile）。不使用 RTTI，也不给字节流基类加 fd 语义；不支持
-的后端连这两个方法都不用实现。另一条零拷贝路径是 `alloc_transfer_handle` 接受
-调用方的 `storage`（DCD 端点缓冲、raw-gadget ioctl 缓冲），operator 接受时
-transfer 直接使用该内存，省掉一次拷贝。
+`MscTransferOperator`（MSC 端点的专用操作器）覆写 `receive_direct`/`send_direct`
+使用它（socket fd 与文件之间的 splice/sendfile），设备类侧通过
+`start_direct_in`/`start_direct_out` 返回 `DirectIoSource`/`DirectIoSink` 接入。
+不使用 RTTI，也不给字节流基类加 fd 语义；不支持的后端连这两个方法都不用实现。
+另一条零拷贝路径是 `alloc_transfer_handle` 接受调用方的 `storage`（DCD 端点缓冲、
+raw-gadget ioctl 缓冲），operator 接受时 transfer 直接使用该内存，省掉一次拷贝。
 
 ## 5. 线程模型
 
@@ -203,6 +206,8 @@ transfer 直接使用该内存，省掉一次拷贝。
 | Session receiver | 解析命令、调用 `receive_urb`、处理取消 | 同一连接串行；设备侧状态由各 handler 自己的锁保护 |
 | Session sender | 从响应队列取 RET_SUBMIT/RET_UNLINK 写 socket | 队列加锁；写入失败打断 receiver |
 | 设备业务线程（HID/UAC 等） | 业务侧产生数据、调用 `notify_in_ready` / `notify_out_ready` | 通知可从任意线程调用；桥在服务线程重试挂起的 URB |
+| raw-gadget 事件线程 / 端点 worker | EP0 控制与总线事件；每个数据端点独立收发 | 回调在该线程执行；桥在 `NoData` 时挂起 URB，worker 不提交 `EP_WRITE` |
+| DCD USB 任务（MCU） | 端点事件、IN/OUT 缓冲挂载、SOF | 回调在 USB 任务上下文；`notify_*` 只唤醒/置位，不直接进硬件 |
 | TransferScheduler | 模拟帧节奏，服务挂起的 URB | 纯排队/到期判断（无 asio、无线程），由 `IsoSchedulerDriver` 到点调用 `poll()`；PC 默认线程驱动，RTOS 可注入定时器驱动；回调要求快速返回 |
 | libusb 事件线程 | libusb 完成回调 | 在途表用 `shared_mutex`；完成入队后唤醒 sender |
 
@@ -241,8 +246,11 @@ DCD 是刻意保留的第二条路径：不实现 `UrbExecutor`，硬件事件�
 
 raw-gadget 的调用方必须先 `query_endpoints()` 查 UDC 端点，用返回的地址
 创建设备（固定编号的 UDC 如 dummy_hcd 只接受自己的编号），再交给
-`raw_gadget::Gadget`；传输层不做地址重映射。等时端点暂不支持（内核
-raw-gadget 无法表达等时包描述符）。
+`raw_gadget::Gadget`；传输层不做地址重映射。IN 请求长度由
+`GadgetOptions::in_request_length` 控制（默认 16KB，过大会被 dummy_hcd 拒绝）；
+OUT 在设备类给出 `next_out_transfer_length()` 提示时一次挂到
+`max_out_request_length`（默认 64KB），否则一次只挂一个 MPS。等时端点暂不支持
+（内核 raw-gadget 无法表达等时包描述符）。
 
 usbredir 组件只依赖系统的 `usbredirparser`（不需要 usbredirhost），找不到
 时默认不构建（`USBIPDCPP_BUILD_USBREDIR`）。当前实现是设备侧：握手后通告

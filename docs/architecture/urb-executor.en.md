@@ -1,14 +1,14 @@
 # URB Executor Layering
 
-This document records the final layering of "transport adapter -> URB executor ->
-device". The design is implemented: `UrbExecutor` is the only data-plane
-interface; `LibusbUrbExecutor` and `VirtualDeviceUrbBridge` implement the
-real-device and virtual-device paths; DCD talks to the device stack directly.
+This document describes the layering between transport adapters, URB executors
+and device implementations. `UrbExecutor` is the only data-plane interface;
+`LibusbUrbExecutor` and `VirtualDeviceUrbBridge` implement the real-device and
+virtual-device paths; DCD talks to the device stack directly.
 
-## Target structure
+## Structure
 
 ```text
-USB/IP / usbredir / loopback
+USB/IP / usbredir / loopback / raw-gadget
         |  build URB, obtain storage buffer from the next layer
         v
     UrbExecutor
@@ -22,46 +22,46 @@ URBs always flow down and completions always flow up. Real-device and
 virtual-device executors are two implementations of the same interface; neither is
 "the opposite direction".
 
-## Interface
+## Interface (excerpt)
 
 ```cpp
 class UrbExecutor {
 public:
-    virtual ~UrbExecutor() = default;
+    explicit UrbExecutor(UsbDevice &handle_device,
+                         std::unique_ptr<TransferOperator> op = nullptr);
 
     // Session start: registers the responder; libusb also opens/claims the
     // device, the virtual executor notifies DeviceHandler.
-    virtual void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) {
-        ec.clear();
-        register_responder(responder);
-    }
+    virtual void start(TransferResponder &responder, IsoPacing pacing, error_code &ec);
 
-    // Session end: subclasses finish in-flight work first, then call the base
-    // implementation to drop the responder registration.
-    virtual void stop(error_code &ec) {
-        ec.clear();
-        remove_responder();
-    }
-
-    // URB storage is provided by the executor: the per-endpoint operator
-    // allocates the buffer and supports direct socket/file ingress.
-    virtual TransferOperator *transfer_operator() = 0;
+    // Session end: subclasses finish in-flight work first, then drop the
+    // responder registration.
+    virtual void stop(error_code &ec);
 
     // Submit a URB built by the upper layer.
     virtual void receive_urb(const TransferRequest &request, TransferHandle transfer,
                              UsbEndpoint ep, error_code &ec) = 0;
 
-    // Cancel; same CancelResult semantics as today
-    // (NotFound / Cancelled / CancelPending).
+    // Convenience entry: allocate a transfer, fill payload/iso descriptors,
+    // then call receive_urb.
+    void submit_urb(const TransferRequest &request, UsbEndpoint ep,
+                    std::span<std::byte> storage,
+                    std::span<const std::byte> payload, bool payload_preplaced,
+                    std::span<const IsoPacketDescriptor> iso_descriptors,
+                    error_code &ec);
+
+    // Cancel; CancelResult semantics (NotFound / Cancelled / CancelPending).
     virtual CancelResult cancel_transfer(std::uint32_t id, std::uint32_t token) = 0;
 
-    // Device status from below: true after unplug or an unrecoverable error.
-    virtual bool is_device_removed() const {
-        return device_removed_.load(std::memory_order_acquire);
-    }
+    // Device status: true after unplug or an unrecoverable error.
+    virtual bool is_device_removed() const;
 
     // The device was physically removed: set the flag and stop the session.
     virtual void notify_device_removed();
+
+    // Endpoint operator: GenericTransferOperator by default, replaceable.
+    TransferOperator *transfer_operator() const;
+    void set_transfer_operator(std::unique_ptr<TransferOperator> op);
 };
 ```
 
@@ -69,7 +69,10 @@ The base class provides the minimal `start`/`stop` implementation (register or
 drop the responder); subclasses add device opening, pacing and so on.
 `receive_urb`/`cancel_transfer` are implemented by each concrete executor. The
 interface knows only URBs and `TransferOperator`; it does not know
-`DeviceHandler`, endpoint callbacks, or any device class.
+`DeviceHandler`, endpoint callbacks, or any device class. `submit_urb` is a
+convenience for transport adapters; an adapter that needs control over
+allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
+`receive_urb` directly.
 
 ## Lifecycle semantics
 
@@ -89,7 +92,10 @@ interface knows only URBs and `TransferOperator`; it does not know
   - after it returns the transport must not call the responder, and the device
     may be destroyed safely.
 - If `start` fails it must roll back the partial state it created (responder
-  registration, threads, interfaces).
+  registration, threads, interfaces). After registering the responder, the
+  virtual-device bridge also checks whether the device is already removed and,
+  if so, unregisters and returns `NO_DEVICE`, so import fails the same way as
+  "device could not be opened".
 
 ## Device session notifications
 
@@ -105,13 +111,17 @@ interface knows only URBs and `TransferOperator`; it does not know
 
 ## Storage and zero-copy
 
-- The upper layer (USB/IP, usbredir) obtains the endpoint operator through
-  `executor->transfer_operator()->get_operator_for_ep(ep)`.
-- `alloc_transfer_handle(request)` returns storage from the executor's own
-  pool/buffer.
-- An endpoint may register a dedicated operator (for example MSC's
-  `MscTransferOperator`) that connects device-provided direct I/O to the
-  transport:
+- The upper layer (USB/IP, usbredir, raw-gadget) obtains the endpoint operator
+  through `executor->transfer_operator()->get_operator_for_ep(ep)`.
+- `alloc_transfer_handle(request, storage?)` returns storage from the executor's
+  own pool/buffer; `storage` is the caller's suggested location (DCD/raw-gadget
+  endpoint or ioctl buffer), which the operator may accept or ignore.
+- An interface handler may supply a dedicated operator through
+  `VirtualInterfaceHandler::get_transfer_operator()` (for example MSC's
+  `MscTransferOperator`); `setup_interface_handlers()` binds it to every
+  endpoint of all alt settings, and interfaces that return `nullptr` get a
+  core-allocated `GenericTransferOperator`. That operator connects
+  device-provided direct I/O to the transport:
   - OUT: `operator->receive_direct(...)` asks the device for a `DirectIoSink`
     and writes socket data straight into the device mmap/buffer;
   - IN: the bridge binds the device's `DirectIoSource` into the transfer through
@@ -122,7 +132,7 @@ interface knows only URBs and `TransferOperator`; it does not know
 - Windows OUT uses `recv` into the mapped file memory; IN uses `TransmitFile`.
   Linux uses `splice` in both directions; macOS uses `sendfile`.
 
-## The two implementations
+## The two URB executor implementations
 
 ### LibusbUrbExecutor
 
@@ -151,20 +161,6 @@ interface knows only URBs and `TransferOperator`; it does not know
 
 The DCD backend does not implement `UrbExecutor`; hardware events call the
 `DeviceHandler` endpoint API directly.
-
-## Completed migration
-
-1. Removed the old device layer; the device stack is now `usbipdcpp::device`.
-2. Renamed `UrbTransportHandler` to `UrbExecutor`; lifecycle is `start/stop`.
-3. Renamed `LibusbUrbTransport` to `LibusbUrbExecutor`; it no longer carries
-   device-handler semantics.
-4. USB/IP, usbredir, loopback, and raw-gadget all drive devices through
-   `UrbExecutor`.
-5. Unplug notification is unified as `notify_device_removed()`: the executor
-   sets the flag and calls `responder->stop_transfer()`; upper layers no longer
-   notify in two steps.
-6. Repeated `start/stop`, stop during a transfer, and zero-copy OUT/IN all have
-   regression tests.
 
 ## Constraints
 

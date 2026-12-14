@@ -130,7 +130,7 @@ int main() {
 | `USBIPDCPP_BUILD_DCD` | ON | 编译 MCU 设备控制器（DCD）传输 |
 | `USBIPDCPP_BUILD_USBREDIR` | 找到依赖时 ON | 编译 usbredir 设备侧传输（依赖系统 `usbredirparser`，找不到时默认 OFF） |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | 编译 libusb 设备执行器（传输无关；USB/IP 开启时构建 `usbip_libusb`，usbredir 可用时构建 `usbredir_libusb`） |
-| `USBIPDCPP_BUILD_DEVICE` | ON | 编译端点优先设备栈 |
+| `USBIPDCPP_BUILD_DEVICE` | ON | 编译端点优先设备栈（1.x 选项名 `USBIPDCPP_BUILD_VIRTUAL_DEVICE` 仍作为别名接受） |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | 编译为动态库（符合 LGPL 合规要求，推荐）；设为 OFF 编译静态库 |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (顶级项目) | 编译所有示例程序 |
 | `USBIPDCPP_BUILD_TESTS` | ON (顶级项目) | 编译测试套件 |

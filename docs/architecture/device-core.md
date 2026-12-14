@@ -62,8 +62,9 @@ UDC/DCD 没有 URB 这个概念，它只有：
 
 ## 3. 分层
 
-架构分三层。第 1 层只有产生 URB 的传输适配器；DCD、raw-gadget 不属于这一层，
-它们是虚拟设备栈的 UDC 后端，产生端点事件并直接交给 `DeviceHandler`。
+架构分三层。第 1 层是产生 URB 的传输适配器；`DcdBackend` 是虚拟设备栈的
+UDC 后端，不在这层；raw-gadget 是 Linux 上的 URB 适配器，复用
+`VirtualDeviceUrbBridge`。
 
 ```mermaid
 flowchart TD
@@ -71,6 +72,7 @@ flowchart TD
         UsbIp["USB/IP"]
         Redir["usbredir"]
         Loop["loopback"]
+        Raw["raw-gadget"]
     end
 
     subgraph L2["2. 设备接入层"]
@@ -99,6 +101,7 @@ flowchart TD
     Redir --> Bridge
     Loop --> HostExec
     Loop --> Bridge
+    Raw --> Bridge
     HostExec --> RealDev
     Udc --> Core
     Bridge --> Core
@@ -106,8 +109,8 @@ flowchart TD
 ```
 
 - **第 1 层：传输适配层**
-  只包含说“主机 URB 协议”的适配器：USB/IP、usbredir、loopback。它们把线
-  协议翻译成 URB，可以导出真实设备，也可以导出虚拟设备。
+  只包含说“主机 URB 协议”的适配器：USB/IP、usbredir、loopback、raw-gadget。
+  它们把线协议翻译成 URB，可以导出真实设备，也可以导出虚拟设备。
 
 - **第 2 层：设备接入层**
   - **主机执行器**：接收 URB，把它变成对真实设备的操作。`libusb
@@ -116,9 +119,8 @@ flowchart TD
     设备的存在，也不是设备级 `DeviceHandler`。
   - **虚拟设备栈**：
     - `VirtualDeviceUrbBridge` 实现 `UrbExecutor`，接收 URB 并翻译成
-      端点操作；
-    - `DcdBackend` 这类 UDC 后端直接产生端点事件，不经过 URB；raw-gadget
-      目前复用 `VirtualDeviceUrbBridge`（URB 路径）；
+      端点操作；raw-gadget 走这条路径；
+    - `DcdBackend` 这类 UDC 后端直接产生端点事件，不经过 URB；
     - 两者都只依赖设备级 `DeviceHandler`；
     - `DeviceHandler` 是设备级唯一类，既是传输/UDC 后端看到的合同，也是默认
       实现，负责标准请求、配置/alt/halt、描述符、字符串池、IAD 和端点路由，
@@ -181,11 +183,14 @@ std::uint32_t on_iso_out(std::uint8_t address, std::span<const std::uint8_t> dat
 
 `InResult` 三态：
 
-| 结果 | 含义 | DCD/raw-gadget 后端 | USB/IP 适配器 |
+| 结果 | 含义 | DCD 后端 | USB/IP 等 URB 适配器 |
 |---|---|---|---|
 | `NoData` | 暂时没有数据 | 不挂端点，硬件 NAK | 把 URB 挂起，等就绪通知 |
 | `ZeroLength` | 明确要发零长度包 | 发 ZLP | `RET_SUBMIT(actual=0)` |
 | `Data(n)` | 有 n 字节数据 | 直接发 n 字节 | `RET_SUBMIT(actual=n)` |
+
+raw-gadget 属于 URB 适配器列：`NoData` 时桥挂起 URB、worker 不发 `EP_WRITE`，
+主机侧看到 NAK；`Data` 时才写 UDC。
 
 `ZeroLength` 必须单独存在：USB/IP 的 0 长度完成和“暂时没数据”是两件事，
 不能都用一个空返回值表示。
@@ -204,8 +209,10 @@ void notify_in_ready(std::uint8_t address);
 void notify_out_ready(std::uint8_t address);
 ```
 
-- **DCD/raw-gadget 后端**：`notify_in_ready` 只唤醒 USB 任务；任务在下次
-  IN token/SOF 时调用 `on_in`。`NoData` 时端点保持未挂载，硬件自动 NAK。
+- **DCD**：`notify_in_ready` 只唤醒 USB 任务；任务在下次 IN token/SOF 时调用
+  `on_in`。`NoData` 时端点保持未挂载，硬件自动 NAK。
+- **raw-gadget**：桥把 IN URB 挂起，`notify_in_ready` 后重试并完成该 URB，
+  worker 才发 `EP_WRITE`；没有数据时没有待发的 `EP_WRITE`，主机侧看到 NAK。
 - **USB/IP**：适配器把因 `NoData` 挂起的 URB 保存下来；收到
   `notify_in_ready` 后按顺序重试这些 URB，有数据就回 `RET_SUBMIT`。
 - **OUT 背压**：DCD 后端在 `can_receive(address, length) == false` 时不挂
@@ -234,7 +241,7 @@ void notify_out_ready(std::uint8_t address);
 ### 4.4 线程与阻塞
 
 - 所有 `on_*` 回调都在适配器的服务上下文里执行（USB/IP 收包线程、DCD USB
-  任务、raw-gadget 事件线程）；
+  任务、raw-gadget 端点 worker/事件线程）；
 - 回调必须快速返回，禁止 sleep、等条件变量、做长块 I/O；
 - 需要等待的设备逻辑放到设备类自己的 worker，数据准备好后调用
   `notify_in_ready` / `notify_out_ready`；
@@ -274,17 +281,21 @@ ControlResult on_control(const SetupPacket &setup,
 |---|---|
 | `Handled` | 成功，无数据阶段（或 OUT 已消费） |
 | `DataIn(n)` | IN 数据阶段返回 n 字节 |
+| `Deferred` | 暂时没有 IN 数据，保持 EP0 挂起（设备 NAK） |
 | `Stall` | STALL 这笔控制传输 |
 
-控制传输不允许延迟完成：适配器拿到 `ControlResult` 后立即推进
-DATA/STATUS 阶段。需要“稍后回复”的类请求本来就不符合 USB 控制传输语义。
+`Deferred` 只允许用于 IN 方向：数据就绪后设备类调用 `notify_control_ready()`，
+适配器用同一份 setup 和 IN 缓冲重新调用 `on_control`。OUT/无数据阶段的请求
+数据已经收到，必须当场处理完。`Deferred` 是设备主动 NAK 数据阶段的 IN
+令牌，符合 USB 2.0 §9.2.6 对控制传输流控的描述。
 
 `SET_CONFIGURATION` / `SET_INTERFACE` 由核心更新状态并通知设备类；
 `GET/SET_STATUS`、`CLEAR/SET_FEATURE(ENDPOINT_HALT)` 由核心维护，设备类收到
 `on_endpoint_halt` 通知。
 
-`GET_DESCRIPTOR` 已覆盖设备描述符、配置描述符、LangID 和接口处理器提供的
-字符串（`VirtualInterfaceHandler::string_descriptor(index)`）；配置描述符会把
+`GET_DESCRIPTOR` 已覆盖设备描述符、配置描述符、LangID 和字符串
+（`copy_string_descriptor(index, langid, out, &status)`，由核心直接写入调用方
+缓冲）；配置描述符会把
 `copy_class_specific_descriptor(out)` / `copy_class_specific_endpoint_descriptor(ep, out)`
 拼到标准接口/端点描述符后面，并支持 `interface_association()`。类特定描述符
 （CS_INTERFACE / CS_ENDPOINT）通过 `class_specific_descriptor_data()` 由
@@ -341,35 +352,49 @@ sequenceDiagram
 适配器内部仍然可以有 `URB` 结构、seqnum 映射、对象池、完成队列；这些都不
 进入 `DeviceHandler`。
 
-### 5.2 DCD / raw-gadget（UDC 后端）
+### 5.2 DCD（UDC 后端）
 
-DCD 和 raw-gadget 不实现 URB 入口，它们把控制器的端点事件直接交给
-`DeviceHandler`：
+DCD 不实现 URB 入口，它把控制器的端点事件直接交给 `DeviceHandler`：
 
 - 端点使能时按当前配置打开硬件端点；
 - IN：主机 IN token/SOF 时，如果端点没有已挂缓冲，调用 `on_in` 填一块
   `max_packet_size`（或适配器配置的批量大小）的缓冲；
   `NoData` 则不挂，硬件 NAK；`Data/ZeroLength` 挂上；
 - OUT：`can_receive` 为 true 时挂接收缓冲；完成后调用 `on_out`，再按需重挂。
-  默认每端点只挂一个 `max_packet_size` 的请求；大帧协议由集成方通过
-  `DcdOptions::max_out_request_length` 显式调大（该缓冲在每个 OUT 端点常驻，
-  小内存 MCU 不能沿用 64KB 级默认值）；
+  默认每端点只挂一个 `max_packet_size` 的请求；`DcdOptions::max_out_request_length`
+  非 0 时按集成方给的上限预挂（该缓冲在每个 OUT 端点常驻，小内存 MCU
+  不能沿用 64KB 级默认值）；
 - 控制：适配器维护 SETUP/DATA/STATUS 状态机，凑齐 setup + OUT 数据后调用
   `core.control(...)`，按结果推进；
 - 等时：SOF/帧中断驱动 `on_iso_in` / `on_iso_out`；没有 NAK；
 - halt：停止该端点的挂载，通知设备类；CLEAR_FEATURE 后重新挂；
 - 总线复位/断开：核心 `bus_reset()`，端点全部关闭，设备类收到配置复位通知。
 
-DCD/raw-gadget 后端不需要 `PendingTransfer`、`next_id_`、
-`async_completions_`：它们只处理端点事件。
+DCD 后端不需要 `PendingTransfer`、`next_id_`、`async_completions_`：它只
+处理端点事件。
 
-### 5.3 设备装配
+### 5.3 raw-gadget（URB 适配器）
+
+raw-gadget 复用 `VirtualDeviceUrbBridge`，不直接实现端点事件：
+
+- 事件线程处理 EP0 控制请求与总线事件；每个已配置的数据端点一个 worker；
+- IN worker 合成 URB 提交给桥；设备类返回 `NoData` 时桥挂起 URB，没有
+  待发的 `EP_WRITE`，主机侧看到 NAK；
+- OUT worker 逐包读取 UDC 数据。设备类通过 `next_out_transfer_length()`
+  给出当前协议阶段的剩余字节时，桥把提示放进完成，worker 一次挂多包
+  （不超过 `GadgetOptions::max_out_request_length`，默认 64KB）；没有提示
+  时仍按一个 MPS 处理，避免主机整包传输等不到短包；
+- IN 请求长度由 `GadgetOptions::in_request_length` 控制（默认 16KB）；
+  过大的请求会被 dummy_hcd 等 UDC 拒绝，调参时应保持包长整数倍；
+- raw-gadget 无法表达 ISO 包描述符，遇到等时端点直接报错。
+
+### 5.4 设备装配
 
 装配流程：`UsbDevice::with_device_handler<T>()` 创建
 设备级处理器并把 `VirtualDeviceUrbBridge` 注册为 `UsbDevice::handler`，
 随后用 `bind_interface` 绑定接口处理器、`setup_interface_handlers` 完成
-初始化。USB/IP、usbredir、loopback 拿到的是普通 `UsbDevice`，不需要知道
-`DeviceHandler` 的存在：
+初始化。USB/IP、usbredir、loopback、raw-gadget 拿到的是普通 `UsbDevice`，
+不需要知道 `DeviceHandler` 的存在：
 
 ```cpp
 auto device = UsbDevice::make(busid, vid, pid, {KeyboardHandler::make_interface(0x81)});
@@ -381,16 +406,25 @@ server.add_device(device);
 
 多功能设备用 `VirtualDeviceBuilder` + `VirtualFunction`（`make_cdc_acm_function`、
 `make_ecm_function`、`make_rndis_function`、`make_uac_*_function`、
-`make_uvc_camera_function`），builder 负责接口编号、设备类仲裁和 IAD 登记，
-`build()` 直接返回可交给服务器的 `UsbDevice`。
+`make_uvc_camera_function`），builder 负责接口编号、设备类仲裁、IAD 登记和
+功能要求的设备级能力校验，`build()` 直接返回可交给服务器的 `UsbDevice`。
 
-需要专用数据路径的端点（MSC 零拷贝）从 `UsbDevice::handler` 取回桥
-（`std::dynamic_pointer_cast<VirtualDeviceUrbBridge>`）后调用
-`register_endpoint_operator(ep, &op)` 安装 leaf 算子：桥内部持有一个
-`EndpointTransferRouter`，未注册的端点（含 EP0）走通用缓冲算子，注册的
-端点走设备类提供的算子。
+需要专用数据路径的端点（MSC 零拷贝）由接口 handler 重写
+`get_transfer_operator()` 返回自己的操作器；`setup_interface_handlers()` 会把
+它绑定到该接口所有 alt setting 的端点，接口没有提供时核心分配一个
+`GenericTransferOperator`。桥内部用 `EndpointTransferRouter` 按端点地址路由，
+EP0 始终走通用缓冲操作器。调用方不需要也不允许手动注册端点操作器。适用场景、
+需要实现的方法和生命周期管理见 `docs/custom-device.md` 的“自定义端点的
+传输操作器（可选）”。
 
-### 5.4 其他传输 / 后端
+设备级 OS 特定描述符通过 `OsDescriptorProvider` 扩展：provider 声明自己占用的
+特殊字符串索引和要接管的 vendor 控制请求，`DeviceHandler::add_os_descriptor_provider`
+注册后由核心统一回调。`set_ms_os_descriptor` 只是安装内置的 MS OS provider。
+两个 provider 声明同一特殊字符串索引时注册返回 `OS_DESCRIPTOR_CONFLICT`；
+厂商请求无法在登记时枚举，按登记顺序由第一个 `claims_control` 命中的
+provider 处理。
+
+### 5.5 其他传输 / 后端
 
 | 传输 | IN 的 `NoData` | OUT 背压 | ISO |
 |---|---|---|---|
@@ -455,14 +489,14 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 实际接线是：
 
 - 桥在 IN 路径先问 `DeviceHandler::start_direct_in()`，拿到 `DirectIoSource`
-  后调用 leaf 算子的 `bind_direct_in()` 把 mmap 内存和绝对文件偏移挂到
+  后调用 leaf 操作器的 `bind_direct_in()` 把 mmap 内存和绝对文件偏移挂到
   transfer 上，并立即调用 `complete()` 推进设备类状态；USB/IP 发送线程
-  随后通过算子的 `send_direct()` 做 sendfile/splice。
-- 桥在 OUT 路径先看 leaf 算子的 `receive_direct()` 是否已经直接收下数据
-  （算子在 `direct_out_received()` 里标记）；已直接落位时不再调用
+  随后通过操作器的 `send_direct()` 做 sendfile/splice。
+- 桥在 OUT 路径先看 leaf 操作器的 `receive_direct()` 是否已经直接收下数据
+  （操作器在 `direct_out_received()` 里标记）；已直接落位时不再调用
   `on_out()`，只回完成。
 - 桥不认识 socket fd，也不认识 USB/IP；零拷贝能力集中在
-  `EndpointTransferRouter` 和具体算子（`MscTransferOperator`）里。
+  `EndpointTransferRouter` 和具体操作器（`MscTransferOperator`）里。
 
 规则：
 
@@ -510,7 +544,7 @@ CSW、CBW 这类小传输走普通 `on_in`/`on_out`，不值得为它们增加�
 - 设备类不创建 transfer 对象，不按 URB 分配；
 - 设备类与 DCD 后端的数据面使用 `DeviceQueues.h` 的固定容量容器；队列满时
   按传输规则拒绝/丢包，不扩容；
-- 所有设备模型回调路径不分配堆内存；构造期预热仍允许；
+- 所有设备模型回调路径不分配堆内存；设备构造和装配期预热仍允许；
 - `notify_*_ready` 必须是 ISR 可调用的轻量操作，由适配器决定是否进入临界区；
 - 承诺只覆盖 DCD 驱动的 `DeviceHandler` 和设备类。USB/IP、usbredir、
   raw-gadget、loopback 的传输适配器与 URB 桥不在内：raw-gadget 的 pending 表、
@@ -526,12 +560,24 @@ usbredir 协议不变。
 | 1.x | 2.x |
 |---|---|
 | `VirtualDeviceHandler` | `DeviceHandler`：端点回调 `on_in`/`on_out`，IN 返回 `InResult` |
+| `UsbDevice::with_handler<VirtualDeviceHandler>` | `with_device_handler<DeviceHandler>`；`with_handler` 现在只用于装传输处理器（如 `LibusbUrbExecutor`） |
 | `VirtualInterfaceHandler` | 同名类，但接口模板和端点回调签名已变；数据队列改用 `DeviceQueues` |
+| `UsbInterface::with_handler<T>()` | `DeviceHandler::bind_interface<T>(接口号或下标)`；接口 handler 由设备级 handler 统一持有 |
+| 接口构造时传 `unique_ptr<TransferOperator>` | 重写 `get_transfer_operator()` 返回裸指针（可 `return this`）；`setup_interface_handlers()` 自动绑定，禁止手动注册 |
 | `InChannel` 挂起 `TransferHandle` | 设备类只维护数据队列，用 `notify_in_ready`/`notify_out_ready` 推进 |
-| `TransferHandle` / `TransferOperator` | 设备类不再接触，只在传输适配器和主机执行器内部使用 |
+| `InEndpointChannel` / `OutEndpointChannel` / `TransferSource` / `StorageIoTransfer` | `DeviceQueues.h` 的 `ByteQueue`、`MessageQueue`、`ByteAccumulator`；零拷贝改用 `start_direct_in`/`start_direct_out` 返回 `DirectIoSource`/`DirectIoSink` |
+| `TransferHandle` / `TransferOperator` / `TransferResponder` | `TransferHandle` 和 `TransferResponder` 设备类不再接触；`TransferOperator` 只由接口 handler 通过 `get_transfer_operator()` 提供，数据传输仍走端点回调 |
+| `TransferResponder::enqueue_ret_submit` / `enqueue_ret_unlink` / `wakeup_sender` | `TransferResponder::submit(TransferCompletion)`，一次提交即包含入队与唤醒 |
+| `send_input_report(asio::const_buffer)` | 派生 HID handler 改状态后调用 `mark_dirty()`；报告生成改用 `fill_report(span)`、`on_output_report(span)`、`on_get_report(span)` |
+| `request_get_descriptor` 等 `request_*` 覆写，用 `p_status` 回填并返回 `data_type` | `copy_descriptor`/`copy_*_descriptor` 直接把描述符写进 span 并返回完整长度；其他类请求在 `on_control` 返回 `ControlResult` |
+| 控制请求当场给结果 | `on_control` 可返回 `ControlResult::deferred()`（仅 IN），数据就绪后调用 `notify_control_ready()`，适配器用同一 setup 重问 |
+| `UsbDevice::to_bytes_with_interfaces()` / `UsbInterface::to_bytes()`（返回 vector） | 描述符走 `DeviceHandler::copy_descriptor`/`copy_configuration_descriptor`（span）；USB/IP 线格式由 `transport/usbip/DeviceWire.h` 处理 |
+| 1.x `TransferScheduler`（自带 asio 线程和定时器） | `device::TransferScheduler`（纯排队/到期逻辑）+ `IsoSchedulerDriver`（默认 `ThreadIsoSchedulerDriver`，RTOS 注入自己的驱动） |
+| `VirtualDeviceHandler::get_transfer_scheduler()` + `TransferScheduler::submit`/`on_urb_done` | 设备类实现 `on_iso_in`/`on_iso_out` 和 `iso_service_duration`，节拍由适配器驱动 |
 | `LibusbDeviceHandler` | `LibusbUrbExecutor`（主机侧 `UrbExecutor` 实现） |
 | `IsoPacer` / `IsoPacing` | 适配器驱动 `on_iso_*`，设备类不管理节拍 |
 | `TransferRequest` / `TransferCompletion` | 传输侧类型，设备类不再接收/返回 |
+| CMake 组件/目标 `virtual_device`、选项 `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | 改名为 `device` / `USBIPDCPP_BUILD_DEVICE`；本版本保留旧名映射，升级后建议改用新名 |
 
 迁移步骤：
 
@@ -543,4 +589,6 @@ usbredir 协议不变。
 4. 复杂设备用 `VirtualFunction` + `VirtualDeviceBuilder` 装配，不再手工登记
    IAD 和接口编号；
 5. 需要直连的端点实现 `start_direct_in`/`start_direct_out`，返回
-   `DirectIoSource`/`DirectIoSink`，不要依赖 `TransferHandle`。
+   `DirectIoSource`/`DirectIoSink`，不要依赖 `TransferHandle`；
+6. 接口需要专用数据面时重写 `get_transfer_operator()` 返回自己持有的操作器，
+   不要再用 1.x 的构造参数传递或手动注册。

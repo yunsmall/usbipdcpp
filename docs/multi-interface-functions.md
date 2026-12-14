@@ -31,14 +31,25 @@ builder 会：
    `interface_number`；
 2. 汇总各功能声明的设备级类信息（冲突返回 `DEVICE_CLASS_CONFLICT`，
    可用 `set_device_class()` 显式覆盖）；
-3. 创建设备级 handler（默认 `DeviceHandler`，也可用
-   `with_device_handler<T>()` 注入自定义类型）；
-4. 校验功能要求的设备级能力（如 RNDIS 需要 MS OS 描述符；能力用接口判断，
-   例如实现 `MsOsDescriptorHost`，不绑定具体 handler 子类）和端点地址
-   冲突（不同接口复用同一端点地址返回 `ENDPOINT_CONFLICT`，同一接口的
-   不同 alt 复用合法）；
-5. 逐个功能调用 `configure_device_handler`、`bind_interfaces`，并登记 IAD；
+3. 校验端点地址冲突（不同接口复用同一端点地址返回 `ENDPOINT_CONFLICT`，
+   同一接口的不同 alt 复用合法）；
+4. 创建设备级 handler（默认 `DeviceHandler`，也可用
+   `with_device_handler<T>()` 注入自定义类型），逐项校验各功能
+   `requires_feature()` 声明的设备级能力；handler 的 `supports_feature()`
+   不支持时返回 `DEVICE_FEATURE_UNSUPPORTED`；
+5. 逐个功能调用 `attach_function`：`configure_device_handler` →
+   `bind_interfaces` → 登记 IAD；
 6. 全部功能绑定后统一调用一次 `setup_interface_handlers()`。
+
+`NetworkBackend` 这类以裸指针传入的功能不接管所有权，调用方必须保证后端
+活到设备销毁；`VideoSource`、`AudioSource`、`AudioSink` 由功能接管所有权。
+
+功能只声明能力需求，不绑定具体 handler 类型：`RndisFunction` 声明
+`DeviceFeature::MsOsDescriptors`，默认 `DeviceHandler` 因为持有 MS OS 描述符
+槽而满足；自定义 handler 覆盖 `supports_feature()` 就能承接要求该能力的
+功能。需要实际配置的描述符（如 RNDIS 的 Compatible ID）仍由功能在
+`configure_device_handler()` 里完成。`DeviceFeature` 新增枚举值时要同时登记
+到 `all_device_features`，builder 才会校验它。
 
 RNDIS 的设备类（EF/04/01）和 MS OS Compatible ID（"RNDIS" /
 "5162001"）由 `RndisFunction` 自己声明和配置，调用方不需要再手写。
@@ -76,7 +87,9 @@ public:
         return DeviceClassInfo{0xEF, 0x02, 0x01};
     }
 
-    // 可选：功能要求的设备级能力
+    // 可选：功能要求的设备级能力。builder 会在绑定前逐项询问
+    // handler->supports_feature()，不满足返回 DEVICE_FEATURE_UNSUPPORTED；
+    // 不需要任何设备级能力时返回 false（默认实现）
     [[nodiscard]] bool requires_feature(DeviceFeature feature) const override {
         return false;
     }
@@ -177,35 +190,9 @@ handler 时自动创建 `DeviceHandler` 和对应的 `VirtualDeviceUrbBridge`。
 - 跳号/自定义编号的设备（如模拟真实设备的布局）手动填 `interface_number`，
   但同一功能的接口编号仍必须连续（IAD 的硬性要求）。
 
-## 从旧 helper 迁移
-
-`UvcDeviceHelper` / `UacDeviceHelper` 已删除，原先的调用改为功能对象：
-
-```cpp
-// 原来：UvcDeviceHelper::setup(device, 0, std::move(source));
-UvcCameraFunction function(std::move(source));
-if (auto ec = attach_function(*device, function, 0); ec) {
-    return ec;
-}
-
-// 原来：UacDeviceHelper::setup_microphone(device, 0, std::move(source), config);
-UacMicrophoneFunction function(std::move(source), config);
-if (auto ec = attach_function(*device, function, 0); ec) {
-    return ec;
-}
-
-// 原来：UacDeviceHelper::setup_speaker(device, 0, std::move(sink), config);
-UacSpeakerFunction function(std::move(sink), config);
-if (auto ec = attach_function(*device, function, 0); ec) {
-    return ec;
-}
-```
-
-`attach_function` 不调用 setup：所有功能都绑定完后统一调用一次
-`setup_interface_handlers()`（新代码直接用 `VirtualDeviceBuilder` 更省事）。
-
-注意：`CdcAcm*VirtualInterfaceHandler::make_interface`、`Ecm*`、`Rndis*` 的
-`make_interface` 只返回接口模板，**不再自动带 IAD**（IAD 已收归功能）。
-直接手工装配这些接口的代码需要改用对应的 `*Function`，或自己调用
-`DeviceHandler::add_interface_association()` 登记 IAD，否则 Windows
-会把多功能设备拆成单接口设备。
+`CdcAcm*`、`Ecm*`、`Rndis*`、`Uac*`、`Uvc*` 的 `make_interface` 只返回接口
+模板，不带 IAD。用对应的 `*Function` 时 IAD 由功能登记；直接手工装配时，
+通信/控制接口 handler 自己的 `interface_association()` 会在设备级没有登记
+IAD 时被配置描述符生成使用。手工装配仍建议调用
+`DeviceHandler::add_interface_association()`，这样覆盖范围、编号溢出和 IAD
+重叠会在导出前统一校验。

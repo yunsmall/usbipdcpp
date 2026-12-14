@@ -177,16 +177,18 @@ that phase when needed.
 
 ## Zero-copy paths
 
-Transports create the URB themselves: allocate a transfer with the device handler's
-`TransferOperator::alloc_transfer_handle(request, storage)`, fill it, then hand it
-to the device model via `receive_urb(request, std::move(transfer), ep, ec)`. Device
-models only touch the data through the operator — there is no `TransferSource`:
+URB transports create the URB themselves: allocate a transfer with the device
+handler's `TransferOperator::alloc_transfer_handle(request, storage)`, fill it,
+then hand it to the device model via `receive_urb(request, std::move(transfer),
+ep, ec)`. Device models only touch the data through the operator — there is no
+`TransferSource`. DCD bypasses URBs and calls the endpoint callbacks directly:
 
-- **DCD**: OUT passes the endpoint buffer as `storage`; when the operator accepts it,
-  the transfer points straight at the endpoint buffer with no copy. IN data written
-  by the model through `transfer_buffer` is submitted to the controller as-is; the
-  completion callback keeps the in-flight `TransferHandle` alive until the controller
-  is done with it.
+- **DCD**: every endpoint keeps a runtime buffer sized from `DCD_ENDPOINT_BYTES`
+  (or the integrator's OUT request limit). IN calls `read_in` on that buffer and
+  submits the returned bytes to the controller through `ep_xfer`; OUT fills the
+  same buffer and passes it to `on_out` as `data`. There is no `TransferHandle`,
+  operator, or extra copy. The buffer is not reused for the next mount until the
+  controller has completed it.
 - **raw-gadget**: IN passes the ioctl data area as `storage` and, on completion,
   compares whether `transfer_buffer` still points at that ioctl buffer — if so it is
   written with EP_WRITE directly. OUT uses the ioctl data area as the transfer
@@ -242,11 +244,13 @@ Covered device-model runtime scenarios:
   single/multi-chunk;
 - generic transfer pool steady state.
 
-**Scope note**: descriptor construction during enumeration, thread creation and
-string pools still belong to initialization/connection setup and are outside the
-runtime zero-allocation promise; the RNDIS OID response queue already uses
-fixed-capacity message slots, but assembly-time descriptor/string data still
-allocates.
+**Scope note**: host requests during enumeration are runtime, but descriptor
+replies now use the span path (`copy_descriptor`/`copy_*_descriptor` write
+directly into the caller's buffer and return the full required length); they no
+longer build `data_type`, `vector` or `wstring`, so zero-heap builds do
+not allocate there. Thread creation and `StringPool` contents still belong to
+device/connection setup and are outside the runtime zero-allocation promise; the
+RNDIS OID response queue uses fixed-capacity message slots.
 
 **Both builds are verified**: the normal build runs the same device-class tests
 to prove the dynamic containers are unbounded and no fixed capacity leaked out;

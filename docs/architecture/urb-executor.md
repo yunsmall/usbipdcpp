@@ -1,13 +1,13 @@
-# URB 执行器分层方案
+# URB 执行器分层
 
-本文记录“传输载体 → URB 执行器 → 设备”的最终分层。方案已落地：
-`UrbExecutor` 是唯一数据面接口，`LibusbUrbExecutor` 与
-`VirtualDeviceUrbBridge` 分别实现真实设备与虚拟设备路径，DCD 直接操作设备栈。
+本文描述传输适配器、URB 执行器与设备实现之间的分层。`UrbExecutor` 是唯一
+数据面接口，`LibusbUrbExecutor` 与 `VirtualDeviceUrbBridge` 分别实现真实设备
+与虚拟设备路径，DCD 直接操作设备栈。
 
-## 目标结构
+## 结构
 
 ```text
-USB/IP / usbredir / loopback
+USB/IP / usbredir / loopback / raw-gadget
         │  构造 URB，向下一层要存储 buffer
         ▼
     UrbExecutor
@@ -19,51 +19,53 @@ DCD ─────────────────────────�
 
 数据流方向统一：URB 向下，完成向上。真实设备执行器和虚拟设备执行器是同一个接口的两个实现，不存在“方向相反”。
 
-## 接口
+## 接口（节选）
 
 ```cpp
 class UrbExecutor {
 public:
-    virtual ~UrbExecutor() = default;
+    explicit UrbExecutor(UsbDevice &handle_device,
+                         std::unique_ptr<TransferOperator> op = nullptr);
 
     // 会话建立：注册 responder；libusb 还要打开/claim 设备，
     // 虚拟设备执行器通知 DeviceHandler 连接建立
-    virtual void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) {
-        ec.clear();
-        register_responder(responder);
-    }
+    virtual void start(TransferResponder &responder, IsoPacing pacing, error_code &ec);
 
-    // 会话结束：子类先等在途工作结束，再调用基类撤销 responder 注册
-    virtual void stop(error_code &ec) {
-        ec.clear();
-        remove_responder();
-    }
-
-    // URB 存储由执行器提供：端点算子负责分配、给出连续 buffer、
-    // 支持 socket/文件直通读入（receive_direct）
-    virtual TransferOperator *transfer_operator() = 0;
+    // 会话结束：子类先等在途工作结束，再撤销 responder 注册
+    virtual void stop(error_code &ec);
 
     // 上层构造好的 URB 向下提交
     virtual void receive_urb(const TransferRequest &request, TransferHandle transfer,
                              UsbEndpoint ep, error_code &ec) = 0;
 
-    // 取消；语义沿用现有 CancelResult（NotFound/Cancelled/CancelPending）
+    // 便捷入口：分配 transfer、写入 payload/等时描述符，再调用 receive_urb
+    void submit_urb(const TransferRequest &request, UsbEndpoint ep,
+                    std::span<std::byte> storage,
+                    std::span<const std::byte> payload, bool payload_preplaced,
+                    std::span<const IsoPacketDescriptor> iso_descriptors,
+                    error_code &ec);
+
+    // 取消；语义为 CancelResult（NotFound/Cancelled/CancelPending）
     virtual CancelResult cancel_transfer(std::uint32_t id, std::uint32_t token) = 0;
 
-    // 下层 → 上层的设备状态：拔除/不可恢复错误后为 true
-    virtual bool is_device_removed() const {
-        return device_removed_.load(std::memory_order_acquire);
-    }
+    // 设备状态：拔除/不可恢复错误后为 true
+    virtual bool is_device_removed() const;
 
     // 设备已被物理移除：置位并停止当前会话
     virtual void notify_device_removed();
+
+    // 端点操作器：默认 GenericTransferOperator，可整体替换
+    TransferOperator *transfer_operator() const;
+    void set_transfer_operator(std::unique_ptr<TransferOperator> op);
 };
 ```
 
 `start/stop` 在基类给出了最小实现（注册/撤销 responder），子类在此基础上
 增加打开设备、启动节拍器等；`receive_urb`/`cancel_transfer` 由具体执行器
 实现。接口只认识 URB 和 `TransferOperator`，不认识 `DeviceHandler`、端点回调
-或任何设备类。
+或任何设备类。`submit_urb` 是给传输适配器的便捷入口；需要自己控制分配过程
+的适配器也可以直接用 `transfer_operator()->alloc_transfer_handle(...)` 再调用
+`receive_urb`。
 
 ## 生命周期语义
 
@@ -78,6 +80,8 @@ public:
     每个接口 handler 的 `on_disconnection()`；
   - 返回后传输层保证不再调用 responder，设备可以安全析构。
 - `start` 失败必须在返回前撤销自己的半成品状态（responder 注册、线程、接口）。
+  虚拟设备桥在注册 responder 后还会检查设备是否已移除，已移除时撤销注册并
+  返回 `NO_DEVICE`，让导入按“设备打不开”失败。
 
 ## 设备会话通知
 
@@ -91,10 +95,14 @@ public:
 
 ## 存储与零拷贝
 
-- 上层（USB/IP、usbredir）通过 `executor->transfer_operator()->get_operator_for_ep(ep)` 取得端点算子。
-- `alloc_transfer_handle(request)` 从执行器自己的池/缓冲里给出存储。
-- 端点可以注册专用算子（如 MSC 的 `MscTransferOperator`），把设备提供的
-  直连能力接到传输层：
+- 上层（USB/IP、usbredir、raw-gadget）通过
+  `executor->transfer_operator()->get_operator_for_ep(ep)` 取得端点操作器。
+- `alloc_transfer_handle(request, storage?)` 从执行器自己的池/缓冲里给出存储；
+  `storage` 是传输层建议的落点（DCD/raw-gadget 的端点或 ioctl 缓冲），操作器
+  可以接受也可以忽略。
+- 接口 handler 通过 `VirtualInterfaceHandler::get_transfer_operator()` 提供专用
+  操作器（如 MSC 的 `MscTransferOperator`），`setup_interface_handlers()` 自动
+  把它绑定到该接口所有 alt setting 的端点；未提供的接口由核心分配通用操作器。
   - OUT：`operator->receive_direct(...)` 向设备要 `DirectIoSink`，
     把 socket 数据直接写进设备 mmap/缓冲；
   - IN：桥把设备的 `DirectIoSource` 通过 `bind_direct_in` 绑到 transfer，
@@ -103,7 +111,7 @@ public:
 - Windows 的 OUT 直连用 `recv` 写入文件映射内存；IN 用 `TransmitFile`。
   Linux 两个方向都用 `splice`；macOS 用 `sendfile`。
 
-## 两个实现
+## 两个 URB 执行器实现
 
 ### LibusbUrbExecutor
 
@@ -124,16 +132,6 @@ public:
 - 完成通过 `responder` 向上提交。
 
 DCD 后端不实现 `UrbExecutor`，硬件事件直接调用 `DeviceHandler` 的端点接口。
-
-## 已完成的迁移
-
-1. 删除旧设备层，设备栈统一为 `usbipdcpp::device`。
-2. `UrbTransportHandler` 重命名为 `UrbExecutor`，生命周期改为 `start/stop`。
-3. `LibusbUrbTransport` 重命名为 `LibusbUrbExecutor`，不再承担设备 handler 语义。
-4. USB/IP、usbredir、loopback、raw-gadget 全部通过 `UrbExecutor` 驱动。
-5. 拔除通知统一为 `notify_device_removed()`：执行器置位并调用
-   `responder->stop_transfer()`，上层不再分两步通知。
-6. 重复 `start/stop`、拔除中途停止、零拷贝 OUT/IN 均有测试覆盖。
 
 ## 约束
 

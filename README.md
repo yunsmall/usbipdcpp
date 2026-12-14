@@ -134,7 +134,7 @@ There are multiple CMake options to control which parts are compiled:
 | `USBIPDCPP_BUILD_DCD` | ON | Build the MCU device-controller (DCD) transport |
 | `USBIPDCPP_BUILD_USBREDIR` | ON if found | Build the usbredir device-side transport (requires the system `usbredirparser`; OFF when not found) |
 | `USBIPDCPP_BUILD_LIBUSB_COMPONENTS` | ON | Build the libusb device executor (transport-independent; USB/IP's `LibusbServer` is built as `usbip_libusb` when USB/IP is on, usbredir's as `usbredir_libusb` when usbredir is available) |
-| `USBIPDCPP_BUILD_DEVICE` | ON | Build endpoint-first device stack |
+| `USBIPDCPP_BUILD_DEVICE` | ON | Build endpoint-first device stack (the 1.x option name `USBIPDCPP_BUILD_VIRTUAL_DEVICE` is still accepted as an alias) |
 | `USBIPDCPP_BUILD_SHARED_LIBS` | ON | Build as shared library (recommended for LGPL compliance); OFF builds static libraries |
 | `USBIPDCPP_BUILD_EXAMPLES` | ON (top-level) | Build all example applications |
 | `USBIPDCPP_BUILD_TESTS` | ON (top-level) | Build test suite |

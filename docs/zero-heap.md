@@ -160,14 +160,15 @@ IAD 不再有固定上限：接口关联描述符只在设备装配阶段登记�
 
 ## 零拷贝路径
 
-传输层自己创建 URB：先用设备 handler 的 `TransferOperator::alloc_transfer_handle(request,
+URB 传输层自己创建 URB：先用设备 handler 的 `TransferOperator::alloc_transfer_handle(request,
 storage)` 分配传输，再把数据放进这笔传输，最后 `receive_urb(request, std::move(transfer),
-ep, ec)` 交给设备模型。设备模型只通过 operator 访问数据，不再从 `TransferSource` 读：
+ep, ec)` 交给设备模型。设备模型只通过 operator 访问数据，不再从 `TransferSource` 读；
+DCD 不经过 URB，直接调用端点回调：
 
-- **DCD**：OUT 方向把端点缓冲作为 `storage` 传入；operator 接受时 transfer 直接
-  指向端点缓冲，不再拷贝。IN 方向模型通过 `transfer_buffer` 写入的缓冲在完成时
-  直接提交给控制器；完成回调保留在途的 `TransferHandle`，避免控制器仍在使用时
-  缓冲被回收。
+- **DCD**：每个端点常驻一块按 `DCD_ENDPOINT_BYTES`（或集成方的 OUT 请求上限）配好的
+  运行时缓冲。IN 直接在该缓冲上调用 `read_in`，返回的数据原样交给控制器的
+  `ep_xfer`；OUT 由控制器填同一块缓冲后作为 `on_out` 的 `data`，没有
+  `TransferHandle`、operator 或额外拷贝。缓冲在控制器完成前不会被下一次挂载复用。
 - **raw-gadget**：IN 把 ioctl 数据区作为 `storage` 传入，完成时比较 `transfer_buffer`
   是否仍指向该 ioctl 缓冲，是则直接 EP_WRITE；OUT 的 ioctl 数据区直接作为 transfer
   存储。operator 不接受外部存储时回退为拷贝。
@@ -185,8 +186,8 @@ ep, ec)` 交给设备模型。设备模型只通过 operator 访问数据，不�
   缓冲和 setup 数据。
 
 自定义传输执行器实现 `UrbExecutor::receive_urb(const TransferRequest &, TransferHandle,
-UsbEndpoint, error_code &)`，通过端点算子的 `transfer_buffer`/`payload_offset`
-访问数据；需要零拷贝时实现算子的 `send_direct`/`receive_direct`。设备类不接触
+UsbEndpoint, error_code &)`，通过端点操作器的 `transfer_buffer`/`payload_offset`
+访问数据；需要零拷贝时实现操作器的 `send_direct`/`receive_direct`。设备类不接触
 这些对象：需要直连的端点实现 `start_direct_in`/`start_direct_out`，返回
 `DirectIoSource`/`DirectIoSink`（见 `docs/architecture/device-core.md` 第 6 节）。
 
@@ -214,9 +215,11 @@ assert(usbipdcpp::debug::heap_allocation_count() == 0);
   半条消息重组、Pipe OUT 单笔/拆块；
 - 通用传输对象池稳态分配。
 
-**边界说明**：控制面里枚举期间的描述符构造、线程创建、字符串池仍属于
-初始化/连接建立阶段的分配，不在“运行期零分配”的承诺内；RNDIS 的 OID
-响应队列已经用固定容量消息槽实现，但描述符/字符串等装配期数据仍会分配。
+**边界说明**：枚举期间的主机请求发生在运行期，但描述符应答已经全部走 span
+路径（`copy_descriptor`/`copy_*_descriptor` 直接把描述符写进调用方缓冲并返回
+需要的总长度），不构造 `data_type`、`vector` 或 `wstring`，零堆构建下不分配。
+线程创建和 `StringPool` 的内容仍属于设备和连接建立阶段的分配，不在运行期
+承诺内；RNDIS 的 OID 响应队列用固定容量消息槽实现。
 
 **两种构建都要验证**：普通构建跑同一套设备类测试，验证动态容器无上限、
 没有把固定容量泄漏出去；零堆构建编译期把所有容器收紧，再跑堆守卫断言。

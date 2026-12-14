@@ -223,7 +223,7 @@ if (auto ec = server.start(endpoint); ec) {
 struct PipeXfer {
     std::uint8_t ep;                  // 端点地址（含方向位）；控制请求时为 0
     std::optional<SetupPacket> setup; // 仅控制请求（ep==0）时有效
-    data_type data;                   // OUT 数据或控制请求数据
+    PipeData data;                    // OUT 数据或控制请求数据（字节队列，见下）
 };
 
 bool read(PipeXfer &xfer, std::uint32_t timeout_ms = 0);       // 等一个 OUT 传输或非标准控制请求
@@ -233,6 +233,9 @@ std::size_t write(const PipeXfer &xfer, std::uint32_t timeout_ms = 0); // 发数
 - `read()`：阻塞等待主机发来的 OUT 数据（或 class/vendor 控制请求，此时 `setup` 有值）。`timeout_ms = 0` 无限等；断连返回 false
 - `write()`：把数据写入指定 IN 端点的 FIFO。**FIFO 满时阻塞**（等主机把数据读走），`timeout_ms = 0` 无限等；断连返回 0
 - 退出语义：断连时 `read` 返回 false、`write` 返回 0；`read` 会先把已排队的 OUT 数据消费完再返回 false
+
+`PipeData` 是字节队列（`RuntimeQueue<std::uint8_t, ...>`）：普通构建按需增长，零堆构建
+用固定容量并把一笔超长 OUT 拆成多块排队，块边界由调用方按 `ep` 自行拼回。
 
 ### 完整示例（回显设备）
 
@@ -288,6 +291,21 @@ int main() {
 ```
 
 完整可编译版本见 `examples/mock_pipe/mock_pipe_main.cpp`（含回显 + 周期消息两个线程）。
+
+**不需要业务线程的回显**：设置 OUT 同步回调后，OUT 数据直接在适配器回调里
+处理，不再进入 `read()` 队列。回调必须快速返回；回显要用非阻塞的
+`try_write()`，FIFO 满时它会立即返回 0，不要在回调里调用会阻塞的 `write()`：
+
+```cpp
+pipe.set_in_fifo_capacity(1 << 20);
+pipe.set_out_handler([&pipe](std::uint8_t, std::span<const std::uint8_t> data) {
+    pipe.try_write(0x81, data);   // 满了就丢/由设备协议自己重试
+});
+```
+
+非标准控制请求也可以同步应答：`set_control_handler` 的回调签名与
+`VirtualInterfaceHandler::on_control` 相同，未设置时 OUT 控制请求仍进入
+`read()` 队列、IN 控制请求 STALL。
 
 **退出顺序有讲究**：业务线程必须**先退出**（不再调用 `read`/`write`），再
 `server.stop()`——否则 handler 随会话析构时，业务线程还阻塞在 read/write 上
@@ -354,8 +372,12 @@ pipe.set_standard_request_handler(std::move(handler));
 
 ```
 VirtualInterfaceHandler              ← 虚拟设备的接口级基类
- ├── HidVirtualInterfaceHandler      （HID 类已实现）
- ├── CdcAcmVirtualInterfaceHandler   （CDC ACM 串口类已实现）
+ ├── HidVirtualInterfaceHandler      （HID 基类：键盘/鼠标/手柄/数字化仪）
+ ├── CdcAcmCommunicationInterfaceHandler / CdcAcmDataInterfaceHandler
+ ├── EcmCommunicationInterfaceHandler / EcmDataInterfaceHandler
+ ├── RndisCommunicationInterfaceHandler / RndisDataInterfaceHandler
+ ├── UacAudioControlHandler / UacAudioStreamingSourceHandler / UacAudioStreamingSinkHandler
+ ├── UvcVideoControlHandler / UvcVideoStreamingHandler
  └── 你自己的 handler                ← 从这里继承
 ```
 
@@ -394,12 +416,24 @@ SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...
 核心已经接管配置/alt/halt/端点表：`SET_CONFIGURATION`、`SET_INTERFACE` 和
 端点 `SET/CLEAR_FEATURE(ENDPOINT_HALT)` 的应答由 `DeviceHandler` 负责，
 设备类只通过 `on_configuration` / `on_alt_setting` / `on_endpoint_halt` 收到
-状态变化通知。旧版风格的 `request_*` 钩子仍保留给接口 recipient 的
-GET_STATUS/SET_FEATURE/CLEAR_FEATURE 等少数请求，但新代码应优先用核心通知。
+状态变化通知。`request_*` 钩子仍会用于接口 recipient 的 GET_STATUS /
+SET_FEATURE / CLEAR_FEATURE 和 GET_DESCRIPTOR；`request_get_interface`、
+`request_set_interface`、`request_endpoint_get_status`、
+`request_endpoint_set_feature`、`request_endpoint_clear_feature` 核心不再调用，
+重写它们不会生效。需要接管接口/端点级标准请求时用 `on_standard_request`。
 
 **只有非标准请求（CLASS/VENDOR 类型）才需要你自己解析**——回调是
 `on_control(setup, out_data, in_buffer)`，默认 STALL。例如 HID 的
 GET_REPORT/SET_REPORT 是 class 请求，由 `HidVirtualInterfaceHandler` 在这个回调里解析。
+
+`on_control` 返回 `ControlResult`：`handled()`（无数据阶段）、
+`data_in(n)`（已把 n 字节写进 `in_buffer`）、`stall()` 或 `deferred()`。
+IN 请求暂时拿不到数据时返回 `deferred()`，适配器保持 EP0 挂起（USB/IP 不回
+RET_SUBMIT，即设备 NAK），业务线程准备好后调用 `notify_control_ready()`，
+适配器会用同一份 setup 和 IN 缓冲重新询问。`deferred()` 只对 IN 方向有效：
+OUT/无数据阶段的请求数据已经收到，必须当场处理完。
+（控制传输的 deferred 行为对应 USB 2.0 §9.2.6：控制传输的数据阶段由设备
+通过 NAK 控制节奏。）
 
 ### 核心机制：IN 数据面的「NoData + 就绪通知」模式
 
@@ -533,16 +567,28 @@ private:
   接口处理器只属于虚拟设备；必须在设备级 handler 创建之后调用（handler 构造持
   接口引用，接口入 `device->interfaces` 后地址才稳定；`make_interface` 只返回
   描述符模板，不绑 handler）。
-  `setup_interface_handlers()` 只注册绑定了 handler 的接口的端点，**没绑 handler 的接口
-  主机访问不到**（设备级 handler 不会自动创建接口 handler；方法一的 `PipeDevice`
-  需要先调用 `add_interface(device->interfaces[i])` 建出接口 handler，再显式绑定）
+  `setup_interface_handlers()` 要求**每个接口都已绑定 handler**：handler 数量与
+  接口数量不一致、或任一接口为空都会返回 `INVALID_ARG`，不会静默跳过；方法一的
+  `PipeDevice` 需要先调用 `add_interface(device->interfaces[i])` 建出接口 handler，
+  再显式绑定。
 
 ### make_interface 工厂
 
-库内置 handler（`KeyboardHandler`/`RelativeMouseHandler`/`AbsoluteMouseHandler`/
-`GamepadHandler`/`DigitizerHandler`/`MscBulkOnlyHandler`/`CdcAcmCommunicationInterfaceHandler`/
-`CdcAcmDataInterfaceHandler`）都提供同名静态工厂：
+库内置 handler 都提供同名静态工厂，按接口列出：
 
+| handler | 工厂 |
+|---|---|
+| `KeyboardHandler` / `RelativeMouseHandler` / `AbsoluteMouseHandler` / `GamepadHandler` / `DigitizerHandler` | `make_interface(in_ep)`（Gamepad 另有可选 `out_ep`） |
+| `MscBulkOnlyHandler` | `make_interface(in_ep, out_ep, ...)` |
+| `CdcAcmCommunicationInterfaceHandler` | `make_interface(interrupt_in_ep)` |
+| `CdcAcmDataInterfaceHandler` | `make_interface(in_ep, out_ep, max_packet_size)` |
+| `EcmCommunicationInterfaceHandler` / `RndisCommunicationInterfaceHandler` | `make_interface(interrupt_in_ep)` |
+| `EcmDataInterfaceHandler` / `RndisDataInterfaceHandler` | `make_interface(in_ep, out_ep, ...)` |
+| `UacAudioControlHandler` | `make_interface(interrupt_in_ep, speed)` |
+| `UacAudioStreamingSourceHandler` / `UacAudioStreamingSinkHandler` | `make_interface(iso_ep, max_packet_size, ...)` |
+| `UvcVideoControlHandler` / `UvcVideoStreamingHandler` | `make_interface(interrupt_in_ep / iso_in_ep, ...)` |
+
+具体参数和默认值以各头文件为准；共同约定如下：
 ```cpp
 // 形参 = 该接口每个端点一个地址（参数名即用途），调用方可显式指定任意地址；
 // 端点属性（attributes/max_packet_size/interval/方向）由工厂给定合理默认，
@@ -623,6 +669,54 @@ int main() {
 }
 ```
 
+### 自定义端点的传输操作器（可选）
+
+默认每个接口的端点走 `GenericTransferOperator`：它按请求分配缓冲，传输层通过
+`transfer_buffer()` 读写 payload。只有下面这些情况才需要给端点换一个操作器：
+
+- 想避开中间缓冲：让传输层用 sendfile/splice/TransmitFile 在 socket 与存储
+  后端之间直接搬数据（MSC 的 bulk 端点）；
+- 端点必须使用固定地址/DMA 缓冲，或由设备类自己管理缓冲生命周期；
+- payload 需要特殊布局（例如在数据前预留协议头或对齐）；
+- 需要按端点独立的池/长度策略，而通用池的预算不合适。
+
+普通 HID、CDC、UAC 等不需要：数据量小，通用操作器已经够用。
+
+限制：操作器只对经过 `VirtualDeviceUrbBridge` 的 URB 传输生效（USB/IP、
+usbredir、loopback、raw-gadget）。DCD 不经过 URB/操作器，直接用端点缓冲调用
+`DeviceHandler` 的端点回调。
+
+接口 handler 通过重写 `get_transfer_operator()` 提供操作器，**不需要、也不允许
+自行注册到桥**：`setup_interface_handlers()` 会遍历该接口所有 alt setting 的
+端点，把返回的操作器绑定到每个端点；没有返回操作器的接口由核心自动分配一个
+`GenericTransferOperator`。操作器可以是 handler 自己（`return this`，此时
+handler 同时继承 `TransferOperator`），也可以是 handler 持有的成员。
+
+```cpp
+class MyInterfaceHandler : public VirtualInterfaceHandler, public TransferOperator {
+public:
+    // ... 实现 TransferOperator 的接口 ...
+    TransferOperator *get_transfer_operator() override { return this; }
+};
+```
+
+操作器按接口绑定：该接口所有 alt setting 的端点都会拿到同一个操作器，
+所以实现必须覆盖这些端点；需要区分时在方法里按 `request.endpoint` 分支
+（MSC 的 IN/OUT 就是共用一个操作器）。生命周期由 handler 持有：操作器必须
+活到设备和桥销毁。
+
+实现上继承 `TransferOperator`，至少实现 `alloc_transfer_handle`、
+`free_transfer_handle`、`get_actual_length`、`transfer_is_in`、
+`get_iso_descriptor`；数据面通常还要实现 `transfer_buffer`、
+`set_actual_length`、`payload_offset`。要直连再实现 `receive_direct`/
+`send_direct`/`bind_direct_in`/`direct_out_received`。handle 可以是自己的
+结构体，定义 `static from_handle(void *)` 并用
+`static_assert(FromHandleTransfer<...>)` 约束。
+
+完整实现参考 `include/usbipdcpp/device/devices/MscTransferOperator.h` 和
+`MscBulkOnlyHandler::get_transfer_operator()`，装配侧见
+`examples/mock_msc/MscDevice.h`（只需要绑 handler，不需要接触桥）。
+
 ### 更真实的参考实现
 
 | 文件 | 特点 |
@@ -652,12 +746,16 @@ UVC 流协商等），管道模型就不够用——方法二的回调里可以�
 
 ## 验证
 
-1. 服务器启动后，主机端 `usbip list -r <服务器>` 能看到设备
-2. `usbip attach -r <服务器> -b <busid>` 连接（本项目的 usbip 工具用法：`usbip -t <端口> attach -r ...`）
+1. 服务器启动后，主机端 `usbip -t <端口> list -r <服务器>` 能看到设备
+2. `usbip -t <端口> attach -r <服务器> -b <busid>` 连接
 3. 连接后按你的设备类型操作（写数据/读数据/看 `dmesg` 的枚举日志）
-4. Windows 客户端：`usbipd` / wsl 里 attach 后看设备管理器是否枚举出对应驱动
+4. Windows 客户端用 `usbip.exe`（`usbip -t <端口> attach -r <服务器> -b <busid>`）；
+   也可以在 WSL 里 attach 后看 `dmesg` 是否枚举出对应驱动
 
-调试提示：`spdlog::set_level(spdlog::level::trace)` 可打开每个 CMD_SUBMIT/RET_SUBMIT 的流转日志（`src/device/DeviceHandler.cpp` 顶部定义 `USBIPDCPP_STRACE` 还能看到所有控制请求明细，排查枚举卡住很有用）。
+调试提示：Release/RelWithDebInfo 下 `spdlog::set_level(spdlog::level::trace)` 不会
+打开被编译期裁掉的 TRACE/DEBUG 日志。要看 `DeviceHandler.cpp` 的 `[CTRL]` 明细，编译时
+定义 `USBIPDCPP_STRACE`（如 `-DUSBIPDCPP_STRACE`）；要看其他文件的 TRACE 日志，按
+`docs/` 里 spdlog 裁剪说明在该文件顶部重定义 `SPDLOG_ACTIVE_LEVEL`。
 
 ## 多接口协同工作（功能/接口组 + IAD）
 
