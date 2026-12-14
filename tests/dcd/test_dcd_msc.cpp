@@ -1,4 +1,4 @@
-// MSC（U 盘）在 DCD 传输层上的集成测试：BOT 数据/CSW 衔接、控制面与
+// MSC（U 盘）在 DCD 后端上的集成测试：BOT 数据/CSW 衔接、控制面与
 // Bulk-Only Reset 后的恢复。
 
 #include <gtest/gtest.h>

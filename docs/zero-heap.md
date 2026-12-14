@@ -112,7 +112,7 @@ add_compile_definitions(
 | `USBIPDCPP_IN_MESSAGE_SLOTS` | 每个消息模式 IN 端点的队列槽数（条；HID 报告、ECM 通知、RNDIS 通知） | 无上限 | 8 | 按 `drop_oldest` 丢弃最旧或返回 false |
 | `USBIPDCPP_IN_MESSAGE_BYTES` | 每个消息槽容纳的单条消息长度上限（字节） | — | 1024 | 超长消息不入队；有挂起请求时仍可直接发送（按请求长度截断） |
 | `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | 每个字节流模式 IN 端点的环形缓冲（字节；CDC TX、Pipe IN、ECM/RNDIS TX 帧） | 复用堆缓冲 | 256 | 返回短包，剩余数据留在缓冲；写入方按可用空间截断 |
-| `USBIPDCPP_OUT_MESSAGE_SLOTS` | 每个消息模式 OUT 端点的队列槽数（条；ECM/RNDIS 接收帧、Pipe OUT、MSC 暂存由传输预算约束） | 无上限 | 8 | 队列满时 `can_receive` 返回 false，适配器按 USB 2.0 §8.5.1 NAK/挂起 URB |
+| `USBIPDCPP_OUT_MESSAGE_SLOTS` | 每个消息模式 OUT 端点的队列槽数（条；ECM/RNDIS 接收帧、Pipe OUT、MSC 暂存由传输预算约束） | 无上限 | 8 | 队列满时 `can_receive` 返回 false，传输层按 USB 2.0 §8.5.1 NAK/挂起 URB |
 | `USBIPDCPP_OUT_MESSAGE_BYTES` | 每个 OUT 消息槽的字节容量；Pipe 单笔超过它时拆块 | 按需分配 | `TRANSFER_PAYLOAD_BYTES` | 帧超过上限时按协议边界整条丢弃；不能截断 |
 | `USBIPDCPP_OUT_STREAM_BYTES` | 字节流 OUT 端点的环形缓冲（CDC RX） | 按需分配 | `TRANSFER_PAYLOAD_BYTES` | 整笔放不下时 `can_receive` 返回 false（NAK）；不截断字节流 |
 
@@ -146,7 +146,7 @@ IAD 不再有固定上限：接口关联描述符只在设备装配阶段登记�
   发送路径。
 - 字节流 scratch 不足：返回短包，剩余数据留在缓冲。
 - **OUT 准入（USB 2.0 §8.5.1）**：`can_receive(address, length)` 只有在整笔
-  放得下时才返回 true；false 表示端点没有空间，适配器挂起 URB（数据留在
+  放得下时才返回 true；false 表示端点没有空间，传输层挂起 URB（数据留在
   传输缓冲里），主机看到 NAK 并稍后重试。设备类不会截断或只收半笔。
 - **ECM（ECM 1.2 §3.3.1）**：段边界由短包/ZLP 决定。段超过重组预算时整段
   丢弃到下一个边界后重新同步，不把半帧交给上层。

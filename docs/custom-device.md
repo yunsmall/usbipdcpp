@@ -292,7 +292,7 @@ int main() {
 
 完整可编译版本见 `examples/mock_pipe/mock_pipe_main.cpp`（含回显 + 周期消息两个线程）。
 
-**不需要业务线程的回显**：设置 OUT 同步回调后，OUT 数据直接在适配器回调里
+**不需要业务线程的回显**：设置 OUT 同步回调后，OUT 数据直接在传输层回调里
 处理，不再进入 `read()` 队列。回调必须快速返回；回显要用非阻塞的
 `try_write()`，FIFO 满时它会立即返回 0，不要在回调里调用会阻塞的 `write()`：
 
@@ -336,7 +336,7 @@ pipe.set_custom_descriptor(0x22, report_descriptor_bytes);
 和端点定义了标准 feature selector，接口级没有合法 selector，§9.4 要求 STALL）；
 端点级 CLEAR/SET_FEATURE 由基类的 ENDPOINT_HALT 状态机处理（§9.4.5）。
 需要特殊行为时，在连接前设置回调结构体 `standard_request_handler`——8 个回调
-对应 8 个接口/端点级标准请求，未设置的回调保持默认行为。回调在适配器的控制
+对应 8 个接口/端点级标准请求，未设置的回调保持默认行为。回调在传输层的控制
 请求上下文调用，必须快速返回，第一个参数是 `PipeDevice` 自身的引用：
 
 ```cpp
@@ -394,7 +394,7 @@ VirtualInterfaceHandler              ← 虚拟设备的接口级基类
 SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...）
   └→ DeviceHandler 解析并应答
        ├─ recipient = 设备   → 内部处理（描述符、地址、配置……全部自动）
-       └─ recipient = 接口/端点 → 更新核心状态（alt/halt/端点表）
+       └─ recipient = 接口/端点 → 更新 DeviceHandler 状态（alt/halt/端点表）
                                  并通知 handler（on_alt_setting / on_endpoint_halt 等）；
                                  处理器可选的 on_standard_request 可以先接管
 ```
@@ -404,22 +404,22 @@ SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...
 
 | 回调 | 默认行为 |
 |---|---|
-| `on_in` | 返回 `NoData`（适配器挂起 URB 或 NAK） |
+| `on_in` | 返回 `NoData`（传输层挂起 URB 或 NAK） |
 | `on_out` | 丢弃数据 |
 | `can_receive` | 总是 true |
 | `on_iso_in` / `on_iso_out` | 返回 0 长度 / 返回成功状态 0 |
 | `on_control` | STALL（类/厂商请求必须自己实现） |
-| `on_standard_request` | 返回 `nullopt`，交给核心默认处理 |
+| `on_standard_request` | 返回 `nullopt`，交给 DeviceHandler 默认处理 |
 | `on_connection` / `on_disconnection` | 空；设备类在这里启动/停止自己的 worker |
 | `on_endpoint_enable` / `on_endpoint_disable` / `on_endpoint_halt` | 空；用于同步类状态 |
 
-核心已经接管配置/alt/halt/端点表：`SET_CONFIGURATION`、`SET_INTERFACE` 和
+DeviceHandler 已经接管配置/alt/halt/端点表：`SET_CONFIGURATION`、`SET_INTERFACE` 和
 端点 `SET/CLEAR_FEATURE(ENDPOINT_HALT)` 的应答由 `DeviceHandler` 负责，
 设备类只通过 `on_configuration` / `on_alt_setting` / `on_endpoint_halt` 收到
 状态变化通知。`request_*` 钩子仍会用于接口 recipient 的 GET_STATUS /
 SET_FEATURE / CLEAR_FEATURE 和 GET_DESCRIPTOR；`request_get_interface`、
 `request_set_interface`、`request_endpoint_get_status`、
-`request_endpoint_set_feature`、`request_endpoint_clear_feature` 核心不再调用，
+`request_endpoint_set_feature`、`request_endpoint_clear_feature` DeviceHandler 不再调用，
 重写它们不会生效。需要接管接口/端点级标准请求时用 `on_standard_request`。
 
 **只有非标准请求（CLASS/VENDOR 类型）才需要你自己解析**——回调是
@@ -428,19 +428,19 @@ GET_REPORT/SET_REPORT 是 class 请求，由 `HidVirtualInterfaceHandler` 在这
 
 `on_control` 返回 `ControlResult`：`handled()`（无数据阶段）、
 `data_in(n)`（已把 n 字节写进 `in_buffer`）、`stall()` 或 `deferred()`。
-IN 请求暂时拿不到数据时返回 `deferred()`，适配器保持 EP0 挂起（USB/IP 不回
+IN 请求暂时拿不到数据时返回 `deferred()`，传输层保持 EP0 挂起（USB/IP 不回
 RET_SUBMIT，即设备 NAK），业务线程准备好后调用 `notify_control_ready()`，
-适配器会用同一份 setup 和 IN 缓冲重新询问。`deferred()` 只对 IN 方向有效：
+传输层会用同一份 setup 和 IN 缓冲重新询问。`deferred()` 只对 IN 方向有效：
 OUT/无数据阶段的请求数据已经收到，必须当场处理完。
 （控制传输的 deferred 行为对应 USB 2.0 §9.2.6：控制传输的数据阶段由设备
 通过 NAK 控制节奏。）
 
-### 核心机制：IN 数据面的「NoData + 就绪通知」模式
+### IN 数据面的「NoData + 就绪通知」模式
 
 USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数据，设备有数据时主机可能没在请求。端点契约把这件事直接表达出来：
 
 ```
-主机发 IN URB → 适配器（USB/IP 的桥）调用 on_in(ep, buffer)
+主机发 IN URB → 传输层（USB/IP 的桥）调用 on_in(ep, buffer)
   ├─ 有数据     → 返回 InResult::data(n) 或 zero_length()
   └─ 暂时没数据 → 返回 InResult::no_data()
                   桥把 URB 挂起（按端点 FIFO），等 notify_in_ready
@@ -454,12 +454,12 @@ USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数�
   `data(n)`（n 字节）。`zero_length` 必须单独存在，不能和“没数据”混用。
 - `on_out` 是**同步消费**：数据只在回调期间有效，需要异步处理必须自己拷贝。
   接收不过来时重写 `can_receive(address, length)` 返回 false（表示整笔放不下），
-  适配器会按 USB 2.0 §8.5.1 NAK/挂起 URB，等 `notify_out_ready()` 后再投递。
-- `on_in` / `on_out` / `on_control` **禁止阻塞**：它们运行在适配器的服务
+  传输层会按 USB 2.0 §8.5.1 NAK/挂起 URB，等 `notify_out_ready()` 后再投递。
+- `on_in` / `on_out` / `on_control` **禁止阻塞**：它们运行在传输层的服务
   ——USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程。耗时逻辑放到
   设备自己的 worker，数据准备好后调用 `notify_in_ready`。
-- 不需要 `InChannel`、`TransferHandle`、`Session`：缓冲由适配器提供，设备类
-  只在回调期间读写；完成/取消由适配器负责。
+- 不需要 `InChannel`、`TransferHandle`、`Session`：缓冲由传输层提供，设备类
+  只在回调期间读写；完成/取消由传输层负责。
 
 **完整示例：一个回显接口 handler**（OUT 收什么，IN 还什么，顺带响应一个 vendor 控制请求）：
 
@@ -501,7 +501,7 @@ public:
         return i;
     }
 
-    // ===== IN：有数据就填 buffer，没有就返回 NoData，让适配器挂起 URB =====
+    // ===== IN：有数据就填 buffer，没有就返回 NoData，让传输层挂起 URB =====
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override {
         std::lock_guard lock(mutex_);
         if (pending_.empty()) {
@@ -543,16 +543,16 @@ private:
 ```
 
 > 注意：
-> - **回调必须快速返回**：`on_in` / `on_out` / `on_control` 在适配器服务线程
+> - **回调必须快速返回**：`on_in` / `on_out` / `on_control` 在传输层服务线程
 >   执行（USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程），禁止 sleep、
 >   等条件变量或做长块 I/O。需要异步的协议（UAC 音频、UVC 视频）在自己的
 >   worker 里生成数据，然后调用 `notify_in_ready`。
 > - **缓冲只在回调期间有效**：`on_in` 的 `buffer` 和 `on_out` 的 `data` 都由
->   适配器提供，回调返回后不能保存指针；异步处理必须自己拷贝。
+>   传输层提供，回调返回后不能保存指针；异步处理必须自己拷贝。
 > - **断连后不得再通知**：`on_disconnection()` 返回后不能再调用
 >   `notify_in_ready` / `notify_out_ready`，设备类的 worker 必须在这里停掉。
 > - 多端点：同一个 handler 通过 `address` 区分端点；每个端点的 IN 挂起队列由
->   适配器维护，同端点保持 FIFO 顺序。
+>   传输层维护，同端点保持 FIFO 顺序。
 > - 完整参照：`include/usbipdcpp/device/devices/KeyboardHandler.h`（HID 报告 +
 >   `notify_in_ready`）、`CdcAcmVirtualInterfaceHandler.h`（字节流 + 多端点）、
 >   `PipeHandler.h`（通用 FIFO）。
@@ -675,7 +675,7 @@ int main() {
 `transfer_buffer()` 读写 payload。只有下面这些情况才需要给端点换一个操作器：
 
 - 想避开中间缓冲：让传输层用 sendfile/splice/TransmitFile 在 socket 与存储
-  后端之间直接搬数据（MSC 的 bulk 端点）；
+  `StorageBackend` 之间直接搬数据（MSC 的 bulk 端点）；
 - 端点必须使用固定地址/DMA 缓冲，或由设备类自己管理缓冲生命周期；
 - payload 需要特殊布局（例如在数据前预留协议头或对齐）；
 - 需要按端点独立的池/长度策略，而通用池的预算不合适。
@@ -688,7 +688,7 @@ usbredir、loopback、raw-gadget）。DCD 不经过 URB/操作器，直接用端
 
 接口 handler 通过重写 `get_transfer_operator()` 提供操作器，**不需要、也不允许
 自行注册到桥**：`setup_interface_handlers()` 会遍历该接口所有 alt setting 的
-端点，把返回的操作器绑定到每个端点；没有返回操作器的接口由核心自动分配一个
+端点，把返回的操作器绑定到每个端点；没有返回操作器的接口由 DeviceHandler 自动分配一个
 `GenericTransferOperator`。操作器可以是 handler 自己（`return this`，此时
 handler 同时继承 `TransferOperator`），也可以是 handler 持有的成员。
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// URB 传输到 设备核心的桥。
+// URB 传输到 DeviceHandler 的桥。
 //
 // USB/IP、usbredir、loopback 说的是 URB 语义；设备类说的是端点语义。这个
 // 桥把 URB 翻译成 DeviceHandler 的端点操作：
@@ -9,7 +9,8 @@
 // - 控制传输：凑齐 setup/OUT 数据后调用 DeviceHandler::control；
 // - 等时：按包描述符逐包调用端点回调。
 //
-// DCD/raw-gadget 不经过这个桥，直接调用 DeviceHandler。
+// `DcdBackend` 不经过这个桥，直接调用 DeviceHandler；raw-gadget 通过本桥提交
+// 内部 `TransferRequest`（它的原生接口是 EP_READ/EP_WRITE，没有 URB）。
 
 #include <array>
 #include <atomic>
@@ -65,7 +66,7 @@ public:
      * 由它在到点时调用 TransferScheduler::poll。
      * @param driver 驱动实现；nullptr 表示使用内置驱动
      *
-     * 驱动对象须活到 stop 返回；同一个桥先后连接不同后端时可以在两次
+     * 驱动对象须活到 stop 返回；同一个桥先后连接不同 `UrbExecutor` 时可以在两次
      * 会话之间重新安装。
      */
     void set_iso_scheduler_driver(IsoSchedulerDriver *driver);
@@ -184,7 +185,7 @@ private:
                                              std::vector<ParkedUrb>>;
     std::array<InParkedQueue, EndpointArray<bool>::capacity> in_parked_;
     /// OUT 挂起出现在所有 URB 桥路径（USB/IP、usbredir、raw-gadget、loopback）。
-    /// 这些传输适配器不在设备模型零堆契约内，因此沿用动态队列；零堆承诺只
+    /// 这些传输层不在设备模型零堆契约内，因此沿用动态队列；零堆承诺只
     /// 覆盖 DCD 驱动的 DeviceHandler + 设备类
     std::array<std::vector<ParkedUrb>, EndpointArray<bool>::capacity> out_parked_;
     std::optional<PendingControl> pending_control_;

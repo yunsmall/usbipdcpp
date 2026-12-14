@@ -187,7 +187,7 @@ TEST(Pipe, ReadNotifiesOutReadyWhenQueueWasFull) {
     }
     EXPECT_FALSE(f.handler->can_receive(0x01, payload.size()));
 
-    // 取走一笔后必须通知适配器，否则 DCD 不会再挂 OUT 请求
+    // 取走一笔后必须通知传输层，否则 DCD 不会再挂 OUT 请求
     PipeXfer xfer;
     ASSERT_TRUE(f.pipe.read(xfer, 0));
     EXPECT_EQ(notifications, 1);
@@ -279,7 +279,7 @@ TEST(Pipe, ControlInDeferredViaReadWrite) {
     // 数据还没写：重问仍然是 Deferred
     EXPECT_EQ(f.core.control(setup, {}, buffer).action, ControlAction::Deferred);
 
-    // write(ep=0) 应答后，适配器重问拿到 DataIn
+    // write(ep=0) 应答后，传输层重问拿到 DataIn
     PipeXfer reply;
     reply.ep = 0;
     reply.data = {7, 8, 9};

@@ -125,6 +125,8 @@ public:
      * memory，而不用先拷贝到端点缓冲。实现必须保证这块内存在自己的 DMA/
      * 对齐能力范围内；不能保证时返回 false，DcdBackend 会完整回退到端点
      * 缓冲路径。
+     *
+     * 在运行 poll() 的 USB 任务里查询，和 ep_xfer 同线程，不需要额外同步。
      * @return 支持返回 true；默认 false
      */
     virtual bool supports_direct_memory() const {

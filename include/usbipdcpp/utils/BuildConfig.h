@@ -5,7 +5,7 @@
 /**
  * @brief 构建期容量与设备模型运行期零堆预算
  *
- * 契约：**只约束设备模型路径（DCD/raw-gadget 驱动的 DeviceHandler 与各设备
+ * 契约：**只约束设备模型路径（`DcdBackend` 与 raw-gadget 传输路径共用的 DeviceHandler 与各设备
  * 类）在初始化/连接建立完成后的主机流量处理阶段不分配堆内存**。初始化、
  * 装配、线程创建允许分配；USB/IP、usbredir、loopback 等传输层与软件等时
  * 节拍不在本契约内。

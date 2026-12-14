@@ -238,7 +238,7 @@ TEST(HidHandler, UnknownClassRequestStalls) {
 
 TEST(HidHandler, ReportsAreQueuedAndDeliveredInOrder) {
     Fixture f;
-    f.configure(); // 端点启用后才能通过核心读中断 IN
+    f.configure(); // 端点启用后才能通过 DeviceHandler 读中断 IN
     std::array<std::uint8_t, 16> buffer{};
 
     EXPECT_EQ(read_report(f.core, buffer), 0u); // 没有 mark 就不产生报告

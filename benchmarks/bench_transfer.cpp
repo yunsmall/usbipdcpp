@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     }
 
     std::vector<UsbEndpoint> endpoints;
-    // 只把选中方向的端点交给设备核心；端点地址的 bit7 就是方向
+    // 只把选中方向的端点交给 DeviceHandler；端点地址的 bit7 就是方向
     auto append_endpoint = [&](std::uint8_t address, std::uint8_t attributes,
                                std::uint16_t max_packet_size, std::uint8_t interval) {
         const bool is_in = (address & 0x80) != 0;

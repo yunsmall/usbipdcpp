@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
     PipeDevice pipe;
     auto pipe_interface = pipe.add_interface(device->interfaces[0]);
     // 回显在 OUT 回调里同步完成，不再走 read() 队列和额外的回显线程；
-    // IN FIFO 给足空间，try_write 在满时丢弃，不阻塞适配器线程
+    // IN FIFO 给足空间，try_write 在满时丢弃，不阻塞 raw-gadget 端点线程
     const std::uint8_t in_address = *in_ep;
     pipe.set_in_fifo_capacity(1 << 20);
     pipe.set_out_handler([&pipe, in_address](std::uint8_t, std::span<const std::uint8_t> data) {

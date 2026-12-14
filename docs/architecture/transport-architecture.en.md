@@ -18,13 +18,13 @@ flowchart TD
 
     subgraph device["device: virtual device stack"]
         Bridge["VirtualDeviceUrbBridge"]
-        Dcd["DCD (UDC backend, MCU)"]
+        Dcd["`DcdBackend` (DCD backend, MCU)"]
         Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
         Sch["TransferScheduler"]
     end
 
-    subgraph transport["transport: adapters"]
+    subgraph transport["transport: transport layers"]
         UsbIp["USB/IP (implemented)<br/>Server / Session / protocol"]
         Redir["usbredir (implemented)"]
         Loop["loopback (implemented)"]
@@ -81,7 +81,7 @@ Current paths:
 | transport/usbip | `include/usbipdcpp/transport/usbip/` (namespace `usbipdcpp::usbip`) |
 | transport/loopback | `include/usbipdcpp/transport/loopback/` (namespace `usbipdcpp::loopback`) |
 | transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/` (namespace `usbipdcpp::raw_gadget`, Linux only) |
-| transport/dcd | `include/usbipdcpp/transport/dcd/` (namespace `usbipdcpp::dcd`, MCU UDC backend) |
+| transport/dcd | `include/usbipdcpp/transport/dcd/` (namespace `usbipdcpp::dcd`, MCU DCD backend) |
 | transport/usbredir | `include/usbipdcpp/transport/usbredir/` (namespace `usbipdcpp::usbredir`) |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
@@ -127,15 +127,18 @@ Key points:
 
 - **One request representation**: `TransferRequest` holds only id, endpoint,
   direction, flags, length, setup and iso packet count. USB/IP-only fields such
-  as `devid`/`busid` stay in the adapter.
-- **The transport creates the URB**: the adapter first asks the executor
-  (bridge or host executor) for a `TransferOperator`, decides itself how
-  payload is placed into it (socket read, memcpy, DMA/endpoint buffer), then
-  hands the prepared `TransferHandle` to `receive_urb`. Device models no longer
-  read back from the transport.
+  as `devid`/`busid` stay in the transport layer.
+- **The transport creates the URB (USB/IP, usbredir, loopback)**: the transport
+  layer first asks the executor (bridge or host executor) for a
+  `TransferOperator`, decides itself how payload is placed into it (socket read,
+  memcpy, DMA/endpoint buffer), then hands the prepared `TransferHandle` to
+  `receive_urb`. Device models no longer read back from the transport.
+  raw-gadget has no native URB; it wraps each `EP_READ`/`EP_WRITE` transfer into
+  an internal `TransferRequest` and uses the bridge's `submit_urb` under the
+  same operator/allocation contract.
 - **Buffer ownership stays in `TransferOperator`**: besides the
   `TransferHandle`, `TransferCompletion` carries the status, actual length and
-  an optional next-OUT length hint; the adapter writes it to the wire from
+  an optional next-OUT length hint; the transport layer writes it to the wire from
   `transfer_buffer`/`payload_offset` or through `send_direct`, with no extra
   copy.
 - **Zero-copy is optional**: `alloc_transfer_handle` accepts an optional
@@ -149,7 +152,7 @@ Key points:
 sequenceDiagram
     autonumber
     participant Client
-    participant Session as Session (adapter)
+    participant Session as Session (transport layer)
     participant Handler / executor
     participant Resp
 
@@ -173,7 +176,7 @@ sequenceDiagram
 - core has only `CancelResult { NotFound, Cancelled, CancelPending }` and a
   `cancel_token` field on the completion. It has no notion of `RET_UNLINK`.
 - USB/IP semantics ("submit before unlink", "0 when already complete",
-  "-ECONNRESET when cancelled") live entirely in the `Session` adapter.
+  "-ECONNRESET when cancelled") live entirely in the `Session` transport layer.
 - There is no `id -> cmd_seqnum` map. The token sits on the executor's existing
   in-flight record (libusb's `callback_args`); it is 0 on normal completion,
   with no extra lookup.
@@ -204,20 +207,20 @@ struct DirectTransferIo {
 `receive_direct`/`send_direct` to use it (splice/sendfile between a socket fd
 and a file); the device class plugs in through `start_direct_in`/
 `start_direct_out`, which return `DirectIoSource`/`DirectIoSink`. No RTTI is
-used and byte-stream base classes carry no fd semantics; backends that cannot
+used and byte-stream base classes carry no fd semantics; transport layers that cannot
 do zero-copy do not implement these methods. After allocating a transfer
-handle, the adapter asks `supports_direct_memory(handle)` **per handle**: one
-operator may hand out different handle kinds and only some of them can consume
-device-class memory directly. The second zero-copy path is `alloc_transfer_handle`
-accepting caller `storage` (DCD endpoint buffers, raw-gadget ioctl buffers):
+handle, the transport layer asks `supports_direct_memory(handle)` **per handle**:
+one operator may hand out different handle kinds and only some of them can
+consume device-class memory directly. The second zero-copy path is `alloc_transfer_handle`
+accepting caller `storage` (raw-gadget ioctl buffers, etc.):
 when the operator accepts it, the transfer uses that memory directly and one
 copy is skipped.
 
 The DCD backend reuses the same direct-I/O contract: when
 `DcdOps::supports_direct_memory()` is true, non-isochronous IN/OUT first try
 `start_direct_*` and hand the device-class memory straight to `ep_xfer`. If the
-memory is empty or an OUT sink is smaller than the armed length, the adapter
-calls `complete(..., DIRECT_IO_NOT_CONSUMED)`, the device class keeps its state,
+memory is empty or an OUT sink is smaller than the armed length, the transport
+layer calls `complete(..., DIRECT_IO_NOT_CONSUMED)`, the device class keeps its state,
 and the endpoint buffer path takes over. A successful `start_direct_*` does not
 advance state by itself; only `complete()` does. Endpoint disable, bus reset,
 and stop must complete every in-flight direct transfer exactly once.

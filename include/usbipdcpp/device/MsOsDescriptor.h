@@ -130,7 +130,7 @@ private:
 /**
  * @brief MS OS 描述符提供者
  *
- * 把 MsOsDescriptor 接到通用的 OsDescriptorProvider 接口上；设备核心不再
+ * 把 MsOsDescriptor 接到通用的 OsDescriptorProvider 接口上；DeviceHandler 不再
  * 特判 Microsoft 的字符串索引和厂商请求。
  */
 class USBIPDCPP_DEVICE_API MsOsDescriptorProvider final : public OsDescriptorProvider {

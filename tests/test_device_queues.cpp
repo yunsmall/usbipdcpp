@@ -847,7 +847,7 @@ TEST(DeviceQueuesByteAccumulator, WritableSpanCommitPublishesWithoutCopy) {
     writable[0] = 0xAA;
     writable[1] = 0xBB;
     writable[2] = 0xCC;
-    // 提交前不改变有效长度：适配器直连写入的字节还不算已收数据
+    // 提交前不改变有效长度：传输层直连写入的字节还不算已收数据
     EXPECT_EQ(buffer.size(), 2u);
     EXPECT_TRUE(buffer.commit_uninitialized(0));
     ASSERT_TRUE(buffer.commit_uninitialized(3));

@@ -28,7 +28,7 @@ class LibusbServer;
 namespace libusb {
 
 /**
- * @brief libusb 后端设备处理器
+ * @brief libusb 主机侧设备处理器
  *
  * 不提供 bulk OUT 分块；设计取舍（为什么不做、分块的问题）见 README 的
  * “为什么不做 bulk OUT 分块”一节。
@@ -117,7 +117,7 @@ private:
         bool is_out;
         TransferHandle transfer; // 拥有 libusb_transfer* 的所有权
         // 取消令牌：0 = 正常完成；非 0 = 这笔传输被 cancel_transfer 取消，
-        // 完成时原样带回，由传输适配器翻译成自己的取消应答
+        // 完成时原样带回，由传输层翻译成自己的取消应答
         std::uint32_t cancel_token = 0;
 
         void reset() {

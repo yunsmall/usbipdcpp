@@ -46,7 +46,7 @@ public:
     /**
      * @brief 返回 handle 实际使用的 payload 连续缓冲
      *
-     * 传输层用它做零拷贝收发（socket 直读、DCD ep_xfer 等）。返回空表示
+     * 传输层/DCD 后端用它做零拷贝收发（socket 直读、DCD ep_xfer 等）。返回空表示
      * 实现没有可暴露的连续缓冲（例如 DMA 描述符结构），传输层无法搬运。
      */
     [[nodiscard]] virtual std::span<std::byte> transfer_buffer(void *handle) {
@@ -129,7 +129,7 @@ public:
     /**
      * @brief 把数据填入 handle（IN 应答数据准备，如虚拟设备的挂起-应答）
      *
-     * 由需要把已就绪数据填入挂起 transfer 的适配器调用：数据经此方法写入
+     * 由需要把已就绪数据填入挂起 transfer 的传输层调用：数据经此方法写入
      * 私有 transfer（按 max_length 截断，实际填入量由 transfer 容量决定，
      * 一般等于 min(data.size(), max_length)），并更新 actual_length。
      * 调用者保证 handle 是本 operator 的 alloc_transfer_handle 创建的。
@@ -150,7 +150,7 @@ public:
     /**
      * @brief 同 set_transfer_data，但数据以 span 传入
      *
-     * 设备类或适配器用内联小向量（SmallVector）保存待发数据时，不保证是
+     * 设备类或传输层用内联小向量（SmallVector）保存待发数据时，不保证是
      * data_type；走这个重载可以直接按指针拷贝，避免为每条消息构造临时 vector。
      * 默认实现退回 data_type 版本；需要零分配的 op 应 override。
      */
@@ -216,7 +216,10 @@ public:
      *
      * 同一操作器可能分配多种句柄（普通缓冲、外部 storage、池化槽位），
      * 每种句柄的访问能力不同，所以必须按 handle 询问，不能按操作器实例
-     * 询问。适配器在分配句柄之后、调用 start_direct_in 之前调用。
+     * 询问。传输层在分配句柄之后、调用 start_direct_in 之前调用。
+     *
+     * 调用线程是传输层或 `DcdBackend` 的服务线程；如果同一操作器的句柄可能被多个线程
+     * 同时访问，实现必须自己加锁。
      * @param handle 传输句柄
      * @return 支持返回 true；默认 false
      */
@@ -226,9 +229,9 @@ public:
     }
 
     /**
-     * @brief 绑定直接 IN 数据源（可选能力，供设备适配器使用）
+     * @brief 绑定直接 IN 数据源（可选能力，供设备传输层使用）
      *
-     * 设备类通过适配器返回一段可直接发送的连续内存（通常是存储后端的
+     * 设备类通过传输层返回一段可直接发送的连续内存（通常是存储后端的
      * mmap）时调用。绑定后该 transfer 的负载就是 memory 的前 length 字节，
      * 发送路径优先走 send_direct()。
      * @param handle 传输句柄
@@ -249,7 +252,7 @@ public:
     /**
      * @brief 查询 OUT payload 是否已经由 receive_direct() 直接落位
      *
-     * 直接接收不会把数据写进 transfer_buffer()，设备适配器据此跳过
+     * 直接接收不会把数据写进 transfer_buffer()，设备传输层据此跳过
      * on_out 回调（此时设备类已在 receive_direct 里消费完数据）。
      * @param handle 传输句柄
      * @return true 表示数据已直接落位

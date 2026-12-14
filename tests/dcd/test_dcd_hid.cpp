@@ -1,4 +1,4 @@
-// HID 键盘在 DCD 传输层上的集成测试：端点事件直接进入 DeviceHandler，
+// HID 键盘在 DCD 后端上的集成测试：端点事件直接进入 DeviceHandler，
 // 键盘 handler 的报告由 DCD 从端点缓冲发出。
 
 #include <gtest/gtest.h>

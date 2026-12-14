@@ -101,7 +101,7 @@ void ThrottleCdcAcmDataInterfaceHandler::arm_throttle_timer() {
             throttling = false;
         }
         SPDLOG_INFO("限流结束，恢复接收");
-        // 唤醒适配器，把 NAK 期间挂起的 OUT 请求投递进来
+        // 唤醒传输层，把 NAK 期间挂起的 OUT 请求投递进来
         notify_out_ready(out_ep_);
     });
 }

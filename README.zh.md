@@ -537,7 +537,7 @@ handler 创建后（接口入 `device->interfaces`、地址稳定）用
 > **注意**：`VirtualInterfaceHandler::on_connection()` / `on_disconnection()`
 > 是会话级钩子。前者启动 worker/定时器，后者停止它们；`on_disconnection()`
 > 返回后接口不得再调用 `notify_in_ready()` / `notify_out_ready()`，也不得
-> 访问适配器提供的缓冲。
+> 访问传输层提供的缓冲。
 
 ### 🔤 自定义 USB 字符串
 
@@ -954,7 +954,7 @@ raw-gadget、loopback、usbredir 传输。
 ## 🏗️ 架构设计
 
 设备栈（设备模型、传输契约、虚拟设备处理器）与传输无关：它从不包含 USB/IP
-代码。传输适配器实现 `TransferResponder`，把每条请求送进 `receive_urb`；
+代码。传输层实现 `TransferResponder`，把每条请求送进 `receive_urb`；
 因此同一台设备可以通过 USB/IP、usbredir、raw-gadget、DCD 或 loopback 导出。
 
 ```mermaid
@@ -1160,7 +1160,7 @@ DeviceHandler                    (设备级模型)
 
 开发虚拟设备时需注意：
 
-- 避免阻塞传输线程（`on_in` / `on_out` / `on_control` 在适配器的服务上下文执行）
+- 避免阻塞传输线程（`on_in` / `on_out` / `on_control` 在传输层的服务上下文执行）
 - 无法同步完成的请求放到工作线程处理，完成后调用 `notify_in_ready()` /
   `notify_out_ready()`
 - 不要自己提交响应——`TransferResponder` 和 URB 句柄归执行器（USB/IP 的桥、
@@ -1169,7 +1169,7 @@ DeviceHandler                    (设备级模型)
 #### 为什么 IN URB 会被挂起
 
 客户端会发送 URB，同一端点可能同时有多笔在途。虚拟设备暂时没有数据时，
-`on_in` 返回 `InResult::no_data()`，适配器把这笔 URB 放进按端点的 FIFO；
+`on_in` 返回 `InResult::no_data()`，传输层把这笔 URB 放进按端点的 FIFO；
 设备调用 `notify_in_ready()` 后，挂起的 URB 按顺序重试。这样复现了真实控制器
 “按顺序保存 URB”的行为，同时不把队列暴露给设备类。
 

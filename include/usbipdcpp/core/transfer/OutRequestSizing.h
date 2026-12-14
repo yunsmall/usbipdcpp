@@ -8,8 +8,9 @@ namespace usbipdcpp {
 /**
  * @brief 把设备模型给出的下一笔 OUT 长度提示换算成可预挂的请求长度
  *
- * 传输层（DCD、raw-gadget）在设备完成后拿到 next_out_transfer_length，
- * 按本函数决定下一笔 OUT 请求挂多长。规则统一在这里，两个后端只负责
+ * USB/IP 等 URB 传输层，以及经 `VirtualDeviceUrbBridge` 提交内部请求的
+ * raw-gadget，在设备完成后拿到 next_out_transfer_length，
+ * 按本函数决定下一笔 OUT 请求挂多长。规则统一在这里，两个传输层只负责
  * 提供自己的单笔上限和“提示不可用”时的默认长度。
  *
  * 提示必须向下对齐到端点包长：UDC 只在请求被填满或收到短包/ZLP 时完成它，

@@ -267,7 +267,7 @@ InResult CdcAcmDataInterfaceHandler::on_in(std::uint8_t, std::span<std::uint8_t>
 
 bool CdcAcmDataInterfaceHandler::can_receive(std::uint8_t, std::size_t length) const {
     std::lock_guard lock(mutex_);
-    // 本笔要整段放得下才接收。接收不下时适配器挂起 URB，等价于 USB 2.0
+    // 本笔要整段放得下才接收。接收不下时传输层挂起 URB，等价于 USB 2.0
     // §8.5.1 的 NAK（端点没有空间，主机稍后重试），不能截断串口字节流
     return rx_.available() >= length;
 }
@@ -286,7 +286,7 @@ void CdcAcmDataInterfaceHandler::on_out(std::uint8_t address, std::span<const st
     {
         std::lock_guard lock(mutex_);
         if (rx_.available() < data.size()) {
-            // can_receive(length) 已保证有空间；走到这里说明适配器没有按
+            // can_receive(length) 已保证有空间；走到这里说明传输层没有按
             // 合同先问长度，整段拒绝而不是写半截（半截串口数据无法恢复）
             return;
         }

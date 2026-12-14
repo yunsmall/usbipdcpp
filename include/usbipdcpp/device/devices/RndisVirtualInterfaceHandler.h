@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -145,13 +146,23 @@ private:
  * 见 [MS-RNDIS] §2.2.14。一次传输可聚合多条消息，超长消息会跨传输重组。
  * 设备发帧时自动包 44 字节头；总长是 maxpacket 整数倍时补 1 字节防止
  * 主机发 ZLP（RNDIS 不允许 ZLP，对齐内核 u_ether.c）。
+ *
+ * 线程模型：
+ * - on_in()/on_out()/start_direct_in()/start_direct_out() 由传输层的服务
+ *   线程调用，不能阻塞；
+ * - send_frame()/take_frame()/try_take_frame() 线程安全，可从任意线程
+ *   调用（take_frame 会阻塞，不能在传输回调里调用）；
+ * - set_tx_max_pending()/set_rx_max_pending()/set_rx_max_buffer() 线程
+ *   安全，但应在连接建立前配置；
+ * - 内部队列由 mutex_ 保护；直连 complete 只写原子完成标志，下一次
+ *   start_direct_in()/on_in() 在锁内结算，不额外抢锁。
  */
 class USBIPDCPP_DEVICE_API RndisDataInterfaceHandler : public VirtualInterfaceHandler {
 public:
     /**
      * @brief 构造 RNDIS 数据接口
      * @param handle_interface 本处理器负责的接口（两个 Bulk 端点取自它）
-     * @param backend 网络后端（可空）
+     * @param backend `NetworkBackend`（可空）
      * @param comm 通信接口（状态机归属方）
      */
     explicit RndisDataInterfaceHandler(UsbInterface &handle_interface, NetworkBackend *backend = nullptr,
@@ -221,7 +232,7 @@ public:
     /**
      * @brief 设置收消息挂起上限
      * @param max_pending 完整消息条数（0 = 无限；满了 can_receive 返回 false，
-     *        由适配器 NAK，极端竞态下丢最旧）
+     *        由传输层 NAK，极端竞态下丢最旧）
      */
     void set_rx_max_pending(std::size_t max_pending);
     /**
@@ -235,6 +246,8 @@ private:
 
     static void direct_in_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
     static void direct_out_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
+    /// 在持有队列锁时结算上一笔直连（complete 只记录结果，不抢锁）
+    void finalize_direct_in_locked();
     /// 按 MessageLength 从重组缓冲拆包并派发（不持锁调用）
     void drain_stream();
 
@@ -249,8 +262,12 @@ private:
     /// 待发给主机的 RNDIS_MSG_PACKET（IN，零堆构建固定槽位/单条上限）
     MessageQueue<config::in_message_slots, config::in_message_bytes> tx_frames_;
     /// 直连 IN 直接引用 tx_frames_ 队头：队列槽位在弹出前保持稳定，
-    /// 适配器在 complete 之前不会弹队头，所以不需要额外拷贝一条消息
-    bool direct_in_owned_ = false;
+    /// 传输层在 complete 之前不会弹队头，所以不需要额外拷贝一条消息。
+    /// complete 只写 done/status，下一次 start/on_in 在锁内统一出队，
+    /// 避免完成路径再抢一次 handler 锁
+    std::atomic<bool> direct_in_owned_{false};
+    std::atomic<bool> direct_in_done_{false};
+    std::uint32_t direct_in_status_ = 0;
     /// 主机发来的完整帧（OUT）；零堆构建用固定槽位，满时 can_receive 反压
     MessageQueue<config::out_message_slots, config::out_message_bytes> rx_frames_;
     /// bulk OUT 消息流重组缓冲；按 [MS-RNDIS] §2.2.14 的 MessageLength 定界

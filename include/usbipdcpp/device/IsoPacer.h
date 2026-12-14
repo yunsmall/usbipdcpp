@@ -22,8 +22,8 @@ class TransferScheduler;
 /**
  * @brief 等时 URB 的服务节拍
  *
- * 哪个实现生效由传输层声明：没有总线帧时钟的后端用软件节拍按数据时长
- * 延迟应答，有真实控制器的后端用硬件节拍立即处理。接口只覆盖等时数据面，
+ * 哪个实现生效由传输层声明：没有总线帧时钟的传输层用软件节拍按数据时长
+ * 延迟应答，有真实控制器的传输层用硬件节拍立即处理。接口只覆盖等时数据面，
  * bulk/interrupt 不经过这里。
  */
 class USBIPDCPP_CORE_API IsoPacer {
@@ -74,7 +74,7 @@ public:
 /**
  * @brief 硬件节拍：控制器按 SOF 给节拍，提交即处理
  *
- * 同端点的一帧只有一个 URB 在途，串行由传输层保证（DcdBackend 在完成
+ * 同端点的一帧只有一个 URB 在途，串行由传输层或 DCD 后端保证（`DcdBackend` 在完成
  * 事件里才提交下一帧），因此这里不需要排队和 on_urb_done 放行。
  */
 class USBIPDCPP_CORE_API HardwareIsoPacer final : public IsoPacer {

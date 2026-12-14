@@ -20,8 +20,10 @@ class TransferResponder;
 /**
  * @brief URB 执行器：主机侧传输与设备实现之间的唯一数据面合同。
  *
- * 上层（USB/IP、usbredir、loopback、raw-gadget）只通过本接口提交 URB、
- * 取消传输、建立/结束会话。接口只认识 URB 和 TransferOperator：
+ * 上层 USB/IP、usbredir、loopback 通过本接口提交 URB、取消传输、建立/结束
+ * 会话。raw-gadget 原生是 gadget 侧 EP_READ/EP_WRITE，没有 URB；它把每笔
+ * 传输包装成内部 TransferRequest 后同样从这里进入。接口只认识 URB 和
+ * TransferOperator：
  * - libusb 实现把 URB 变成对真实设备的 libusb 传输；
  * - 虚拟设备实现把 URB 拆成 DeviceHandler 的端点回调。
  * DCD 直接调用 DeviceHandler，不经过本接口。
@@ -59,7 +61,7 @@ public:
      * receive_urb。
      *
      * payload_preplaced=true 表示 payload 已经在 storage 指向的内存里
-     * （DCD/raw-gadget 已收进端点缓冲），operator 接受 storage 时不重复拷贝。
+     * （调用方如 raw-gadget 已收进 ioctl 缓冲），operator 接受 storage 时不重复拷贝。
      *
      * @param request 请求描述
      * @param ep 端点
@@ -157,16 +159,16 @@ public:
     /**
      * @brief 尽力取消一笔待处理传输（传输无关的取消入口）
      *
-     * 传输适配器收到自己的取消命令（如 USB/IP 的 CMD_UNLINK）时调用。实现
+     * 传输层收到自己的取消命令（如 USB/IP 的 CMD_UNLINK）时调用。实现
      * 返回：
      * - NotFound：没有该 id 的待处理传输（已完成或不存在），不会再产生完成；
      * - Cancelled：已同步取消，不会再产生完成；
      * - CancelPending：取消请求已提交，稍后会以完成消息返回；完成消息里的
-     *   cancel_token 原样带回本函数的 token，适配器据此把它翻译成自己的
+     *   cancel_token 原样带回本函数的 token，传输层据此把它翻译成自己的
      *   取消应答。
      *
      * @param transfer_id 要取消的传输 id（TransferRequest::id）
-     * @param cancel_token 取消方令牌，0 表示不需要回传（一般传输适配器都会给）
+     * @param cancel_token 取消方令牌，0 表示不需要回传（一般传输层都会给）
      * @return 取消结果
      */
     virtual CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) = 0;

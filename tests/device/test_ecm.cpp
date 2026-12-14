@@ -361,8 +361,8 @@ TEST(Ecm, CanReceiveFalseWhenRxQueueFull) {
 }
 
 TEST(Ecm, TakingFrameNotifiesOutReady) {
-    // 适配器在 can_receive 为 false 时会停止提交 OUT；设备类取走帧后必须
-    // 通知适配器重试，否则队列排空一次后 OUT 会永久停住
+    // 传输层在 can_receive 为 false 时会停止提交 OUT；设备类取走帧后必须
+    // 通知传输层重试，否则队列排空一次后 OUT 会永久停住
     UsbDevice device = EcmFixture::make_device();
     EcmCommunicationInterfaceHandler communication{device.interfaces[0],
                                                    {0x02, 0x12, 0x34, 0x56, 0x78, 0x9A}};

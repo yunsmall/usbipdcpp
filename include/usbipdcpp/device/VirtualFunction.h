@@ -121,7 +121,7 @@ public:
  * @brief 确保设备有虚拟设备级处理器
  *
  * 设备还没有传输处理器时创建一个 DeviceHandler 并接上 URB 桥；
- * 已有处理器时要求它是本桥接的设备模型，libusb 等其它后端不适用。
+ * 已有处理器时要求它是本桥接的设备模型，libusb 等其它 `UrbExecutor` 不适用。
  * @param device 目标设备
  * @return 虚拟设备处理器；已有处理器类型不符时返回空指针
  */

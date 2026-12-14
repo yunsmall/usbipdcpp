@@ -22,7 +22,7 @@ namespace detail {
 } // namespace detail
 
 /**
- * @brief libusb 后端的传输操作器，handle 为 libusb_transfer*
+ * @brief libusb 主机侧的传输操作器，handle 为 libusb_transfer*
  */
 class USBIPDCPP_LIBUSB_API LibusbTransferOperator : public TransferOperator {
 public:

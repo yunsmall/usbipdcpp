@@ -393,7 +393,7 @@ TEST(MscBulkOnly, Write10DirectIo) {
     EXPECT_EQ(sink.capacity, 512u);
     ASSERT_FALSE(sink.memory.empty());
     std::fill(sink.memory.begin(), sink.memory.end(), 0xCD);
-    // 适配器把数据直接写进了后端映射内存
+    // 传输层把数据直接写进了后端映射内存
     EXPECT_EQ(f.backend->storage_[6 * 512], 0xCD);
     sink.complete(sink.context, 512, 0);
 
@@ -523,7 +523,7 @@ TEST(MscBulkOnly, InvalidCbwStallsUntilResetRecovery) {
     std::array<std::uint8_t, 13> buffer{};
     EXPECT_EQ(f.core.read_in(MscFixture::in_ep, buffer).status, InStatus::NoData);
 
-    // Reset Recovery 之前清 halt 必须被拒绝（核心清掉后设备类立即重新置上）
+    // Reset Recovery 之前清 halt 必须被拒绝（DeviceHandler 清掉后设备类立即重新置上）
     clear_endpoint_halt(f.core, MscFixture::in_ep);
     EXPECT_TRUE(f.core.is_endpoint_halted(MscFixture::in_ep));
 
@@ -1387,7 +1387,7 @@ TEST(MscBulkOnly, RequestSenseClearsAfterRead) {
 
 TEST(MscBulkOnly, DirectOutClampsToRemainingData) {
     // 主机声明的 OUT 长度超过 CBW 的数据阶段：直接 I/O 只暴露剩余容量，
-    // 适配器不会拿到越过后端映射范围的指针
+    // 传输层不会拿到越过后端映射范围的指针
     MscFixture f(true, false, 9);
     const auto cdb = rw10_cdb(ScsiCmd::Write10, 7, 1);
     f.send_cbw(ScsiCmd::Write10, 512, false, cdb);

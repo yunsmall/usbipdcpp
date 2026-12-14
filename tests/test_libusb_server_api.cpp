@@ -1,4 +1,4 @@
-// libusb 后端公开 API 的前置条件与幂等语义测试：
+// libusb 主机侧公开 API 的前置条件与幂等语义测试：
 // 无效参数应返回错误码而不是崩溃/误删设备，重复 start 不应触发 std::terminate。
 
 #include <gtest/gtest.h>

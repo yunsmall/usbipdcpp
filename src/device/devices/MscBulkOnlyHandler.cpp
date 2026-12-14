@@ -120,7 +120,7 @@ void MscBulkOnlyHandler::on_endpoint_halt(const EndpointInfo &info, bool halted)
         return;
     }
     // BOT 1.0 §6.6.1：无效 CBW 的 STALL 状态必须保持到 Reset Recovery。
-    // 主机在 Bulk-Only Reset 之前发 CLEAR_FEATURE 时，核心会先清 halt，
+    // 主机在 Bulk-Only Reset 之前发 CLEAR_FEATURE 时，DeviceHandler 会先清 halt，
     // 这里立即重新置上，避免无效 CBW 后的数据被当成新命令解析
     std::lock_guard lock(mutex_);
     if (invalid_cbw_) {
@@ -175,7 +175,7 @@ bool MscBulkOnlyHandler::can_receive(std::uint8_t address, std::size_t length) c
     }
     std::lock_guard lock(mutex_);
     // 只有 Idle（等 CBW）和 DataOut（收写数据）能接受 OUT；DataIn/Status 阶段
-    // 主机不能发 OUT，适配器此时也不该挂接收，否则会把 CSW 或主机错误数据
+    // 主机不能发 OUT，传输层此时也不该挂接收，否则会把 CSW 或主机错误数据
     // 当成下一条 CBW 的字节（BOT 1.0 §5.3.2 数据阶段的端点方向）
     if (state_ == BotState::Idle) {
         // CBW 固定 31 字节（BOT 1.0 §5.1），累积数组是定长；超出的字节按
@@ -185,7 +185,7 @@ bool MscBulkOnlyHandler::can_receive(std::uint8_t address, std::size_t length) c
     if (state_ != BotState::DataOut || write_mmap_base_ != nullptr) {
         return state_ == BotState::DataOut;
     }
-    // 普通 staging 路径：这一笔要整段放得下才接收，否则适配器按 USB 2.0
+    // 普通 staging 路径：这一笔要整段放得下才接收，否则传输层按 USB 2.0
     // §8.5.1 NAK；CBW 解析阶段已保证命令声明的总量不超过预算
     const auto need = std::min(length, out_remaining_locked());
     return staging_data_.available() >= need;
@@ -196,7 +196,7 @@ std::uint32_t MscBulkOnlyHandler::next_out_transfer_length(std::uint8_t address)
         return 0;
     }
     std::lock_guard lock(mutex_);
-    // BOT 数据阶段知道了 dCBWDataTransferLength：把剩余字节全部交给传输后端，
+    // BOT 数据阶段知道了 dCBWDataTransferLength：把剩余字节全部交给传输层，
     // raw-gadget 可以一次挂完整段，不必按 MPS 拆成几十次 EP_READ
     return static_cast<std::uint32_t>(out_remaining_locked());
 }
@@ -330,7 +330,7 @@ InResult MscBulkOnlyHandler::on_in(std::uint8_t address, std::span<std::uint8_t>
                          csw_.dCSWDataResidue);
             std::memcpy(buffer.data(), &csw_, length);
             state_ = BotState::Idle;
-            // DataIn/Status 阶段 can_receive 一直为 false，适配器（DCD）早已
+            // DataIn/Status 阶段 can_receive 一直为 false，`DcdBackend` 早已
             // 停止提交 OUT；回到 Idle 必须唤醒它，否则 CSW 之后永远收不到
             // 下一条 CBW。等价于 USB 2.0 §8.5.1 的 NAK 恢复
             notify_out_ready(out_ep_);
@@ -353,7 +353,7 @@ void MscBulkOnlyHandler::on_out(std::uint8_t address, std::span<const std::uint8
         std::lock_guard lock(mutex_);
         consume_out_locked(data);
         // CBW 解析完或 DataOut 收满后，IN 方向可能已经有 CSW/数据可发。
-        // 适配器可能此前收到 NoData 而没有挂端点，这里必须主动叫醒它；
+        // 传输层可能此前收到 NoData 而没有挂端点，这里必须主动叫醒它；
         // 无效 CBW 时 IN 端点已被 halt，叫醒是为了让已挂起的 IN URB 以
         // STALL 结束（BOT 1.0 §6.6.1）
         notify = state_ == BotState::DataIn || state_ == BotState::Status ||
@@ -444,7 +444,7 @@ void MscBulkOnlyHandler::consume_out_locked(std::span<const std::uint8_t> data) 
             const auto block_size = backend_->block_size();
             const auto expected = static_cast<std::size_t>(write_count_) * block_size;
             if (write_mmap_base_ != nullptr) {
-                // 零拷贝 WRITE：适配器已把数据写进映射内存时走 direct 路径，
+                // 零拷贝 WRITE：传输层已把数据写进映射内存时走 direct 路径，
                 // 这里是普通 on_out 回退
                 const auto missing = write_accumulated_ < expected ? expected - write_accumulated_ : 0;
                 const auto length = std::min(data.size(), missing);
@@ -1038,7 +1038,7 @@ bool MscBulkOnlyHandler::start_direct_in(std::uint8_t address, std::size_t max_l
         return false;
     }
     std::lock_guard lock(mutex_);
-    // 只有 READ 的 mmap 内存可以直接交给适配器：staging 数据会随下一次
+    // 只有 READ 的 mmap 内存可以直接交给传输层：staging 数据会随下一次
     // 命令的 CBW 清空，不能跨越回调生命周期
     if (state_ != BotState::DataIn || read_mmap_base_ == nullptr || max_length == 0) {
         return false;
@@ -1063,7 +1063,7 @@ bool MscBulkOnlyHandler::start_direct_out(std::uint8_t address, std::size_t leng
     }
     std::lock_guard lock(mutex_);
     // 只支持 mmap WRITE：staging 的 vector 可能在后续回调里扩容，不能把
-    // 内部指针交给适配器异步写
+    // 内部指针交给传输层异步写
     if (state_ != BotState::DataOut || write_mmap_base_ == nullptr || backend_ == nullptr ||
         length == 0) {
         return false;
@@ -1085,7 +1085,7 @@ bool MscBulkOnlyHandler::start_direct_out(std::uint8_t address, std::size_t leng
 
 void MscBulkOnlyHandler::direct_in_complete(void *context, std::size_t actual, std::uint32_t status) noexcept {
     if (status == DIRECT_IO_NOT_CONSUMED) {
-        // 适配器无法直连，数据没有被消费；保持 DataIn 状态等它走普通路径
+        // 传输层无法直连，数据没有被消费；保持 DataIn 状态等它走普通路径
         return;
     }
     auto *self = static_cast<MscBulkOnlyHandler *>(context);
@@ -1102,7 +1102,7 @@ void MscBulkOnlyHandler::direct_in_complete(void *context, std::size_t actual, s
 
 void MscBulkOnlyHandler::direct_out_complete(void *context, std::size_t actual, std::uint32_t status) noexcept {
     if (status == DIRECT_IO_NOT_CONSUMED) {
-        // 适配器无法直连，目标内存没有被写；保持 DataOut 状态
+        // 传输层无法直连，目标内存没有被写；保持 DataOut 状态
         return;
     }
     auto *self = static_cast<MscBulkOnlyHandler *>(context);

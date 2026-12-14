@@ -1,6 +1,6 @@
 # URB Executor Layering
 
-This document describes the layering between transport adapters, URB executors
+This document describes the layering between transport layers, URB executors
 and device implementations. `UrbExecutor` is the only data-plane interface;
 `LibusbUrbExecutor` and `VirtualDeviceUrbBridge` implement the real-device and
 virtual-device paths; DCD talks to the device stack directly.
@@ -8,13 +8,15 @@ virtual-device paths; DCD talks to the device stack directly.
 ## Structure
 
 ```text
-USB/IP / usbredir / loopback / raw-gadget
+USB/IP / usbredir / loopback
         |  build URB, obtain storage buffer from the next layer
         v
     UrbExecutor
         |-- LibusbUrbExecutor      -> libusb_transfer->buffer -> real USB device
         |-- VirtualDeviceUrbBridge -> split into endpoint transfers -> DeviceHandler
         `-- other host executors   -> ESP32 USB Host, etc.
+raw-gadget (native EP_READ/EP_WRITE)
+        `-- wraps each transfer into an internal TransferRequest -> VirtualDeviceUrbBridge
 DCD ---------------------------------> DeviceHandler (bypasses the URB interface)
 ```
 
@@ -70,7 +72,7 @@ drop the responder); subclasses add device opening, pacing and so on.
 `receive_urb`/`cancel_transfer` are implemented by each concrete executor. The
 interface knows only URBs and `TransferOperator`; it does not know
 `DeviceHandler`, endpoint callbacks, or any device class. `submit_urb` is a
-convenience for transport adapters; an adapter that needs control over
+convenience for transport layers; a transport layer that needs control over
 allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
 `receive_urb` directly.
 
@@ -87,7 +89,7 @@ allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
   - libusb: cancel all transfers, wait for `pending_count_ == 0`, then release
     interfaces and close the device;
   - virtual device: stop the IsoPacer, clear parked URBs, then
-    `core.notify_connection(false)` to run every interface handler's
+    `DeviceHandler::notify_connection(false)` to run every interface handler's
     `on_disconnection()` synchronously;
   - after it returns the transport must not call the responder, and the device
     may be destroyed safely.
@@ -111,16 +113,19 @@ allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
 
 ## Storage and zero-copy
 
-- The upper layer (USB/IP, usbredir, raw-gadget) obtains the endpoint operator
-  through `executor->transfer_operator()->get_operator_for_ep(ep)`.
+- USB/IP and usbredir obtain the endpoint operator through
+  `executor->transfer_operator()->get_operator_for_ep(ep)`. raw-gadget's native
+  interface is `EP_READ`/`EP_WRITE`: it wraps each transfer into an internal
+  `TransferRequest` and submits it through the bridge's `submit_urb`, which
+  allocates from the same operator.
 - `alloc_transfer_handle(request, storage?)` returns storage from the executor's
-  own pool/buffer; `storage` is the caller's suggested location (DCD/raw-gadget
-  endpoint or ioctl buffer), which the operator may accept or ignore.
+  own pool/buffer; `storage` is the caller's suggested location (for example
+  raw-gadget's ioctl buffer), which the operator may accept or ignore.
 - An interface handler may supply a dedicated operator through
   `VirtualInterfaceHandler::get_transfer_operator()` (for example MSC's
   `MscTransferOperator`); `setup_interface_handlers()` binds it to every
   endpoint of all alt settings, and interfaces that return `nullptr` get a
-  core-allocated `GenericTransferOperator`. That operator connects
+  DeviceHandler-allocated `GenericTransferOperator`. That operator connects
   device-provided direct I/O to the transport:
   - OUT: `operator->receive_direct(...)` asks the device for a `DirectIoSink`
     and writes socket data straight into the device mmap/buffer;
@@ -151,8 +156,8 @@ allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
 ### VirtualDeviceUrbBridge
 
 - Implements the same `UrbExecutor` and owns a `device::DeviceHandler`.
-- `receive_urb` splits a URB into `core.control`, `core.read_in`, `core.write_out`,
-  `core.read_iso_in`, and `core.write_iso_out`.
+- `receive_urb` splits a URB into `DeviceHandler::control`, `DeviceHandler::read_in`, `DeviceHandler::write_out`,
+  `DeviceHandler::read_iso_in`, and `DeviceHandler::write_iso_out`.
 - When the device has no data for the moment, the bridge parks the URB; device
   classes call `notify_in_ready/notify_out_ready` and the bridge re-services it.
 - `start/stop` manage `notify_connection(true/false)`, the IsoPacer lifetime, and
@@ -170,5 +175,5 @@ The DCD backend does not implement `UrbExecutor`; hardware events call the
   device classes.
 - DCD talks to the device stack directly; this second path is intentional and is
   not forced through the URB interface.
-- Do not describe libusb and virtual-device backends as "opposite directions":
+- Do not describe libusb and virtual-device URB executors as "opposite directions":
   both execute URBs downwards.

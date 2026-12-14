@@ -122,7 +122,7 @@ verbatim.
 | `USBIPDCPP_IN_MESSAGE_SLOTS` | Queue slots per message-mode IN endpoint (count; HID reports, ECM notifications, RNDIS notifications) | unbounded | 8 | drop the oldest per `drop_oldest`, or return false |
 | `USBIPDCPP_IN_MESSAGE_BYTES` | Maximum message size per slot (bytes) | — | 1024 | oversize messages cannot be queued; a pending request can still be served directly (truncated) |
 | `USBIPDCPP_IN_STREAM_SCRATCH_BYTES` | Ring buffer per byte-stream IN endpoint (bytes; CDC TX, Pipe IN, ECM/RNDIS TX frames) | reusable heap buffer | 256 | short read; remaining data stays buffered; writers are truncated to the free space |
-| `USBIPDCPP_OUT_MESSAGE_SLOTS` | Queue slots per message-mode OUT endpoint (count; ECM/RNDIS receive frames, Pipe OUT; MSC staging is bounded by the transfer budget) | unbounded | 8 | when full, `can_receive` returns false and the adapter NAKs/parks the URB per USB 2.0 §8.5.1 |
+| `USBIPDCPP_OUT_MESSAGE_SLOTS` | Queue slots per message-mode OUT endpoint (count; ECM/RNDIS receive frames, Pipe OUT; MSC staging is bounded by the transfer budget) | unbounded | 8 | when full, `can_receive` returns false and the transport layer NAKs/parks the URB per USB 2.0 §8.5.1 |
 | `USBIPDCPP_OUT_MESSAGE_BYTES` | Byte capacity per OUT message slot; Pipe splits a larger transfer into chunks | allocate on demand | `TRANSFER_PAYLOAD_BYTES` | oversize frames are dropped whole at the protocol boundary; never truncated |
 | `USBIPDCPP_OUT_STREAM_BYTES` | Ring buffer for byte-stream OUT endpoints (CDC RX) | allocate on demand | `TRANSFER_PAYLOAD_BYTES` | when the whole transfer does not fit, `can_receive` returns false (NAK); no truncation |
 
@@ -160,7 +160,7 @@ that phase when needed.
 - Byte-stream scratch too small: short read, remaining data stays buffered.
 - **OUT admission (USB 2.0 §8.5.1)**: `can_receive(address, length)` returns
   true only when the whole transfer fits. false means the endpoint has no space;
-  the adapter parks the URB (data stays in the transfer buffer) and the host sees
+  the transport layer parks the URB (data stays in the transfer buffer) and the host sees
   NAK and retries. Device classes never truncate or accept half a transfer.
 - **ECM (ECM 1.2 §3.3.1)**: segment boundaries are short packets/ZLPs. A segment
   over the assembly budget is dropped whole until the next boundary, then the

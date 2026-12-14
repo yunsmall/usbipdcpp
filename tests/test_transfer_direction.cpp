@@ -1,6 +1,6 @@
 // RET_SUBMIT / CMD_SUBMIT 发送字节流的行为测试：方向（IN/OUT）× 传输类型
 // （bulk/iso）× actual_length 组合下，协议层按 transfer_is_in 计算的 length
-// 是否正确——核心回归：iso OUT 应答只发 iso 描述符、不得把已收数据当回发内容
+// 是否正确——回归：iso OUT 应答只发 iso 描述符、不得把已收数据当回发内容
 // （修复前 GenericTransferOperator 按 length>0 发数据，被 vhci 误读为描述符）
 
 #include <gtest/gtest.h>
@@ -67,7 +67,7 @@ TEST(TestTransferDirection, AllocRecordsDirection) {
 
 TEST(TestTransferDirection, ControlTransferUsesHeaderDirectionNotSetup) {
     // 虚拟设备的控制传输（ep=0）方向同样只取协议头的 direction 字段，
-    // setup 包不参与判断。与 libusb 后端相反：那边 endpoint 恒为 0，
+    // setup 包不参与判断。与 libusb 主机侧相反：那边 endpoint 恒为 0，
     // 必须读 bmRequestType。这里故意让 setup 与 direction 矛盾，锁定契约。
     GenericTransferOperator op;
     UsbIpHeaderBasic header{};
@@ -147,7 +147,7 @@ TEST(TestTransferDirection, RetSubmitIsoInSendsDataAndDescriptors) {
 }
 
 TEST(TestTransferDirection, RetSubmitIsoOutSendsDescriptorsOnly) {
-    // 核心回归：iso OUT 应答（扬声器场景）。actual_length 如实填 576（vhci
+    // 回归：iso OUT 应答（扬声器场景）。actual_length 如实填 576（vhci
     // 校验 sum(iso actual) == actual_length），但数据不得回发——修复前
     // to_socket 传 actual_length 导致 576 字节数据被 vhci 误读成描述符
     GenericTransferOperator op;

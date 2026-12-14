@@ -44,7 +44,7 @@ void UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep, std
             return;
         }
         auto *dst = buffer.data() + offset;
-        // DCD/raw-gadget 可能已经把 payload 收进 storage 指向的端点缓冲，
+        // 调用方（如 raw-gadget）可能已经把 payload 收进 storage 指向的端点缓冲，
         // 此时目标地址就是 payload 本身，跳过拷贝；其他传输走普通 memcpy
         const bool already_there = payload_preplaced && dst == payload.data();
         if (!already_there) {

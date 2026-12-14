@@ -102,7 +102,7 @@ public:
     }
 };
 
-/// 非 MS OS 的操作系统描述符提供者：验证核心不再特判 Windows
+/// 非 MS OS 的操作系统描述符提供者：验证 DeviceHandler 不再特判 Windows
 class FakeOsProvider final : public OsDescriptorProvider {
 public:
     explicit FakeOsProvider(std::uint8_t index) : index(index) {

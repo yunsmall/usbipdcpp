@@ -107,7 +107,7 @@ void UvcVideoControlHandler::build_class_descriptor() {
 
 std::size_t UvcVideoControlHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
     // 主机用标准 GET_DESCRIPTOR(CS_INTERFACE=0x24) 单独读取类描述符时，
-    // 设备核心会经 class_specific_descriptor_data() 回到这里
+    // DeviceHandler 会经 class_specific_descriptor_data() 回到这里
     std::lock_guard lock(mutex_);
     (void) copy_prefix(class_descriptor_, out);
     return class_descriptor_.size();
@@ -516,7 +516,7 @@ void UvcVideoStreamingHandler::build_class_descriptor() {
 }
 
 std::size_t UvcVideoStreamingHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
-    // 主机用 GET_DESCRIPTOR(CS_INTERFACE) 单独读取 VS 描述符时，设备核心
+    // 主机用 GET_DESCRIPTOR(CS_INTERFACE) 单独读取 VS 描述符时，DeviceHandler
     // 经 class_specific_descriptor_data() 回到这里
     std::lock_guard lock(stream_mutex_);
     (void) copy_prefix(class_descriptor_, out);

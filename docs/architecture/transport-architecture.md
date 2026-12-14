@@ -17,13 +17,13 @@ flowchart TD
 
     subgraph device["device：虚拟设备栈"]
         Bridge["VirtualDeviceUrbBridge"]
-        Dcd["DCD（UDC 后端，MCU）"]
+        Dcd["`DcdBackend`（DCD 后端，MCU）"]
         Core["DeviceHandler"]
         VIH["VirtualInterfaceHandler"]
         Sch["TransferScheduler"]
     end
 
-    subgraph transport["transport：传输适配器"]
+    subgraph transport["transport：传输层"]
         UsbIp["USB/IP（已实现）<br/>Server / Session / protocol"]
         Redir["usbredir（已实现）"]
         Loop["loopback（已实现）"]
@@ -78,7 +78,7 @@ flowchart TD
 | transport/usbip | `include/usbipdcpp/transport/usbip/`（命名空间 `usbipdcpp::usbip`） |
 | transport/loopback | `include/usbipdcpp/transport/loopback/`（命名空间 `usbipdcpp::loopback`） |
 | transport/raw_gadget | `include/usbipdcpp/transport/raw_gadget/`（命名空间 `usbipdcpp::raw_gadget`，仅 Linux） |
-| transport/dcd | `include/usbipdcpp/transport/dcd/`（命名空间 `usbipdcpp::dcd`，MCU UDC 后端） |
+| transport/dcd | `include/usbipdcpp/transport/dcd/`（命名空间 `usbipdcpp::dcd`，MCU DCD 后端） |
 | transport/usbredir | `include/usbipdcpp/transport/usbredir/`（命名空间 `usbipdcpp::usbredir`） |
 | host/libusb | `include/usbipdcpp/host/libusb/` |
 
@@ -123,13 +123,15 @@ sequenceDiagram
 要点：
 
 - **请求只有一份表示**：`TransferRequest` 只包含 id、端点、方向、标志、长度、
-  setup 和等时包数；`devid`、`busid` 等只属于 USB/IP 的字段留在适配器里。
-- **传输层自己创建 URB**：适配器先向执行器（桥或主机执行器）的
-  `TransferOperator` 申请一笔传输，自己决定 payload 怎么进去（socket 直接读、
-  memcpy、DMA/端点缓冲），准备好后再把 `TransferHandle` 交给 `receive_urb`。
-  设备模型不再反向读传输层。
+  setup 和等时包数；`devid`、`busid` 等只属于 USB/IP 的字段留在传输层里。
+- **传输层自己创建 URB（USB/IP、usbredir、loopback）**：传输层先向执行器
+  （桥或主机执行器）的 `TransferOperator` 申请一笔传输，自己决定 payload
+  怎么进去（socket 直接读、memcpy、DMA/端点缓冲），准备好后再把
+  `TransferHandle` 交给 `receive_urb`。设备模型不再反向读传输层。
+  raw-gadget 原生没有 URB：它把每笔 `EP_READ`/`EP_WRITE` 包装成内部
+  `TransferRequest`，按同样的操作器/分配契约走桥的 `submit_urb`。
 - **数据所有权在 `TransferOperator`**：`TransferCompletion` 除了
-  `TransferHandle` 还带状态、实际长度和可选的下一笔 OUT 长度提示；适配器通过
+  `TransferHandle` 还带状态、实际长度和可选的下一笔 OUT 长度提示；传输层通过
   `transfer_buffer`/`payload_offset` 或 `send_direct` 把数据按自己的布局写到
   线上，不额外复制。
 - **零拷贝可选**：`alloc_transfer_handle` 接受可选的 `storage`，operator 接受时
@@ -142,7 +144,7 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant Client
-    participant Session as Session（适配器）
+    participant Session as Session（传输层）
     participant Handler / 执行器
     participant Resp
 
@@ -166,7 +168,7 @@ sequenceDiagram
 - core 只有 `CancelResult { NotFound, Cancelled, CancelPending }` 和完成消息里的
   `cancel_token`，没有任何 `RET_UNLINK` 概念；
 - USB/IP 的“第 2 条必须在第 1 条之后”“已完成回 0”“取消回 -ECONNRESET”等
-  语义全部在 `Session` 适配器里；
+  语义全部在 `Session` 传输层里；
 - 不建 `id → cmd_seqnum` 映射：令牌直接挂在执行器的在途记录上（libusb 的
   `callback_args`），正常完成时令牌为 0，零额外查找。
 
@@ -195,13 +197,13 @@ struct DirectTransferIo {
 `MscTransferOperator`（MSC 端点的专用操作器）覆写 `receive_direct`/`send_direct`
 使用它（socket fd 与文件之间的 splice/sendfile），设备类侧通过
 `start_direct_in`/`start_direct_out` 返回 `DirectIoSource`/`DirectIoSink` 接入。
-不使用 RTTI，也不给字节流基类加 fd 语义；不支持的后端连这两个方法都不用实现。
-适配器在分配 transfer 句柄之后按**句柄**询问 `supports_direct_memory(handle)`；
+不使用 RTTI，也不给字节流基类加 fd 语义；不支持直连的传输层连这两个方法都不用实现。
+传输层在分配 transfer 句柄之后按**句柄**询问 `supports_direct_memory(handle)`；
 同一操作器可能按场景分配不同种类的句柄，只有部分句柄能直接使用设备类内存。
-另一条零拷贝路径是 `alloc_transfer_handle` 接受调用方的 `storage`（DCD 端点缓冲、
-raw-gadget ioctl 缓冲），operator 接受时 transfer 直接使用该内存，省掉一次拷贝。
+另一条零拷贝路径是 `alloc_transfer_handle` 接受调用方的 `storage`（raw-gadget
+ioctl 缓冲等），operator 接受时 transfer 直接使用该内存，省掉一次拷贝。
 
-DCD 后端复用同一个直连契约：`DcdOps::supports_direct_memory()` 为 true 时，
+`DcdBackend`复用同一个直连契约：`DcdOps::supports_direct_memory()` 为 true 时，
 非等时 IN/OUT 先尝试 `start_direct_*`，成功则把设备类内存直接交给 `ep_xfer`；
 内存为空或 OUT 接收容量不足时调用 `complete(..., DIRECT_IO_NOT_CONSUMED)`，
 设备类状态不变并回退到端点缓冲。`start_direct_*` 成功本身不推进状态，

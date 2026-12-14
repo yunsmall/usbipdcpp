@@ -11,7 +11,7 @@
  * @brief 限流 + 统计串口数据接口处理器
  *
  * 1. 窗口限流：固定窗口内最多接收 limit_bytes 字节；达到上限后 `can_receive`
- *    返回 false，适配器把 OUT 请求挂起（主机 NAK 背压），窗口结束再 notify。
+ *    返回 false，传输层把 OUT 请求挂起（主机 NAK 背压），窗口结束再 notify。
  * 2. 统计上报：累计 '1' 字符数，每 window_ms/2 毫秒以「数字\n」发回主机。
  */
 class ThrottleCdcAcmDataInterfaceHandler : public usbipdcpp::device::CdcAcmDataInterfaceHandler {

@@ -97,7 +97,7 @@ public:
             return false;
         }
         if (empty_direct_in) {
-            // 契约边角：返回 true 但内存长度 0，适配器必须按 NOT_CONSUMED 回退
+            // 契约边角：返回 true 但内存长度 0，传输层必须按 NOT_CONSUMED 回退
             source.complete = &DirectIoTestHandler::complete_in;
             source.context = this;
             return true;
@@ -172,12 +172,12 @@ public:
         direct_out_capacity = 0;
     }
 
-    /// 适配器在端点就绪后重新询问 IN（模拟 notify_in_ready）
+    /// 传输层在端点就绪后重新询问 IN（模拟 notify_in_ready）
     void wake_in() {
         notify_in_ready(in_ep_);
     }
 
-    /// 适配器重新挂 OUT 请求（模拟 notify_out_ready）
+    /// 传输层重新挂 OUT 请求（模拟 notify_out_ready）
     void wake_out() {
         notify_out_ready(out_ep_);
     }
@@ -310,7 +310,7 @@ TEST(DcdDirectIo, InFallsBackWhenHandlerDeclines) {
     f.handler->wake_in();
     f.backend.poll();
 
-    // 适配器询问过直连但设备类拒绝：必须原样走 on_in
+    // 传输层询问过直连但设备类拒绝：必须原样走 on_in
     EXPECT_EQ(f.handler->direct_in_calls, 2); // 配置阶段 + 唤醒
     EXPECT_EQ(f.handler->in_calls, 2);        // 配置阶段 + 拒绝直连后的普通路径
     EXPECT_EQ(f.handler->completed_in, 0);
@@ -326,7 +326,7 @@ TEST(DcdDirectIo, InNotConsumedKeepsStateAndBufferedPathSends) {
     f.handler->wake_in();
     f.backend.poll();
 
-    // 启动成功但内存为空：适配器按 NOT_CONSUMED 退回，设备类状态不变
+    // 启动成功但内存为空：传输层按 NOT_CONSUMED 退回，设备类状态不变
     EXPECT_EQ(f.handler->completed_in, 1);
     EXPECT_EQ(f.handler->last_in_status, DIRECT_IO_NOT_CONSUMED);
     EXPECT_EQ(f.handler->in_calls, 2); // 配置阶段空队列 + NOT_CONSUMED 回退
@@ -733,7 +733,7 @@ TEST(DcdDirectIo, EcmDataPlaneThroughDcd) {
                                 static_cast<int>(XferKind::Data));
     ASSERT_NE(index, std::string::npos);
     EXPECT_EQ(f.ops.xfers[index].data, frame);
-    // 适配器持有直连源时普通 on_in 不能重复发同一帧
+    // 传输层持有直连源时普通 on_in 不能重复发同一帧
     std::array<std::uint8_t, 128> buffer{};
     EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
 

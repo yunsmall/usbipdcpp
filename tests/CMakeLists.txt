@@ -81,7 +81,7 @@ if (TARGET usbipdcpp_dcd AND TARGET usbipdcpp_device)
     add_subdirectory(dcd)
 endif ()
 
-# ==================== 设备核心 ====================
+# ==================== DeviceHandler ====================
 # 端点优先设备栈的契约测试，验证端点语义和流控
 if (TARGET usbipdcpp_device)
     add_subdirectory(device)
@@ -130,7 +130,7 @@ if (TARGET usbipdcpp_device)
     target_link_libraries(test_wav_file_sink PRIVATE usbipdcpp_device)
 endif ()
 
-# ==================== 设备核心之上的服务器级测试 ====================
+# ==================== DeviceHandler 之上的服务器级测试 ====================
 # 走网络的虚拟设备测试（import 后 stop 等）
 add_usbip_test_file(test_network_vdev)
 target_link_libraries(test_network_vdev PRIVATE usbipdcpp_device)

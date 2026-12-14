@@ -831,7 +831,7 @@ std::uint32_t UacAudioStreamingSinkHandler::on_iso_out(std::uint8_t address, std
     }
     // 应用 AC 音量控制（mute/volume）——对齐麦克风 fill_pcm 的增益处理。
     // Windows 音量滑块走 FU 的 SET_CUR，音量状态在 AC handler，收流侧不应用
-    // 则调节无效。改之前先拷到 scratch_，避免改适配器给的只读缓冲。
+    // 则调节无效。改之前先拷到 scratch_，避免改传输层给的只读缓冲。
     // 等时传输没有握手、不能 NAK（USB 2.0 §5.6.5）；零堆暂存放不下整笔时
     // 只能丢这一帧，返回 0 让主机按包状态看到错误
     if (!scratch_.try_resize(data.size())) {

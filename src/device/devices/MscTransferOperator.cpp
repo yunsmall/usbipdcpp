@@ -85,7 +85,7 @@ void MscTransferOperator::set_actual_length(void *handle, std::size_t length) {
 }
 
 void MscTransferOperator::payload_received(void *, std::size_t) {
-    // OUT 数据由设备适配器在 receive_urb 里交给 on_out；这里不重复消费
+    // OUT 数据由设备传输层在 receive_urb 里交给 on_out；这里不重复消费
 }
 
 bool MscTransferOperator::receive_direct(void *handle, DirectTransferIo io, std::size_t length,

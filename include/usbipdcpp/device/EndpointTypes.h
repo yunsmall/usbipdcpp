@@ -1,9 +1,9 @@
 #pragma once
 
-// 设备核心的端点结果类型。
+// DeviceHandler 的端点结果类型。
 //
-// 这些类型是设备类与传输适配器之间的唯一数据面契约：设备类不接触 URB、
-// TransferHandle 或完成队列；适配器根据 InResult 决定 NAK、挂起 URB 还是
+// 这些类型是设备类与传输层之间的唯一数据面契约：设备类不接触 URB、
+// TransferHandle 或完成队列；传输层根据 InResult 决定 NAK、挂起 URB 还是
 // 立即完成。
 
 #include <cstddef>
@@ -71,11 +71,11 @@ struct InResult {
 /**
  * @brief 等时传输的帧信息
  *
- * USB/IP 适配器按 URB 的包描述符填写；UDC 后端按 SOF/帧中断填写。设备类只
+ * USB/IP 传输层按 URB 的包描述符填写；DCD 后端按 SOF/帧中断填写。设备类只
  * 依赖这些字段产出或消费数据，不判断传输类型。
  */
 struct IsoFrameInfo {
-    /// 帧号；USB/IP 没有真实 SOF 时由适配器按软件节拍填写
+    /// 帧号；USB/IP 没有真实 SOF 时由传输层按软件节拍填写
     std::uint32_t frame = 0;
     /// 本帧内的包序号
     std::uint32_t packet_index = 0;
@@ -95,7 +95,7 @@ struct IsoFrameInfo {
  * 等时没有 NoData：每帧必须给出长度，0 是合法的零长度帧。
  */
 struct IsoInResult {
-    /// 有效字节数，必须 <= 适配器提供的 buffer.size()
+    /// 有效字节数，必须 <= 传输层提供的 buffer.size()
     std::size_t length = 0;
     /// 包状态，0 表示成功；其余沿用 UrbStatusType 的约定
     std::uint32_t status = 0;
@@ -109,13 +109,13 @@ enum class ControlAction : std::uint8_t {
     Handled,
     /// 有 IN 数据阶段，length 字节已写入 in_buffer
     DataIn,
-    /// 让适配器 STALL 这笔控制传输
+    /// 让传输层 STALL 这笔控制传输
     Stall,
     /**
      * @brief 暂时没有 IN 数据，先不要结束这笔控制传输
      *
-     * 适配器保持 EP0 挂起（USB/IP 不回 RET_SUBMIT，即设备 NAK）；设备类准备好
-     * 后调用 notify_control_ready()，适配器用同一份 setup 和 IN 缓冲重新询问。
+     * 传输层保持 EP0 挂起（USB/IP 不回 RET_SUBMIT，即设备 NAK）；设备类准备好
+     * 后调用 notify_control_ready()，传输层用同一份 setup 和 IN 缓冲重新询问。
      * 只允许 IN 方向的请求返回 Deferred；OUT/无数据阶段的请求的数据已经收到，
      * 必须当场处理完。（USB 2.0 §9.2.6：控制传输的数据阶段由设备通过 NAK
      * 控制节奏。）
@@ -166,19 +166,19 @@ struct ControlResult {
 };
 
 /**
- * @brief 适配器无法使用设备类给出的直接 I/O 内存
+ * @brief 传输层无法使用设备类给出的直接 I/O 内存
  *
- * start_direct_* 成功后，适配器可能因为 DMA 可达性/对齐等自身限制无法使用
+ * start_direct_* 成功后，传输层可能因为 DMA 可达性/对齐等自身限制无法使用
  * 这块内存；此时必须调用 complete(ctx, 0, DIRECT_IO_NOT_CONSUMED)。设备类
- * 收到该状态必须保持原状态不变，允许适配器随后走普通 on_in/on_out 路径。
+ * 收到该状态必须保持原状态不变，允许传输层随后走普通 on_in/on_out 路径。
  */
 inline constexpr std::uint32_t DIRECT_IO_NOT_CONSUMED = 0xFFFFFFFFu;
 
 /**
  * @brief 端点的直接 IN 数据源
  *
- * 设备类通过 start_direct_in() 返回它，让适配器绕过中间 vector 直接发送。
- * memory 与 handle 至少有一个有效；两者都有效时适配器可自行选择更快的一条。
+ * 设备类通过 start_direct_in() 返回它，让传输层绕过中间 vector 直接发送。
+ * memory 与 handle 至少有一个有效；两者都有效时传输层可自行选择更快的一条。
  *
  * 生命周期：从 start_direct_in() 返回到 complete() 被调用期间，source 必须
  * 保持有效；complete() 恰好调用一次，成功、失败、取消都一样。
@@ -194,6 +194,11 @@ struct DirectIoSource {
     std::size_t length = 0;
     /**
      * @brief 传输结束回调
+     *
+     * 恰好调用一次，由数据面调用方的服务线程调用（USB/IP 等传输层是
+     * 会话线程，`DcdBackend` 是 USB 任务），不在中断上下文；回调里不得阻塞。线程可能与
+     * start_direct_in() 相同，也可能不同，设备类必须用原子量/锁保护
+     * 与业务线程共享的状态。
      * @param context 设备类上下文
      * @param actual 实际发送的字节数
      * @param status 传输状态，0 表示成功
@@ -205,7 +210,7 @@ struct DirectIoSource {
 /**
  * @brief 端点的直接 OUT 数据目标
  *
- * 与 DirectIoSource 对称：适配器可以把 socket/端点数据直接写进 memory 或
+ * 与 DirectIoSource 对称：传输层可以把 socket/端点数据直接写进 memory 或
  * handle/offset 指向的位置，完成后调用 complete()。
  */
 struct DirectIoSink {
@@ -219,6 +224,9 @@ struct DirectIoSink {
     std::size_t capacity = 0;
     /**
      * @brief 传输结束回调
+     *
+     * 与 DirectIoSource::complete 相同：恰好一次，在数据面调用方的服务线程调用，
+     * 不在中断上下文，回调里不得阻塞。
      * @param context 设备类上下文
      * @param actual 实际接收的字节数
      * @param status 传输状态，0 表示成功

@@ -1,4 +1,4 @@
-// UAC 麦克风/扬声器在 DCD 传输层上的集成测试：端点事件直接进入
+// UAC 麦克风/扬声器在 DCD 后端上的集成测试：端点事件直接进入
 // DeviceHandler，ISO IN/OUT 按每帧一个包收发。
 
 #include <gtest/gtest.h>

@@ -14,7 +14,7 @@ namespace usbipdcpp::device {
  * @brief 操作系统专用描述符提供者
  *
  * Windows 的 MS OS 描述符、其他系统的探测串/厂商请求都按这个接口接入。
- * 设备核心只按顺序询问提供者，不关心具体是哪个操作系统；新增一种系统
+ * DeviceHandler 只按顺序询问提供者，不关心具体是哪个操作系统；新增一种系统
  * 只需实现并提供给 DeviceHandler::add_os_descriptor_provider()。
  *
  * 描述符拷贝遵循同一约定：把能放下的字节写进 out，返回完整描述符

@@ -1,4 +1,4 @@
-// 端点传输操作器的装配测试：操作器由接口 handler 自己提供，设备核心
+// 端点传输操作器的装配测试：操作器由接口 handler 自己提供，DeviceHandler
 // 在 setup_interface_handlers 阶段自动按端点接线，调用方不需要注册。
 
 #include <gtest/gtest.h>

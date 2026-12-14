@@ -20,7 +20,7 @@ namespace usbipdcpp {
  * - 回环实现直接把完成交给调用方的回调。
  *
  * 取消应答不经过本接口：完成消息里的 cancel_token 非 0 就表示这笔传输被
- * 取消，由各传输适配器自行翻译成自己的取消应答（USB/IP 是 RET_UNLINK）。
+ * 取消，由各传输层自行翻译成自己的取消应答（USB/IP 是 RET_UNLINK）。
  *
  * 提交是异步的：实现可以入队、可以在任意线程被调用；设备侧在
  * on_disconnection 返回后不得再提交。

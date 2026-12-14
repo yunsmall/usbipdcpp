@@ -298,7 +298,7 @@ bool try_assign_bytes(Container &container, InputIt first, InputIt last) {
 /**
  * @brief 设备类内部的消息队列：零堆构建用固定槽位，普通构建用动态容器
  *
- * 消息队列只保存设备类自己的数据缓冲；“请求排队”由桥/适配器负责，
+ * 消息队列只保存设备类自己的数据缓冲；“请求排队”由桥/传输层负责，
  * 设备类不需要把挂起请求和缓冲绑在一起。本类只提供数据缓冲：
  * - 零堆构建（config::device_runtime_no_heap）：FixedVector 嵌套，槽数和单条消息
  *   上限来自 config::in_message_slots / in_message_bytes，运行期不分配；

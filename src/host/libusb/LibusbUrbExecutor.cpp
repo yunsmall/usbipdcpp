@@ -268,7 +268,7 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
                     // 见 cancel_transfer 注释）。内核 stub_recv_cmd_submit 对
                     // 提交失败是丢弃连接、不回 RET_SUBMIT；若主机仍发来
                     // CMD_UNLINK，在途表已 erase，cancel_transfer 返回
-                    // NotFound，适配器按"已完成"回取消应答
+                    // NotFound，传输层按"已完成"回取消应答
                 }
                 callback_args->transfer.reset();
                 if (!callback_args_pool_.free(callback_args)) {
@@ -399,13 +399,13 @@ CancelResult usbipdcpp::libusb::LibusbUrbExecutor::cancel_transfer(std::uint32_t
                                                              std::uint32_t cancel_token) {
     if (is_device_removed()) [[unlikely]] {
         // 设备已物理拔出，连接即将断开；在途传输会以 NO_DEVICE 完成，
-        // 适配器不需要为一个已经消失的设备补取消应答
+        // 传输层不需要为一个已经消失的设备补取消应答
         return CancelResult::NotFound;
     }
 
     {
         // 在共享锁下写 cb->cancel_token 是安全的（非数据竞争）：
-        // 1) 本函数只由传输适配器的收包线程调用（同一连接只有一个收包
+        // 1) 本函数只由传输层的收包线程调用（同一连接只有一个收包
         //    循环，收尾后的 stop 也在这个线程，不会并发）
         // 2) 唯一读这个字段的地方——transfer_callback（libusb 事件线程）和
         //    receive_urb 的 submit 失败路径——都持排他锁，与这里的写者互斥
@@ -419,12 +419,12 @@ CancelResult usbipdcpp::libusb::LibusbUrbExecutor::cancel_transfer(std::uint32_t
         if (it == transfers_.end()) {
             // 传输出已被 transfer_callback 从 map 移除：完成消息已经（或
             // 正在）入队。取消来晚了，按"已完成"返回；若完成消息比本条
-            // 取消应答晚入队，传输适配器仍会保证完成在前、取消在后。
+            // 取消应答晚入队，传输层仍会保证完成在前、取消在后。
             return CancelResult::NotFound;
         }
 
         auto *cb = it->second;
-        // 标记这笔传输被取消：回调把令牌带回完成消息，传输适配器据此把
+        // 标记这笔传输被取消：回调把令牌带回完成消息，传输层据此把
         // 它翻译成自己的取消应答（如 RET_UNLINK），而不是正常完成应答。
         cb->cancel_token = cancel_token;
 
@@ -433,7 +433,7 @@ CancelResult usbipdcpp::libusb::LibusbUrbExecutor::cancel_transfer(std::uint32_t
         int err = libusb_cancel_transfer(static_cast<libusb_transfer *>(cb->transfer.get()));
         if (err == LIBUSB_ERROR_NOT_FOUND) [[unlikely]] {
             // transfer 在 libusb 层已完成但回调尚未执行。cancel_token 已置位，
-            // 回调会带着它入队完成消息，适配器届时回取消应答。
+            // 回调会带着它入队完成消息，传输层届时回取消应答。
         }
         else if (err) [[unlikely]] {
             // libusb 契约：已提交的传输最终必触发回调（cancel 成功，或
@@ -631,7 +631,7 @@ int usbipdcpp::libusb::LibusbUrbExecutor::trxstat2error(enum libusb_transfer_sta
     // 具体数值抄的linux的
     // TIMED_OUT 也映射 EPIPE 而非 ETIMEDOUT：与参考项目 usbipd-libusb 的
     // trxstat2error 一致（stub_common.c 中 ERROR/STALL/TIMED_OUT/OVERFLOW
-    // 统一返回 -EPIPE）。且本后端 timeout_milliseconds 为 0（无限等待），
+    // 统一返回 -EPIPE）。且本传输层 timeout_milliseconds 为 0（无限等待），
     // libusb 实际不会返回 TIMED_OUT，该分支不可达
     switch (trxstat) {
         case LIBUSB_TRANSFER_COMPLETED:
@@ -751,7 +751,7 @@ void LIBUSB_CALL usbipdcpp::libusb::LibusbUrbExecutor::transfer_callback(libusb_
     }
 
     // 统计 ISO 传输中失败的包数（协议 RET_SUBMIT 的 error_count 字段；
-    // 内核 stub 由 USB 核心统计后填充，此处统计非 COMPLETED 的包等价）
+    // 内核 stub 由内核 USB 子系统统计后填充，此处统计非 COMPLETED 的包等价）
     std::uint32_t error_count = 0;
     if (trx->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) [[unlikely]] {
         for (int i = 0; i < trx->num_iso_packets; i++) {
@@ -773,7 +773,7 @@ void LIBUSB_CALL usbipdcpp::libusb::LibusbUrbExecutor::transfer_callback(libusb_
         // IN 要回发数据，等时 OUT 要回发描述符（非等时 OUT 没有数据阶段）。
         // 描述符 actual_length 之和必须等于 actual_length，否则 vhci 校验
         // 失败会断开连接——上面已经按包累加计算 actual_length，两者同源。
-        // 被取消的传输不需要数据阶段：适配器会把它翻译成取消应答。
+        // 被取消的传输不需要数据阶段：传输层会把它翻译成取消应答。
         TransferCompletion completion;
         completion.id = callback_arg.seqnum;
         completion.status = static_cast<std::uint32_t>(trxstat2error(trx->status));

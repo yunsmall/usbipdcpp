@@ -68,7 +68,7 @@ bool VirtualDeviceUrbBridge::submit_direct_in(const TransferRequest &request, Tr
     if (!core_->start_direct_in(address, length, source)) {
         return false;
     }
-    // start_direct_in 成功即由适配器负责 complete：不能用这块内存时必须
+    // start_direct_in 成功即由传输层负责 complete：不能用这块内存时必须
     // 明确退回，设备类才能保持状态并允许普通 on_in 路径
     if (source.memory.empty() || source.length == 0) {
         if (source.complete != nullptr) {

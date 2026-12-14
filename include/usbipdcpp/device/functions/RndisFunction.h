@@ -71,7 +71,7 @@ private:
 
 /**
  * @brief 创建 RNDIS 功能（工厂函数）
- * @param backend 网络后端（生命周期由调用方保证）
+ * @param backend `NetworkBackend`（生命周期由调用方保证）
  * @param mac_address 6 字节 MAC
  * @param config 端点参数
  * @return 功能对象

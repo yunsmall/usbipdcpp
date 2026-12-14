@@ -1,4 +1,4 @@
-// libusb 后端控制传输方向专项：libusb_fill_control_transfer 把控制传输的
+// libusb 主机侧控制传输方向专项：libusb_fill_control_transfer 把控制传输的
 // endpoint 固定为 0，方向只能从 setup 包的 bmRequestType 判断。
 // 回归场景：此前 transfer_is_in 用 endpoint 判断，所有控制传输都被当成 OUT，
 // RET_SUBMIT 只发 48 字节 header，IN 数据阶段（如 GET_DESCRIPTOR 的描述符）

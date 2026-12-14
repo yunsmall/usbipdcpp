@@ -565,7 +565,7 @@ only needs its interface handlers; there is no separate "simple handler" class.
 > **Note**: `VirtualInterfaceHandler::on_connection()` / `on_disconnection()`
 > are the per-session hooks. Start workers/timers in the former and stop them in
 > the latter; after `on_disconnection()` returns, the interface must not call
-> `notify_in_ready()` / `notify_out_ready()` or touch adapter buffers.
+> `notify_in_ready()` / `notify_out_ready()` or touch transport buffers.
 
 ### 🔤 Customizing USB Strings
 
@@ -1014,7 +1014,7 @@ other transports (raw-gadget, loopback, usbredir) with the same device model.
 ## 🏗️ Architecture Overview
 
 The device stack (device model, transfer contracts, virtual-device handlers) is
-transport-agnostic: it never includes USB/IP code. A transport adapter implements
+transport-agnostic: it never includes USB/IP code. A transport layer implements
 `TransferResponder` and pushes each request into `receive_urb`; the same device
 can therefore be exported over USB/IP, usbredir, raw-gadget, DCD or loopback.
 
@@ -1227,7 +1227,7 @@ This architecture achieves high CPU efficiency by minimizing thread contention.
 Virtual device handlers should:
 
 - Avoid blocking the transport thread (`on_in` / `on_out` / `on_control` run on
-  the adapter's service context)
+  the transport layer's service context)
 - Process requests in worker threads when they cannot complete synchronously,
   then call `notify_in_ready()` / `notify_out_ready()`
 - Never submit responses themselves — the executor (USB/IP bridge, DCD backend,
@@ -1237,7 +1237,7 @@ Virtual device handlers should:
 
 The client sends URBs and may have several in flight per endpoint. When a
 virtual device has no data ready, `on_in` returns `InResult::no_data()` and the
-adapter parks that URB in a per-endpoint FIFO. When the device calls
+the transport layer parks that URB in a per-endpoint FIFO. When the device calls
 `notify_in_ready()`, the parked URBs are retried in order. This reproduces the
 "store URBs in order" behaviour of a real controller without exposing queues to
 the device class.

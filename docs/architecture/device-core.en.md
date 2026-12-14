@@ -1,4 +1,4 @@
-# Device Core: An Endpoint-First Device Stack
+# DeviceHandler: An Endpoint-First Device Stack
 
 > Status: complete. The device stack, transport executors, and tests all use
 > this architecture.
@@ -43,7 +43,7 @@ USB/IP assumptions that do not match a UDC:
 | The handler owns the buffer | natural | the controller supplies endpoint buffers |
 
 The device stack is therefore built around endpoint semantics; URBs stay
-inside transport adapters and the bridge.
+inside transport layers and the bridge.
 
 ## 2. Goals and Non-Goals
 
@@ -57,7 +57,7 @@ inside transport adapters and the bridge.
   device middle layer; a transport selects one of them;
 - DCD no longer synthesizes URBs and no longer needs
   `PendingTransfer`/`next_id_`;
-- "No data" and "zero-length packet" are distinct results so the adapter can
+- "No data" and "zero-length packet" are distinct results so the transport layer can
   choose NAK, park the URB, or complete it;
 - The contract explicitly forbids blocking in device callbacks; asynchronous
   data is advanced through explicit readiness notifications;
@@ -70,35 +70,36 @@ inside transport adapters and the bridge.
 - No bulk streams, buffered bulk receive, or multiple configurations in the
   first version;
 - No private sendfile/splice shortcut that only USB/IP can use; it is the
-  optional endpoint capability in section 6, and every adapter chooses direct
+  optional endpoint capability in section 6, and every transport layer chooses direct
   or fallback according to its own capabilities.
 
 ## 3. Layering
 
-There are three layers. Layer 1 contains URB-producing transport adapters.
-`DcdBackend` is a UDC backend of the virtual device stack and does not belong
-there; raw-gadget is the Linux URB adapter and reuses
-`VirtualDeviceUrbBridge`.
+There are three layers. Layer 1 is the transport layer; `DcdBackend` is the DCD
+backend of the virtual device stack: it is not in this layer and produces no
+URBs. raw-gadget is the Linux gadget-side endpoint transport layer; it has no
+URB of its own and wraps EP_READ/EP_WRITE into internal `TransferRequest`
+objects reusing `VirtualDeviceUrbBridge`.
 
 ```mermaid
 flowchart TD
-    subgraph L1["1. Transport adapters (URB)"]
+    subgraph L1["1. Transport layer"]
         UsbIp["USB/IP"]
         Redir["usbredir"]
         Loop["loopback"]
-        Raw["raw-gadget"]
+        Raw["raw-gadget (wrapped as URB)"]
     end
 
     subgraph L2["2. Device access layer"]
         subgraph HostExec["Host executors (URB semantics)"]
             LibUsb["LibusbUrbExecutor"]
             EspHost["ESP32 USB Host"]
-            VBox["VBox / other host backends"]
+            VBox["VBox / other host-side executors"]
         end
 
         subgraph VirtMid["Virtual device stack"]
             Bridge["VirtualDeviceUrbBridge<br/>URB to endpoint requests"]
-            Udc["UDC backends<br/>DCD<br/>endpoint events"]
+            Udc["`DcdBackend`<br/>DCD backend<br/>endpoint events call DeviceHandler directly"]
             Core["DeviceHandler<br/>the single device-level implementation:<br/>endpoints, descriptors, standard requests"]
             Iface["VirtualInterfaceHandler<br/>HID/CDC/MSC/UAC/UVC"]
         end
@@ -122,10 +123,12 @@ flowchart TD
     Core --> Iface
 ```
 
-- **Layer 1: transport adapters**
-  Only adapters that speak a host URB protocol: USB/IP, usbredir, loopback,
-  and raw-gadget. They translate wire protocols into URBs and can export
-  either a real device or a virtual device.
+- **Layer 1: transport layer**
+  USB/IP, usbredir and loopback speak a host URB protocol; raw-gadget natively
+  exposes gadget-side `EP_READ`/`EP_WRITE` and wraps them into internal URB
+  requests. All drive the device side through an URB executor
+  (`VirtualDeviceUrbBridge`) and can export either a real device or a virtual
+  device.
 
 - **Layer 2: device access layer**
   - **Host executors** receive URBs and turn them into operations on a real
@@ -136,11 +139,10 @@ flowchart TD
   - **Virtual device stack**:
     - `VirtualDeviceUrbBridge` implements `UrbExecutor` and translates
       URBs into endpoint operations; raw-gadget uses this path;
-    - UDC backends such as `DcdBackend` produce endpoint events directly,
-      without URBs;
+    - `DcdBackend` produces endpoint events directly, without URBs;
     - both depend only on the device-level `DeviceHandler`;
     - `DeviceHandler` is the single device-level class: it is both the contract
-      seen by transports/UDC backends and the default implementation, owning
+      seen by transports/`DcdBackend` and the default implementation, owning
       standard requests, configuration/alt/halt state, descriptors, string pool,
       IADs, and endpoint routing, then dispatching to `VirtualInterfaceHandler`.
 
@@ -152,13 +154,15 @@ Dependency direction:
 
 - `DeviceHandler` and `VirtualInterfaceHandler` do not depend
   on any transport and do not know about URBs, seqnums, sockets, USB/IP
-  headers, or DCD/raw-gadget APIs;
-- `VirtualDeviceUrbBridge` implements `UrbExecutor`; it and UDC
-  backends depend only on `DeviceHandler` and are siblings;
+  headers, or `DcdOps` controller-driver or raw-gadget ioctl APIs;
+- `VirtualDeviceUrbBridge` implements `UrbExecutor`; `DcdBackend` calls
+  `DeviceHandler` directly. Both depend only on `DeviceHandler`, but they are
+  different layers;
 - host executors and the virtual device stack are two branches of layer 2 and
   do not depend on each other;
-- URBs, `TransferHandle`, and object pools exist only inside transport
-  adapters, host executors, and `VirtualDeviceUrbBridge`; UDC backends have no
+- URBs, `TransferHandle`, and object pools exist only inside URB transport
+  layers, host executors, and `VirtualDeviceUrbBridge`; raw-gadget has no URB of
+  its own and reuses it through `UrbExecutor`; `DcdBackend` has no
   URB concept.
 
 ### 3.1 Transport contract and device-level abstraction
@@ -169,16 +173,16 @@ Dependency direction:
   exported device.
 - `DeviceHandler` is the single device-level class: descriptors/string pool,
   control requests, endpoint I/O/isochronous transfers, and connection/reset
-  lifecycle. It is both the contract used by transport adapters and UDC
-  backends and the default implementation, handling standard requests,
+  lifecycle. It is both the contract used by transport layers and UDC
+  DCD backends and the default implementation, handling standard requests,
   configuration state, descriptors, and interface-handler composition.
 - `LibusbUrbExecutor` lives in the host-executor layer: it implements
-  `UrbExecutor` as a URB-to-real-hardware adapter, not a device-level
+  `UrbExecutor` as a URB-to-real-hardware executor, not a device-level
   `DeviceHandler`.
 
 Therefore:
 
-- transport adapters know only the URB contract or a UDC backend interface;
+- transport layers know only the URB contract; `DcdBackend` knows only the `DcdOps` controller-driver interface;
 - virtual device classes know only `VirtualInterfaceHandler` endpoint callbacks,
   organized by the device-level handler;
 - no layer has to understand both USB/IP and UDC.
@@ -190,15 +194,15 @@ Therefore:
 Device classes implement endpoint callbacks, not "URB callbacks".
 
 ```cpp
-// IN: the adapter provides a writable buffer; the class decides whether this
+// IN: the transport layer provides a writable buffer; the class decides whether this
 // transfer has data.
 InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer);
 
-// OUT: the adapter has already received data; the class consumes it
+// OUT: the transport layer has already received data; the class consumes it
 // synchronously.
 void on_out(std::uint8_t address, std::span<const std::uint8_t> data);
 
-// The adapter asks before submitting an OUT transfer whether the whole transfer
+// The transport layer asks before submitting an OUT transfer whether the whole transfer
 // fits (USB 2.0 §8.5.1 NAK semantics).
 bool can_receive(std::uint8_t address, std::size_t length) const;
 
@@ -213,27 +217,27 @@ std::uint32_t on_iso_out(std::uint8_t address, std::span<const std::uint8_t> dat
 
 `InResult` has three states:
 
-| Result | Meaning | DCD backend | USB/IP and other URB adapters |
+| Result | Meaning | DCD backend | USB/IP and other URB transport layers |
 |---|---|---|---|
 | `NoData` | no data yet | do not arm, hardware NAKs | park the URB until ready |
 | `ZeroLength` | explicitly send a zero-length packet | send ZLP | `RET_SUBMIT(actual=0)` |
 | `Data(n)` | n bytes are ready | send n bytes | `RET_SUBMIT(actual=n)` |
 
-raw-gadget belongs to the URB-adapter column: `NoData` parks the URB in the
-bridge, the worker issues no `EP_WRITE`, and the host sees NAK; `Data` writes to
-the UDC.
+raw-gadget goes through `VirtualDeviceUrbBridge`'s URB path: `NoData` parks the
+request in the bridge, the worker issues no `EP_WRITE`, and the host sees NAK;
+`Data` writes to the UDC.
 
 `ZeroLength` must be a separate state: a USB/IP zero-length completion and
 "no data yet" are different things and cannot share one empty return value.
 
 `Data(n)` may carry a `zero_packet` flag meaning a ZLP is required after a
-full packet; the adapter applies its own bus rules.
+full packet; the transport layer applies its own bus rules.
 
 ### 4.2 Flow Control and Readiness Notifications
 
 A device class may produce data from any thread, but callbacks always run on
-the adapter's service context. The core forwards two notifications to the
-adapter:
+the transport layer's service context. `DeviceHandler` forwards two notifications to the
+transport layer:
 
 ```cpp
 // The class has new IN data, or the OUT side changed from "cannot receive"
@@ -248,7 +252,7 @@ void notify_out_ready(std::uint8_t address);
 - **raw-gadget**: the bridge parks the IN URB; `notify_in_ready` retries and
   completes it, and only then does the worker issue `EP_WRITE`. With no data
   there is no pending `EP_WRITE`, so the host sees NAK.
-- **USB/IP**: the adapter keeps URBs parked after `NoData`; when
+- **USB/IP**: the transport layer keeps URBs parked after `NoData`; when
   `notify_in_ready` arrives it retries the parked URBs in order and completes
   the ones that now have data.
 - **OUT backpressure**: the DCD backend does not arm an OUT request while
@@ -256,22 +260,22 @@ void notify_out_ready(std::uint8_t address);
   USB/IP do not control hardware buffers directly: raw-gadget reads one packet
   at a time (the next packet is not submitted until the previous one is
   processed), and the bridge parks the whole URB when `can_receive` is false,
-  retrying after `notify_out_ready`; USB/IP keeps the URB in the adapter queue.
+  retrying after `notify_out_ready`; USB/IP keeps the URB in the transport layer queue.
   The length argument makes the check exact: returning true means the class can
   consume the whole transfer, without truncation or dropping half of it. Data
   already handed to `on_out` cannot be taken back; the class must consume it
   synchronously or copy it.
 
-`notify_*_ready` must be callable from any thread; the adapter turns it into
+`notify_*_ready` must be callable from any thread; the transport layer turns it into
 its own wakeup or queue operation.
 
 ### 4.3 Buffer Ownership
 
-- The IN `buffer` is provided by the adapter. The class writes into it only
+- The IN `buffer` is provided by the transport layer. The class writes into it only
   during the callback and must not retain the pointer.
-- OUT/ISO-OUT `data` is provided by the adapter and valid only during the
+- OUT/ISO-OUT `data` is provided by the transport layer and valid only during the
   callback. A class that needs asynchronous processing must copy it.
-- After the callback returns, the adapter may reuse or release the buffer
+- After the callback returns, the transport layer may reuse or release the buffer
   immediately.
 - The class no longer holds a `TransferHandle` and no longer manages transfer
   objects through `resize`/`assign`.
@@ -283,14 +287,14 @@ own state machine in `complete`.
 
 ### 4.4 Threads and Blocking
 
-- Every `on_*` callback runs on the adapter's service context (USB/IP receive
+- Every `on_*` callback runs on the transport layer's service context (USB/IP receive
   thread, DCD USB task, raw-gadget endpoint worker/event thread).
 - Callbacks must return quickly. Sleeping, waiting on condition variables, or
   long-blocking I/O is forbidden.
 - Device logic that must wait belongs in the class's own worker; when data is
   ready it calls `notify_in_ready` / `notify_out_ready`.
-- The core creates no threads and provides no scheduler; isochronous pacing is
-  driven by the adapter.
+- `DeviceHandler` creates no threads and provides no scheduler; isochronous pacing is
+  driven by the transport layer.
 
 This constraint is part of the contract and will be tested: a deliberately
 slow test handler verifies that DCD does not stop other endpoints when one
@@ -305,8 +309,8 @@ Isochronous has no NAK and must produce a result every frame:
   non-zero status is copied into the host's per-packet descriptor and the
   failed packet reports an actual length of 0;
 - `IsoFrameInfo` carries frame number, packet index, packet offset/length,
-  microframe, and whatever the adapter can provide;
-- USB/IP has no real SOF; its adapter calls the class per packet according to
+  microframe, and whatever the transport layer can provide;
+- USB/IP has no real SOF; its transport layer calls the class per packet according to
   the URB descriptors and may use a software clock;
 - DCD drives it from SOF/frame interrupts, once per frame;
 - There is no global `IsoPacer` asking device classes whether pacing is
@@ -335,14 +339,14 @@ Results:
 | `Stall` | STALL the control transfer |
 
 `Deferred` is valid only for IN requests: when data is ready the class calls
-`notify_control_ready()`, and the adapter re-asks `on_control` with the same
+`notify_control_ready()`, and the transport layer re-asks `on_control` with the same
 setup and IN buffer. OUT/no-data requests have already received their data and
 must be finished in place. `Deferred` is the device NAKing the IN data stage,
 which keeps the device in control as described by USB 2.0 §9.2.6.
 
-`SET_CONFIGURATION` / `SET_INTERFACE` are handled by the core, which updates
+`SET_CONFIGURATION` / `SET_INTERFACE` are handled by `DeviceHandler`, which updates
 state and notifies the class. `GET/SET_STATUS` and
-`CLEAR/SET_FEATURE(ENDPOINT_HALT)` are maintained by the core; the class
+`CLEAR/SET_FEATURE(ENDPOINT_HALT)` are maintained by `DeviceHandler`; the class
 receives `on_endpoint_halt`.
 
 `GET_DESCRIPTOR` now covers the device descriptor, the configuration
@@ -354,45 +358,45 @@ appends `copy_class_specific_descriptor(out)` /
 interface/endpoint descriptors and supports `interface_association()`.
 Class-specific descriptors (CS_INTERFACE / CS_ENDPOINT) are answered by
 `class_specific_descriptor_data()`; UAC/UVC use this path for AS/VC/VS
-descriptors. The core supplies the output buffer and handlers copy into it
+descriptors. `DeviceHandler` supplies the output buffer and handlers copy into it
 under their lock, so internal cache pointers are not exposed and no heap
 allocation is required.
 
-## 5. Adapter Contract
+## 5. Transport layer Contract
 
 ### 5.1 USB/IP
 
-The USB/IP adapter knows only one URB entry point. It can be either:
+The USB/IP transport layer knows only one URB entry point. It can be either:
 
 - `UrbExecutor`: export a real device (libusb / ESP32 USB Host / VBox);
 - `VirtualDeviceUrbBridge`: export a virtual device, translating into
   `DeviceHandler` endpoint operations.
 
-Both look the same to the USB/IP adapter: receive `TransferRequest` +
-`TransferHandle`, return a `TransferCompletion`. The adapter does not know
+Both look the same to the USB/IP transport layer: receive `TransferRequest` +
+`TransferHandle`, return a `TransferCompletion`. The transport layer does not know
 whether the target is real or virtual.
 
 ```mermaid
 sequenceDiagram
     participant Client
-    participant Adapter as USB/IP Adapter
+    participant Session as USB/IP Session
     participant Core as DeviceHandler
     participant Cls as VirtualInterfaceHandler
 
-    Client->>Adapter: CMD_SUBMIT(seqnum, ep, IN, len)
-    Adapter->>Core: read_in(ep, buffer[len])
+    Client->>Session: CMD_SUBMIT(seqnum, ep, IN, len)
+    Session->>Core: read_in(ep, buffer[len])
     alt Data/ZeroLength
         Core->>Cls: on_in(ep, buffer)
         Cls-->>Core: Data(n) / ZeroLength
-        Core-->>Adapter: InResult
-        Adapter->>Client: RET_SUBMIT(seqnum, actual=n)
+        Core-->>Session: InResult
+        Session->>Client: RET_SUBMIT(seqnum, actual=n)
     else NoData
-        Core-->>Adapter: NoData
-        Adapter->>Adapter: park URB(seqnum, ep, len)
-        Note over Adapter: wait for notify_in_ready
+        Core-->>Session: NoData
+        Session->>Session: park URB(seqnum, ep, len)
+        Note over Session: wait for notify_in_ready
         Cls->>Core: notify_in_ready(ep)
-        Core->>Adapter: in_ready(ep)
-        Adapter->>Core: retry parked URB
+        Core->>Session: in_ready(ep)
+        Session->>Core: retry parked URB
     end
 ```
 
@@ -408,13 +412,13 @@ sequenceDiagram
   URB to `TransferScheduler`, with the delay taken from
   `VirtualInterfaceHandler::iso_service_duration()` (audio/video classes convert it
   from their bitrate), so the host's completion/resubmit loop stays paced;
-- USB/IP's `zero_packet` is derived by the adapter from
+- USB/IP's `zero_packet` is derived by the transport layer from
   `InResult::zero_packet` and endpoint rules; classes never touch wire format.
 
-The adapter may still contain URB structures, seqnum mappings, object pools,
+The transport layer may still contain URB structures, seqnum mappings, object pools,
 and completion queues; none of them enter `DeviceHandler`.
 
-### 5.2 DCD (UDC backend)
+### 5.2 `DcdBackend` (DCD backend)
 
 DCD does not implement a URB entry point; it hands controller endpoint events
 directly to `DeviceHandler`:
@@ -422,28 +426,30 @@ directly to `DeviceHandler`:
 - Endpoint enable opens the hardware endpoint according to the active
   configuration;
 - IN: on an IN token/SOF, if no buffer is armed, call `on_in` with a buffer of
-  `max_packet_size` (or the adapter's batch size). `NoData` leaves the endpoint
+  `max_packet_size` (or the transport layer's batch size). `NoData` leaves the endpoint
   unarmed (hardware NAK); `Data/ZeroLength` arms it;
 - OUT: arm a receive buffer while `can_receive` is true; after completion call
   `on_out` and re-arm. By default each endpoint parks only one
   `max_packet_size` request; a non-zero `DcdOptions::max_out_request_length`
   pre-arms that larger limit (the buffer is resident per OUT endpoint, so
   small-memory MCUs must not keep a 64 KB default);
-- Control: the adapter runs SETUP/DATA/STATUS, assembles setup + OUT data, and
-  calls `core.control(...)`, then advances according to the result;
+- Control: the transport layer runs SETUP/DATA/STATUS, assembles setup + OUT data, and
+  calls `DeviceHandler::control(...)`, then advances according to the result;
 - ISO: SOF/frame interrupts drive `on_iso_in` / `on_iso_out`; no NAK;
 - Halt: stop arming that endpoint, notify the class, re-arm after
   CLEAR_FEATURE;
-- Bus reset/disconnect: call `core.bus_reset()`, close all endpoints, and
+- Bus reset/disconnect: call `DeviceHandler::bus_reset()`, close all endpoints, and
   notify classes of the configuration reset.
 
 The DCD backend does not need `PendingTransfer`, `next_id_`, or
 `async_completions_`: it only processes endpoint events.
 
-### 5.3 raw-gadget (URB adapter)
+### 5.3 raw-gadget (gadget-side endpoint transport)
 
-raw-gadget reuses `VirtualDeviceUrbBridge`; it does not produce endpoint events
-directly:
+raw-gadget is the Linux gadget-side endpoint transport API and has no URB of
+its own. This implementation wraps `EP_READ`/`EP_WRITE` and events into internal
+`TransferRequest` objects and reuses the device-side logic in
+`VirtualDeviceUrbBridge`:
 
 - The event thread handles EP0 control requests and bus events; each configured
   data endpoint has one worker;
@@ -488,7 +494,7 @@ each function, and `build()` returns a `UsbDevice` ready for the server.
 Endpoints that need a specialized data path (MSC zero-copy) get it from the
 interface handler's `get_transfer_operator()` override:
 `setup_interface_handlers()` binds the returned operator to every endpoint of
-all alt settings; interfaces that return `nullptr` get a core-allocated
+all alt settings; interfaces that return `nullptr` get a DeviceHandler-allocated
 `GenericTransferOperator`. The bridge routes by endpoint address through
 `EndpointTransferRouter`, and EP0 always uses the generic buffered operator.
 Callers neither need nor are allowed to register endpoint operators manually.
@@ -496,7 +502,7 @@ Callers neither need nor are allowed to register endpoint operators manually.
 OS-specific device descriptors are pluggable through `OsDescriptorProvider`:
 a provider declares the special string indexes it owns and the vendor control
 requests it handles; register it with
-`DeviceHandler::add_os_descriptor_provider` and the core dispatches to it.
+`DeviceHandler::add_os_descriptor_provider` and `DeviceHandler` dispatches to it.
 `set_ms_os_descriptor` merely installs the built-in MS OS provider. Two
 providers claiming the same special string index make registration fail with
 `OS_DESCRIPTOR_CONFLICT`; vendor requests cannot be enumerated at registration
@@ -518,13 +524,13 @@ registration order.
 Direct I/O is a first-class endpoint capability, not a later add-on. If MSC
 READ/WRITE has to go through "socket to vector to file" or "file to vector to
 socket", U-disk throughput suffers badly. The endpoint contract lets a device
-class hand an endpoint's data path to the adapter, which decides whether to use
+class hand an endpoint's data path to the transport layer, which decides whether to use
 sendfile/splice, DMA, or an ordinary copy.
 
 ### 6.1 Endpoint Capabilities
 
 A device class may implement these optional callbacks; when it does not, the
-adapter uses ordinary `on_in`/`on_out`:
+transport layer uses ordinary `on_in`/`on_out`:
 
 ```cpp
 // IN: the class provides a source that can be sent directly.
@@ -538,15 +544,15 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 
 `DirectIoSource` means the device-to-host data is already somewhere:
 
-- `memory`: contiguous memory (mmap file, fixed buffer) the adapter can read;
-- `handle` + `offset`: a platform file/mapping handle; the USB/IP adapter may
+- `memory`: contiguous memory (mmap file, fixed buffer) the transport layer can read;
+- `handle` + `offset`: a platform file/mapping handle; the USB/IP transport layer may
   use sendfile/splice/TransmitFile;
 - `length`: maximum bytes for this transfer;
 - `complete(context, actual, status)`: called exactly once on completion,
   failure, or cancellation; the class advances the file offset, updates the
   MSC state machine, and builds the CSW;
 - after `complete`, the class must not assume the source is still valid, and
-  the adapter must not touch it again.
+  the transport layer must not touch it again.
 
 `DirectIoSink` is symmetric:
 
@@ -555,14 +561,14 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 - `capacity`: maximum bytes for this transfer;
 - `complete(context, actual, status)`: called exactly once.
 
-### 6.2 Adapter Capabilities and Fallback
+### 6.2 Transport layer Capabilities and Fallback
 
-Adapters declare their capabilities; classes never assume support:
+Transport layers declare their capabilities; classes never assume support:
 
-| Adapter | IN direct source | OUT direct target | Fallback |
+| Transport layer | IN direct source | OUT direct target | Fallback |
 |---|---|---|---|
 | USB/IP (socket) | sendfile/splice/TransmitFile | splice/recv straight into file/mapping | ordinary `on_in`/`on_out` |
-| DCD (endpoint buffer) | contiguous memory to endpoint buffer/DMA | endpoint buffer to contiguous memory/backend | ordinary spans |
+| DCD (endpoint buffer) | contiguous memory to endpoint buffer/DMA | endpoint buffer to contiguous memory/`StorageBackend` | ordinary spans |
 | raw-gadget | ioctl data area; usually contiguous memory only | same | ordinary spans |
 | usbredir | socket direct write or contiguous memory | socket/queue direct read | ordinary spans |
 | loopback | contiguous memory | contiguous memory | ordinary spans |
@@ -583,15 +589,15 @@ The actual wiring is:
 
 Rules:
 
-1. The adapter calls `start_direct_*` only when the endpoint declares support
+1. The transport layer calls `start_direct_*` only when the endpoint declares support
    and the platform capability matches;
-2. `start_direct_*` returning false means "not direct this time"; the adapter
+2. `start_direct_*` returning false means "not direct this time"; the transport layer
    must fall back to `on_in`/`on_out` rather than fail;
 3. A missing `handle`, non-contiguous memory, or a length exceeding the
    capability also falls back;
 4. `complete` is called exactly once, including cancellation;
 5. Host-provided lengths are untrusted; the class validates them against the
-   storage backend, and the adapter must not read or write out of bounds based
+   storage backend, and the transport layer must not read or write out of bounds based
    on the length alone.
 
 ### 6.3 MSC Direct Path
@@ -602,8 +608,10 @@ READ(10):
 host READ(10) -> MSC determines LBA/length
               -> start_direct_in(ep, length, source)
               -> source = {mmap memory or file fd + offset, length}
-USB/IP adapter: sendfile/splice straight into the socket; complete(actual)
-DCD/raw-gadget backend: copy from contiguous mmap into the endpoint buffer (or DMA);
+USB/IP transport layer: sendfile/splice straight into the socket; complete(actual)
+raw-gadget: go through `VirtualDeviceUrbBridge`'s URB path, with external memory
+as the `EP_WRITE` payload
+`DcdBackend`: copy from contiguous mmap into the endpoint buffer (or DMA);
                 complete(actual)
 MSC           : build the CSW from actual, move to Status
 ```
@@ -614,9 +622,10 @@ WRITE(10):
 host WRITE(10) -> MSC determines LBA/length
                -> start_direct_out(ep, length, sink)
                -> sink = {mmap memory or file fd + offset, capacity}
-USB/IP adapter: splice/recv from the socket straight into file/mapping;
+USB/IP transport layer: splice/recv from the socket straight into file/mapping;
                 complete(actual)
-DCD/raw-gadget backend: receive into endpoint buffer, write to mmap/backend;
+raw-gadget: go through `VirtualDeviceUrbBridge`'s URB path into the ioctl buffer
+`DcdBackend`: receive into endpoint buffer, write to mmap/backend;
                 complete(actual)
 MSC           : update residue from actual, build the CSW
 ```
@@ -637,9 +646,9 @@ builds use unbounded containers that grow on demand (see `docs/zero-heap.en.md`)
 - No device-model callback path allocates heap memory; warm-up during device
   construction and assembly is still allowed;
 - `notify_*_ready` must be a lightweight operation callable from an ISR; the
-  adapter decides whether a critical section is needed;
+  transport layer decides whether a critical section is needed;
 - The contract covers only the DCD-driven `DeviceHandler` and device classes.
-  USB/IP, usbredir, raw-gadget, loopback adapters and their URB bridge are
+  USB/IP, usbredir, raw-gadget, loopback transport layers and their URB bridge are
   outside it: raw-gadget's pending table, ioctl buffers and the bridge's OUT
   parked queue still use the heap.
 
@@ -664,12 +673,12 @@ Public API mapping:
 | `TransferResponder::enqueue_ret_submit` / `enqueue_ret_unlink` / `wakeup_sender` | `TransferResponder::submit(TransferCompletion)`; one call both queues and wakes |
 | `send_input_report(asio::const_buffer)` | HID subclasses mutate state and call `mark_dirty()`; report generation uses `fill_report(span)`, `on_output_report(span)`, `on_get_report(span)` |
 | `request_get_descriptor` and other `request_*` overrides returning `data_type` via `p_status` | `copy_descriptor`/`copy_*_descriptor` write directly into a span and return the full length; other class requests return `ControlResult` from `on_control` |
-| Control request answers immediately | `on_control` may return `ControlResult::deferred()` (IN only), then call `notify_control_ready()` when data is ready; the adapter re-asks with the same setup |
+| Control request answers immediately | `on_control` may return `ControlResult::deferred()` (IN only), then call `notify_control_ready()` when data is ready; the transport layer re-asks with the same setup |
 | `UsbDevice::to_bytes_with_interfaces()` / `UsbInterface::to_bytes()` (return vectors) | descriptors use `DeviceHandler::copy_descriptor`/`copy_configuration_descriptor` (span); USB/IP wire format is handled by `transport/usbip/DeviceWire.h` |
 | 1.x `TransferScheduler` (owned asio thread and timer) | `device::TransferScheduler` (pure queue/deadline logic) + `IsoSchedulerDriver` (default `ThreadIsoSchedulerDriver`; RTOS injects its own) |
-| `VirtualDeviceHandler::get_transfer_scheduler()` + `TransferScheduler::submit`/`on_urb_done` | classes implement `on_iso_in`/`on_iso_out` and `iso_service_duration`; the adapter drives pacing |
+| `VirtualDeviceHandler::get_transfer_scheduler()` + `TransferScheduler::submit`/`on_urb_done` | classes implement `on_iso_in`/`on_iso_out` and `iso_service_duration`; the transport layer drives pacing |
 | `LibusbDeviceHandler` | `LibusbUrbExecutor` (host-side `UrbExecutor`) |
-| `IsoPacer` / `IsoPacing` | the adapter drives `on_iso_*`; classes do not own pacing |
+| `IsoPacer` / `IsoPacing` | the transport layer drives `on_iso_*`; classes do not own pacing |
 | `TransferRequest` / `TransferCompletion` | transport-side types; classes no longer receive or return them |
 | CMake component/target `virtual_device`, option `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | renamed to `device` / `USBIPDCPP_BUILD_DEVICE`; this release keeps aliases for the old names |
 

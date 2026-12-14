@@ -300,7 +300,7 @@ struct DcdFixture {
 };
 
 /**
- * @brief 验证 IN 数据由适配器缓冲直接承载的测试 handler
+ * @brief 验证 IN 数据由传输层缓冲直接承载的测试 handler
  */
 class PayloadStorageProbeHandler final : public VirtualInterfaceHandler {
 public:

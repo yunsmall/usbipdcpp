@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -142,13 +143,23 @@ private:
  * 数据面的语义。bulk OUT 按短包边界重组以太网帧，再交给 NetworkBackend 或
  * take_frame()；bulk IN 从发帧队列取一帧，帧比请求短时用短包结束该帧
  * （usbnet 主机按请求/短包边界定帧，不能把多帧拼进一个请求）。
+ *
+ * 线程模型：
+ * - on_in()/on_out()/start_direct_in()/start_direct_out() 由传输层的服务
+ *   线程调用，不能阻塞；
+ * - send_frame()/take_frame()/try_take_frame() 线程安全，可从任意线程
+ *   调用（take_frame 会阻塞，不能在传输回调里调用）；
+ * - set_tx_max_pending()/set_rx_max_pending() 线程安全，但应在连接建立
+ *   前配置，运行期调整只影响后续帧；
+ * - 内部队列由 mutex_ 保护；直连 complete 只写原子完成标志，下一次
+ *   start_direct_in()/on_in() 在锁内结算，不额外抢锁。
  */
 class USBIPDCPP_DEVICE_API EcmDataInterfaceHandler : public VirtualInterfaceHandler {
 public:
     /**
      * @brief 构造 ECM 数据接口
      * @param handle_interface 本处理器负责的接口（alt 1 的 Bulk 端点取自它）
-     * @param backend 网络后端（可空）。非空时主机发来的帧直接交给 backend
+     * @param backend `NetworkBackend`（可空）。非空时主机发来的帧直接交给 backend
      *        消费；为空走挂起模式（on_frame_received / take_frame）
      */
     explicit EcmDataInterfaceHandler(UsbInterface &handle_interface, NetworkBackend *backend = nullptr);
@@ -239,6 +250,8 @@ private:
 
     static void direct_in_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
     static void direct_out_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
+    /// 在持有队列锁时结算上一笔直连（complete 只记录结果，不抢锁）
+    void finalize_direct_in_locked();
     /// 处理一段已追加进 out_frame_buffer_ 的数据；返回空帧表示尚未成帧
     [[nodiscard]] RxFrame process_appended_segment_locked(bool frame_end);
     /// 把完整帧交给网络后端/回调/接收队列（锁外调用）
@@ -254,8 +267,12 @@ private:
     /// 待发给主机的完整以太网帧（IN，零堆构建用固定槽位）
     MessageQueue<config::in_message_slots, config::in_message_bytes> tx_frames_;
     /// 直连 IN 直接引用 tx_frames_ 队头：队列槽位在弹出前保持稳定，
-    /// 适配器在 complete 之前不会弹队头，所以不需要额外拷贝一帧
-    bool direct_in_owned_ = false;
+    /// 传输层在 complete 之前不会弹队头，所以不需要额外拷贝一帧。
+    /// complete 只写 done/status，下一次 start/on_in 在锁内统一出队，
+    /// 避免完成路径再抢一次 handler 锁
+    std::atomic<bool> direct_in_owned_{false};
+    std::atomic<bool> direct_in_done_{false};
+    std::uint32_t direct_in_status_ = 0;
     /// 主机发来的完整帧（OUT）；零堆构建用固定槽位，满时 can_receive 反压
     MessageQueue<config::out_message_slots, config::out_message_bytes> rx_frames_;
     /// bulk OUT 跨包重组缓冲（OUT）；按 ECM 1.2 §3.3.1 的段边界组装

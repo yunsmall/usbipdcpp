@@ -4,7 +4,7 @@
 //
 // 提供便捷 API（press_key/release_all/press_media_key/LED 状态），
 // 数据面是端点回调：有状态变化时 notify_in_ready()，on_in 只负责把当前
-// 报告写进适配器缓冲。
+// 报告写进传输层缓冲。
 
 #include <array>
 #include <atomic>
@@ -134,7 +134,7 @@ public:
 
 protected:
     /**
-     * @brief 把当前报告写进适配器缓冲
+     * @brief 把当前报告写进传输层缓冲
      * @param buffer 输出缓冲
      * @return 写入的字节数
      */

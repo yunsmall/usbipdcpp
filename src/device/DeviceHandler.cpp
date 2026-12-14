@@ -246,15 +246,19 @@ std::error_code DeviceHandler::setup_interface_handlers() {
         }
         for (auto &alt_eps: intf.endpoints) {
             for (auto &ep: alt_eps) {
-                auto *&slot = endpoint_handlers[ep.address];
+                auto *slot = endpoint_handlers.at(ep.address);
+                if (slot == nullptr) {
+                    SPDLOG_ERROR("端点地址 0x{:02x} 非法", ep.address);
+                    return make_error_code(ErrorType::INVALID_ARG);
+                }
                 // 同一地址只能有一个归属：不同接口声明同一端点时无法决定
                 // 数据面路由给谁，必须在装配阶段拒绝（同接口不同 alt 复用
                 // 同一地址是合法的，handler 相同）
-                if (slot != nullptr && slot != virtual_handler) {
+                if (*slot != nullptr && *slot != virtual_handler) {
                     SPDLOG_ERROR("端点 0x{:02x} 被多个接口 handler 占用", ep.address);
                     return make_error_code(ErrorType::ENDPOINT_CONFLICT);
                 }
-                slot = virtual_handler;
+                *slot = virtual_handler;
                 if (endpoint_operator != nullptr) {
                     hooks.endpoint_operator(hooks.context, ep.address, endpoint_operator);
                 }
@@ -461,7 +465,7 @@ void DeviceHandler::request_set_isoch_delay(std::uint16_t delay_ns, std::uint32_
 }
 
 void DeviceHandler::request_set_address(std::uint16_t address, std::uint32_t *status) {
-    // 地址由传输后端/控制器处理，这里只记录状态
+    // 地址由传输层/控制器处理，这里只记录状态
     address = static_cast<std::uint8_t>(address & 0x7F);
     *status = static_cast<std::uint32_t>(UrbStatusType::StatusOK);
 }
@@ -985,6 +989,17 @@ EndpointInfo *DeviceHandler::find_endpoint(std::uint8_t address) noexcept {
     return &endpoint_infos[index - 1];
 }
 
+VirtualInterfaceHandler *DeviceHandler::endpoint_handler(std::uint8_t address) noexcept {
+    // at() 负责地址校验；operator[] 是不校验的热路径入口，不在这里用
+    auto *slot = endpoint_handlers.at(address);
+    return slot != nullptr ? *slot : nullptr;
+}
+
+const VirtualInterfaceHandler *DeviceHandler::endpoint_handler(std::uint8_t address) const noexcept {
+    const auto *slot = endpoint_handlers.at(address);
+    return slot != nullptr ? *slot : nullptr;
+}
+
 void DeviceHandler::rebuild_endpoint_index() noexcept {
     // disable_interface_endpoints 会把数组前移压实，地址索引必须整体重建
     endpoint_index.fill(0);
@@ -997,12 +1012,12 @@ void DeviceHandler::rebuild_endpoint_index() noexcept {
 }
 
 void DeviceHandler::disable_all_endpoints() {
-    // 每个端点都要通知 handler 和传输后端（停止已排期的 URB/清理硬件状态），
+    // 每个端点都要通知 handler 和传输层（停止已排期的 URB/清理硬件状态），
     // 然后清空路由表和 halt 状态
     for (std::size_t i = 0; i < active_endpoint_count; ++i) {
         auto &info = endpoint_infos[i];
-        if (info.handler != nullptr) {
-            info.handler->on_endpoint_disable(info);
+        if (auto *handler = endpoint_handler(info.endpoint.address)) {
+            handler->on_endpoint_disable(info);
         }
         if (hooks.endpoint_disabled != nullptr) {
             hooks.endpoint_disabled(hooks.context, info);
@@ -1051,7 +1066,6 @@ bool DeviceHandler::enable_interface_endpoints(std::uint8_t interface_number, st
                 .endpoint = endpoint,
                 .interface_number = interface_number,
                 .alternate_setting = alternate_setting,
-                .handler = handler,
         };
         endpoint_infos[active_endpoint_count] = info;
         endpoint_index[slot] = static_cast<std::uint8_t>(active_endpoint_count + 1);
@@ -1071,8 +1085,8 @@ void DeviceHandler::disable_interface_endpoints(std::uint8_t interface_number) {
     for (std::size_t read = 0; read < active_endpoint_count; ++read) {
         auto &info = endpoint_infos[read];
         if (info.interface_number == interface_number) {
-            if (info.handler != nullptr) {
-                info.handler->on_endpoint_disable(info);
+            if (auto *handler = endpoint_handler(info.endpoint.address)) {
+                handler->on_endpoint_disable(info);
             }
             if (hooks.endpoint_disabled != nullptr) {
                 hooks.endpoint_disabled(hooks.context, info);
@@ -1177,9 +1191,10 @@ void DeviceHandler::set_endpoint_halted_state(std::uint8_t address, bool value) 
     }
     const auto slot = endpoint_slot(address);
     halted_state[slot] = value;
-    auto *endpoint = find_endpoint(address);
-    if (endpoint != nullptr && endpoint->handler != nullptr) {
-        endpoint->handler->on_endpoint_halt(*endpoint, value);
+    if (auto *endpoint = find_endpoint(address)) {
+        if (auto *handler = endpoint_handler(address)) {
+            handler->on_endpoint_halt(*endpoint, value);
+        }
     }
 }
 
@@ -1196,7 +1211,7 @@ bool DeviceHandler::report_endpoint_stall(std::uint8_t address, VirtualInterface
     }
     auto *endpoint = find_endpoint(address);
     // 设备类只能 STALL 自己接口声明的端点，防止误伤其他功能
-    if (endpoint == nullptr || endpoint->handler != owner) {
+    if (endpoint == nullptr || endpoint_handler(address) != owner) {
         SPDLOG_WARN("接口处理器无权 STALL 端点 0x{:02x}", address);
         return false;
     }
@@ -1212,13 +1227,13 @@ bool DeviceHandler::report_endpoint_stall(std::uint8_t address, VirtualInterface
 }
 
 InResult DeviceHandler::read_in(std::uint8_t address, std::span<std::uint8_t> buffer) {
-    auto *endpoint = find_endpoint(address);
     // halt 的端点不服务数据：传输层看到 is_endpoint_halted 会回 STALL，这里
     // 只兜底返回 NAK，绝不能再向 handler 取数据（会破坏 halt 语义）
-    if (endpoint == nullptr || endpoint->handler == nullptr || is_endpoint_halted(address)) {
+    auto *handler = serviceable_endpoint_handler(address);
+    if (handler == nullptr) {
         return InResult::no_data();
     }
-    auto result = endpoint->handler->on_in(address, buffer);
+    auto result = handler->on_in(address, buffer);
     // handler 报告的长度不能超过调用方给的缓冲区，否则传输层会越界拷贝
     if (result.status == InStatus::Data && result.length > buffer.size()) {
         return InResult::no_data();
@@ -1227,62 +1242,46 @@ InResult DeviceHandler::read_in(std::uint8_t address, std::span<std::uint8_t> bu
 }
 
 bool DeviceHandler::can_receive(std::uint8_t address, std::size_t length) const noexcept {
-    if (!valid_endpoint_address(address) || is_endpoint_halted(address)) {
-        return false;
-    }
-    const auto slot = endpoint_slot(address);
-    const auto index = endpoint_index[slot];
-    if (index == 0 || index > active_endpoint_count) {
-        return false;
-    }
-    const auto *handler = endpoint_infos[index - 1].handler;
+    const auto *handler = serviceable_endpoint_handler(address);
     return handler != nullptr && handler->can_receive(address, length);
 }
 
 std::uint32_t DeviceHandler::next_out_transfer_length(std::uint8_t address) const {
-    if (!valid_endpoint_address(address) || is_endpoint_halted(address)) {
-        return 0;
-    }
-    const auto slot = endpoint_slot(address);
-    const auto index = endpoint_index[slot];
-    if (index == 0 || index > active_endpoint_count) {
-        return 0;
-    }
-    const auto *handler = endpoint_infos[index - 1].handler;
+    const auto *handler = serviceable_endpoint_handler(address);
     return handler != nullptr ? handler->next_out_transfer_length(address) : 0;
 }
 
 void DeviceHandler::write_out(std::uint8_t address, std::span<const std::uint8_t> data) {
-    auto *endpoint = find_endpoint(address);
-    if (endpoint == nullptr || endpoint->handler == nullptr) {
+    auto *handler = active_endpoint_handler(address);
+    if (handler == nullptr) {
         return;
     }
-    endpoint->handler->on_out(address, data);
+    handler->on_out(address, data);
 }
 
 bool DeviceHandler::start_direct_in(std::uint8_t address, std::size_t max_length, DirectIoSource &source) {
-    auto *endpoint = find_endpoint(address);
-    if (endpoint == nullptr || endpoint->handler == nullptr || is_endpoint_halted(address)) {
+    auto *handler = serviceable_endpoint_handler(address);
+    if (handler == nullptr) {
         return false;
     }
-    return endpoint->handler->start_direct_in(address, max_length, source);
+    return handler->start_direct_in(address, max_length, source);
 }
 
 bool DeviceHandler::start_direct_out(std::uint8_t address, std::size_t length, DirectIoSink &sink) {
-    auto *endpoint = find_endpoint(address);
-    if (endpoint == nullptr || endpoint->handler == nullptr || is_endpoint_halted(address)) {
+    auto *handler = serviceable_endpoint_handler(address);
+    if (handler == nullptr) {
         return false;
     }
-    return endpoint->handler->start_direct_out(address, length, sink);
+    return handler->start_direct_out(address, length, sink);
 }
 
 IsoInResult DeviceHandler::read_iso_in(std::uint8_t address, std::span<std::uint8_t> buffer,
                                               const IsoFrameInfo &frame) {
-    auto *endpoint = find_endpoint(address);
-    if (endpoint == nullptr || endpoint->handler == nullptr) {
+    auto *handler = active_endpoint_handler(address);
+    if (handler == nullptr) {
         return {};
     }
-    auto result = endpoint->handler->on_iso_in(address, buffer, frame);
+    auto result = handler->on_iso_in(address, buffer, frame);
     // 等时包超长按 USB 语义回 overrun，而不是把长度截断后当成功（主机
     // 驱动会按实际长度收数据，静默截断会造成音频/视频花屏）
     if (result.length > buffer.size()) {
@@ -1294,24 +1293,17 @@ IsoInResult DeviceHandler::read_iso_in(std::uint8_t address, std::span<std::uint
 
 std::chrono::microseconds DeviceHandler::iso_service_duration(std::uint8_t address,
                                                                     std::size_t bytes) const {
-    // const 方法不能走 find_endpoint（返回非 const 指针），线性查一遍；端点
-    // 数量很小，且只在 ISO 调度路径调用
-    for (std::size_t i = 0; i < active_endpoint_count; ++i) {
-        const auto &endpoint = endpoint_infos[i];
-        if (endpoint.endpoint.address == address && endpoint.handler != nullptr) {
-            return endpoint.handler->iso_service_duration(address, bytes);
-        }
-    }
-    return {};
+    const auto *handler = active_endpoint_handler(address);
+    return handler != nullptr ? handler->iso_service_duration(address, bytes) : std::chrono::microseconds{};
 }
 
 std::uint32_t DeviceHandler::write_iso_out(std::uint8_t address, std::span<const std::uint8_t> data,
                                            const IsoFrameInfo &frame) {
-    auto *endpoint = find_endpoint(address);
-    if (endpoint == nullptr || endpoint->handler == nullptr) {
+    auto *handler = active_endpoint_handler(address);
+    if (handler == nullptr) {
         return 0;
     }
-    return endpoint->handler->on_iso_out(address, data, frame);
+    return handler->on_iso_out(address, data, frame);
 }
 
 ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
@@ -1343,8 +1335,8 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
             handler = find_interface_handler(static_cast<std::uint8_t>(setup.index & 0xFF));
         }
         else if (recipient == static_cast<std::uint8_t>(RequestRecipient::Endpoint)) {
-            auto *endpoint = find_endpoint(static_cast<std::uint8_t>(setup.index & 0xFF));
-            handler = endpoint != nullptr ? endpoint->handler : nullptr;
+            find_endpoint(static_cast<std::uint8_t>(setup.index & 0xFF));
+            handler = endpoint_handler(static_cast<std::uint8_t>(setup.index & 0xFF));
         }
         if (handler != nullptr && setup.request != static_cast<std::uint8_t>(StandardRequest::GetDescriptor)) {
             if (auto result = handler->on_standard_request(setup, out_data, in_buffer)) {
@@ -1406,7 +1398,7 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                     if (endpoint == nullptr) {
                         return ControlResult::stall();
                     }
-                    // halt 状态由核心维护（USB 2.0 §9.4.5：bit0 = HALT，
+                    // halt 状态由 DeviceHandler 维护（USB 2.0 §9.4.5：bit0 = HALT，
                     // 其余保留 0），不再问接口 handler，避免两个来源不一致
                     const auto length = std::min<std::size_t>(2, in_buffer.size());
                     std::fill_n(in_buffer.begin(), length, std::uint8_t{0});
@@ -1499,8 +1491,8 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 if (recipient != static_cast<std::uint8_t>(RequestRecipient::Interface) || in_buffer.empty()) {
                     return ControlResult::stall();
                 }
-                // 由核心读当前 alt：handler 只负责数据面状态，
-                // 不参与标准请求的应答（否则 handler 可以返回与核心不一致的 alt）
+                // 由 DeviceHandler 读当前 alt：handler 只负责数据面状态，
+                // 不参与标准请求的应答（否则 handler 可以返回与 DeviceHandler 不一致的 alt）
                 std::uint32_t status = 0;
                 const auto value = request_get_interface(setup.index, &status);
                 in_buffer[0] = value;
@@ -1515,7 +1507,7 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 if ((setup.value & 0xFF00) != 0) {
                     return ControlResult::stall();
                 }
-                // 核心负责校验/切换端点，成功后通过 on_alt_setting 通知该接口
+                // DeviceHandler 负责校验/切换端点，成功后通过 on_alt_setting 通知该接口
                 // handler 一次；不再预调 request_set_interface，避免同一个请求
                 // 触发两个钩子、handler 状态被复位两遍
                 std::uint32_t status = 0;
@@ -1525,10 +1517,10 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
             case StandardRequest::GetDescriptor: {
                 const auto desc_type = static_cast<std::uint8_t>(setup.value >> 8);
                 const auto desc_index = static_cast<std::uint8_t>(setup.value & 0xFF);
-                // 设备 recipient 的描述符（Device/Config/BOS/String/...）由核心
+                // 设备 recipient 的描述符（Device/Config/BOS/String/...）由 DeviceHandler
                 // 统一产出；接口/端点 recipient 的类型（HID 0x21/0x22、UAC/UVC
                 // 的 CS_INTERFACE/CS_ENDPOINT）只有设备类知道，直接交给 handler，
-                // 不能再先问核心——否则同一个请求有两个来源，子类覆盖
+                // 不能再先问 DeviceHandler——否则同一个请求有两个来源，子类覆盖
                 // copy_custom_descriptor 时会产生冲突
                 if (recipient == static_cast<std::uint8_t>(RequestRecipient::Device)) {
                     std::uint32_t status = 0;
@@ -1557,8 +1549,8 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 }
                 else if (recipient == static_cast<std::uint8_t>(RequestRecipient::Endpoint)) {
                     const auto address = static_cast<std::uint8_t>(setup.index & 0xFF);
-                    auto *endpoint = find_endpoint(address);
-                    handler = endpoint != nullptr ? endpoint->handler : nullptr;
+                    find_endpoint(address);
+                    handler = endpoint_handler(address);
                 }
                 if (handler == nullptr) {
                     return ControlResult::stall();
@@ -1595,11 +1587,12 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 }
                 const auto address = static_cast<std::uint8_t>(setup.index & 0xFF);
                 auto *endpoint = find_endpoint(address);
-                if (endpoint == nullptr) {
+                auto *handler = endpoint_handler(address);
+                if (endpoint == nullptr || handler == nullptr) {
                     return ControlResult::stall();
                 }
                 std::uint32_t status = 0;
-                const auto frame = endpoint->handler->request_endpoint_sync_frame(address, &status);
+                const auto frame = handler->request_endpoint_sync_frame(address, &status);
                 if (status != 0 || in_buffer.size() < 2) {
                     return ControlResult::stall();
                 }
@@ -1639,8 +1632,9 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
             return dispatch_to_interface(find_interface_handler(static_cast<std::uint8_t>(setup.index & 0xFF)));
         }
         if (recipient == static_cast<std::uint8_t>(RequestRecipient::Endpoint)) {
-            auto *endpoint = find_endpoint(static_cast<std::uint8_t>(setup.index & 0xFF));
-            return dispatch_to_interface(endpoint != nullptr ? endpoint->handler : nullptr);
+            const auto address = static_cast<std::uint8_t>(setup.index & 0xFF);
+            find_endpoint(address);
+            return dispatch_to_interface(endpoint_handler(address));
         }
         if (type == static_cast<std::uint8_t>(RequestType::Vendor) &&
             recipient == static_cast<std::uint8_t>(RequestRecipient::Device)) {

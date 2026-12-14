@@ -196,7 +196,7 @@ TEST(ZeroHeap, EnumerationDescriptorsDoNotAllocate) {
         EXPECT_EQ(core.copy_descriptor(static_cast<std::uint8_t>(DescriptorType::BOS), 0, full, &status),
                   22u);
         EXPECT_EQ(status, 0u);
-        // 控制请求的数据阶段由适配器缓冲提供，处理路径也不能把数据拷进
+        // 控制请求的数据阶段由传输层缓冲提供，处理路径也不能把数据拷进
         // vector：SET_DESCRIPTOR 直接看 span，SET_SEL 只读 6 字节
         const std::array<std::uint8_t, 6> exit_latencies{0x0A, 0x14, 0x34, 0x12, 0x78, 0x56};
         const SetupPacket set_sel{0x00, static_cast<std::uint8_t>(StandardRequest::SetSel), 0, 0,

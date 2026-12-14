@@ -632,7 +632,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         // - RET_SUBMIT 已发送：直接回 RET_UNLINK(0)。顺序必须
                         //   是 RET_SUBMIT 在前。
                         // 设备/执行器只回答"能不能同步取消"；上面的应答配对和
-                        // 时机全部由本适配器负责。
+                        // 时机全部由本传输层负责。
                         auto cancel_result = current_handler->cancel_transfer(
                                 cmd2.unlink_seqnum, cmd2.header.seqnum);
                         if (cancel_result == CancelResult::Cancelled) {
@@ -671,7 +671,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     // 尽力把这批最后的数据发送出去（即使连接已失效，发送失败也走
     // sender 的错误退出路径，无害）。若反序先停 sender，handler 尚未
     // 收到断连通知、收尾入队的数据会被静默丢弃，虚拟设备表现为
-    // "毫无预兆地断连"。libusb 后端的 stop 会阻塞等待全部
+    // "毫无预兆地断连"。libusb 主机侧的 stop 会阻塞等待全部
     // 传输回调完成（cancel 后回调必触发），期间 sender 仍可能消费队列
     // 并向已失效的 socket 发送（失败即退出），这是设计允许的
     current_handler->stop(receiver_ec);
@@ -703,7 +703,7 @@ void usbipdcpp::usbip::Session::sender(usbipdcpp::error_code &ec) {
     // FIFO 发送即可。不像内核/usbipd-libusb 中分成 priv_tx 和 unlink_tx 两个独立
     // 队列无法分辨先后，必须手动先发 SUBMIT 再发 UNLINK。
     //
-    // 以 libusb 后端为例：transfer_callback 在 transfers_mutex_ 锁内同时完成
+    // 以 libusb 主机侧为例：transfer_callback 在 transfers_mutex_ 锁内同时完成
     // 「从 map 移除 → 入队完成消息」，cancel_transfer 的查找必须等锁释放。
     // 等它拿到锁时 map 里已无此传输，此时入队的取消应答天然排在完成消息
     // 之后，顺序正确。

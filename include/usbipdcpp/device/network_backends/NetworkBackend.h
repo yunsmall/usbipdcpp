@@ -15,7 +15,7 @@ namespace usbipdcpp::device {
  *
  * 与 AudioSource / AudioSink（音频前后端）对称：实现类负责以太网帧的收发处理。
  * EcmDataInterfaceHandler 把主机发来的帧交给 send_frame（推给"网络侧"），
- * 后端产生要发回主机的帧时通过 send_to_host 回调推给 handler。
+ * 实现类产生要发回主机的帧时通过 send_to_host 回调推给 handler。
  * 回调方向都是"进"（消费方主动驱动），不设拉取模型——网卡数据面是异步事件流。
  */
 class USBIPDCPP_CORE_API NetworkBackend {
@@ -35,7 +35,7 @@ public:
     virtual void reset();
 
     /// 设置发往主机的回调（EcmDataInterfaceHandler 构造时注入，内部使用）
-    /// @note 回调会与后端的收帧线程并发访问，注入/清空都持锁；handler 析构
+    /// @note 回调会与实现类的收帧线程并发访问，注入/清空都持锁；handler 析构
     /// 时清空回调会等待正在执行的回调返回，避免回调访问已销毁的 handler
     void set_send_to_host(std::function<void(const std::uint8_t *, std::size_t)> callback);
 
@@ -65,7 +65,7 @@ protected:
         rx_bytes_ += size;
     }
 
-    /// 后端产生一帧时调用此函数发往主机（未注入回调时静默丢弃）
+    /// 实现类产生一帧时调用此函数发往主机（未注入回调时静默丢弃）
     /// @note 整个调用在 send_to_host_mutex_ 内完成：set_send_to_host({})
     /// 必须等到执行中的回调返回才返回，否则 handler 析构后回调仍可能触碰它
     void send_to_host(const std::uint8_t *data, std::size_t size) {

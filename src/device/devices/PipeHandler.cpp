@@ -181,7 +181,7 @@ bool PipeDevice::read(PipeXfer &xfer, std::uint32_t timeout_ms) {
         }
         xfer = std::move(out_queue_.front());
         pop_front_runtime(out_queue_);
-        // 队列腾出空间：取走数据后必须通知适配器，否则 can_receive 变 false
+        // 队列腾出空间：取走数据后必须通知传输层，否则 can_receive 变 false
         // 之后 DCD/桥不会再发起 OUT 请求（数据端点才需要，EP0 不走 OUT 队列）
         endpoint = xfer.ep;
         if (endpoint != 0) {
@@ -213,7 +213,7 @@ std::size_t PipeDevice::write(const PipeXfer &xfer, std::uint32_t timeout_ms) {
             handler = pending_control_.handler;
             length = pending_control_.data.size();
         }
-        // 回调适配器重问 on_control；不能持锁，重问路径会再拿这把锁
+        // 回调传输层重问 on_control；不能持锁，重问路径会再拿这把锁
         if (handler != nullptr) {
             handler->notify_control();
         }
@@ -398,7 +398,7 @@ void PipeDevice::on_control(const SetupPacket &setup, std::span<const std::uint8
     }
 
     // 非标准 IN 控制请求：交给业务线程应答（read 拿到 setup，write(ep=0)
-    // 提供数据），在此之前适配器保持 EP0 挂起
+    // 提供数据），在此之前传输层保持 EP0 挂起
     {
         std::lock_guard lock(mutex_);
         pending_control_.active = true;
@@ -434,7 +434,7 @@ bool PipeDevice::can_receive(std::size_t length) const {
     }
     else {
         // 固定槽位：一笔传输按 out_message_bytes 拆块，必须能放下所有块
-        // 才返回 true；放不下时适配器挂起 URB（NAK），等业务线程取走
+        // 才返回 true；放不下时传输层挂起 URB（NAK），等业务线程取走
         const auto chunks = length == 0 ? std::size_t{1}
                                         : (length + config::out_message_bytes - 1) / config::out_message_bytes;
         return limit - used >= chunks;

@@ -97,7 +97,7 @@ public:
 
 private:
     /**
-     * @brief 传输应答适配器：把 TransferResponder 接口全部转发到 Session 的
+     * @brief 传输应答传输层：把 TransferResponder 接口全部转发到 Session 的
      * 对应实现（Session 自身不继承接口，设备侧只经 responder() 拿到的本对象
      * 提交，不直接依赖 Session）
      */
@@ -107,7 +107,7 @@ private:
         void submit(TransferCompletion &&completion) override {
             session_.submit_completion(std::move(completion));
         }
-        /// RET_UNLINK 是 USB/IP 自己的语义，只由本适配器内部调用，不进核心接口
+        /// RET_UNLINK 是 USB/IP 自己的语义，只由本传输层内部调用，不进 DeviceHandler 接口
         void submit_unlink(std::uint32_t unlink_cmd_id, std::uint32_t status) {
             session_.submit_ret_unlink(
                     UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(unlink_cmd_id, status));
@@ -132,7 +132,7 @@ private:
      */
     void submit_completion(TransferCompletion &&completion);
 
-    // 传输应答适配器实例（成员初始化器里绑定本 Session）
+    // 传输应答传输层实例（成员初始化器里绑定本 Session）
     SessionResponder responder_{*this};
 
     /**

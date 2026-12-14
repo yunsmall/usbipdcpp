@@ -1,4 +1,4 @@
-// 设备核心的端点契约测试。
+// DeviceHandler 的端点契约测试。
 //
 // 这些测试不经过 URB、不经过 USB/IP：它们直接驱动 DeviceHandler 的端点操作，
 // 验证 IN 三态、OUT 背压、halt、alt setting、配置切换、直接 I/O 和钩子。
@@ -605,7 +605,7 @@ TEST(DeviceHandler, IsoFramesUseFrameCallbackAndClampOversize) {
     EXPECT_EQ(result.length, 4u);
     EXPECT_EQ(buffer[0], 0xA5);
 
-    // 设备类返回超过缓冲长度时，核心必须截断并标记溢出，不能越界
+    // 设备类返回超过缓冲长度时，DeviceHandler 必须截断并标记溢出，不能越界
     f.handler.iso_length = 16;
     result = f.core.read_iso_in(0x82, buffer, frame);
     EXPECT_EQ(result.length, 8u);
@@ -666,7 +666,7 @@ TEST(DeviceHandler, DeferredControlIsReaskedAfterNotify) {
     f.handler.provide_control_data();
     EXPECT_EQ(f.hooks.control_ready, 1);
 
-    // 适配器收到通知后用同一份 setup/缓冲重问
+    // 传输层收到通知后用同一份 setup/缓冲重问
     const auto result = f.core.control(vendor_in, {}, buffer);
     EXPECT_EQ(result.action, ControlAction::DataIn);
     EXPECT_EQ(result.length, 1u);
@@ -1855,7 +1855,7 @@ TEST(StandardRequest, SetDescriptorTruncatesToReceivedBytes) {
     EXPECT_EQ(core.control(setup_packet, short_data, {}).action, ControlAction::Handled);
     EXPECT_EQ(core.seen.size(), 4u);
 
-    // 适配器给的缓冲比 wLength 大时只交声明长度，handler 不能读到尾巴
+    // 传输层给的缓冲比 wLength 大时只交声明长度，handler 不能读到尾巴
     std::array<std::uint8_t, 20> long_data{};
     EXPECT_EQ(core.control(setup_packet, long_data, {}).action, ControlAction::Handled);
     EXPECT_EQ(core.seen.size(), setup_packet.length);

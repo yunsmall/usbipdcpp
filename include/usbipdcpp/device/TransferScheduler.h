@@ -90,7 +90,7 @@ public:
      * @param driver 驱动实现；nullptr = 使用内置的 ThreadIsoSchedulerDriver
      *
      * RTOS 应用注入自己的定时器驱动；驱动对象须活到 stop() 返回。同一个
-     * 设备先后连接不同后端时可以重新安装（须在两次连接之间）。
+     * 设备先后连接不同 `UrbExecutor` 时可以重新安装（须在两次连接之间）。
      */
     void set_driver(IsoSchedulerDriver *driver);
 
@@ -183,7 +183,7 @@ public:
                 std::chrono::microseconds data_duration = std::chrono::microseconds::zero());
 
     /**
-     * @brief handler 处理完 URB 后调用（通知语义的核心）
+     * @brief handler 处理完 URB 后调用（通知语义要点）
      *
      * 解除该端点的处理中状态，放行队列中下一个 URB（其服务时刻在提交时已
      * 定死，不重算——处理耗时/触发延迟不进入节奏）。处理慢（超过链上服务

@@ -2,7 +2,7 @@
 // 传输中被移除、FIN/RST 断开、stop 并发、多客户端争用——设备都必须从 using
 // 列表直接丢弃、绝不回可用列表（后端只在拔出那一刻扫一遍列表，放回去就是
 // 没人再清得掉的僵尸，只会在下次导入时白跑一次打开失败）。
-// 真实 libusb 后端的置位路径（hotplug / 传输回调 / try_remove_dead_device）
+// 真实 libusb 主机侧的置位路径（hotplug / 传输回调 / try_remove_dead_device）
 // 需要真实设备，由 e2e 覆盖；这里用虚拟设备复现同样的语义
 #include <gtest/gtest.h>
 

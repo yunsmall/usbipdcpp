@@ -293,7 +293,7 @@ public:
     void remove_observer(ServerObserver *observer);
 
     /**
-     * @brief 设置线程创建前回调，用于嵌入式平台设置线程核心亲和性等
+     * @brief 设置线程创建前回调，用于嵌入式平台设置线程 CPU 亲和性等
      * @param callback 回调函数，接收线程用途标识
      * （按值传递：内部 move 进成员，调用方传左值/右值皆可）
      *

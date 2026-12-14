@@ -15,7 +15,7 @@
 namespace mock_msc {
 
 /// 设备构建参数：USB/IP 与 raw-gadget 共用同一套设备模型，只有端点地址和
-/// 速度来自传输后端（raw-gadget 的端点需要从 UDC 查询后分配）
+/// 速度来自传输层（raw-gadget 的端点需要从 UDC 查询后分配）
 struct DeviceOptions {
     std::string busid;
     std::string image_path;

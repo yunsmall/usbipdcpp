@@ -71,7 +71,7 @@ struct USBIPDCPP_CORE_API UsbDevice {
      * @brief 按下标给所有接口的 interface_number 依次赋值（0, 1, 2, ...）
      *
      * 适用于接口从 0 连续编号的虚拟设备（默认场景，多接口 mock 设备创建后
-     * 调用一次）。跳号/自定义编号的设备（如 libusb 后端按配置描述符填充）
+     * 调用一次）。跳号/自定义编号的设备（如 libusb 主机侧按配置描述符填充）
      * 不需要调用
      */
     void assign_interface_numbers() {

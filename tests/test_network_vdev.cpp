@@ -454,12 +454,12 @@ TEST(TestNetworkVdev, ClientReconnectLoop) {
 }
 
 // ---------------------------------------------------------------------------
-// 取消（UNLINK）：设备同步取消 + USB/IP 适配器应答配对
+// 取消（UNLINK）：设备同步取消 + USB/IP 传输层应答配对
 // ---------------------------------------------------------------------------
 
 TEST(TestNetworkVdev, UnlinkHangingRequestReportsCancelled) {
     // 键盘没有待发报告，IN 请求挂在通道里：cancel_transfer 同步成功，
-    // 适配器应直接回 RET_UNLINK(-ECONNRESET)，且不再回 RET_SUBMIT
+    // 传输层应直接回 RET_UNLINK(-ECONNRESET)，且不再回 RET_SUBMIT
     asio::io_context io;
     usbipdcpp::usbip::Server server;
     server.add_device(make_mock_keyboard());

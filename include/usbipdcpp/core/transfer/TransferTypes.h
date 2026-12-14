@@ -13,7 +13,7 @@ namespace usbipdcpp {
  * @brief URB 完成状态码
  *
  * 与 USB/IP 线格式的状态值一致：0 表示成功，其余为 Linux errno 的负值。
- * 设备栈内部统一使用这一约定；其他传输后端（如 usbredir）在适配器边界处
+ * 设备栈内部统一使用这一约定；其他传输层（如 usbredir）在传输层边界处
  * 转换成各自的枚举，设备代码不依赖具体传输。
  */
 enum class UrbStatusType {
@@ -43,7 +43,7 @@ enum class CancelResult {
  * @brief 等时包描述符（传输无关表示）
  *
  * 字段语义：offset 是包数据在本次请求缓冲中的槽位起始位置，length 是槽位
- * 大小，actual_length 是有效字节数，status 是 UrbStatusType。各传输后端在
+ * 大小，actual_length 是有效字节数，status 是 UrbStatusType。各传输层在
  * 自己的线格式与这一表示之间转换。
  */
 struct IsoPacketDescriptor {
@@ -59,7 +59,7 @@ struct IsoPacketDescriptor {
  * @brief 一次 URB 级请求（设备栈的输入）
  *
  * 对应 USB/IP CMD_SUBMIT 的语义部分，但不含任何线格式字段（devid/busid 等）。
- * 传输适配器负责把各自的协议请求转换成它。
+ * 传输层负责把各自的协议请求转换成它。
  */
 struct TransferRequest {
     /// 会话内唯一的传输标识（USB/IP 里就是 seqnum），完成时原样带回
@@ -76,7 +76,7 @@ struct TransferRequest {
     /// 传输层是否提供了逐包 ISO 描述符（submit_urb 的 iso_descriptors）
     ///
     /// USB/IP、usbredir 会给出每包的 offset/length（长度为 0 是合法包）；
-    /// raw-gadget 等只给出 URB 长度的后端不提供，桥按端点最大包长均分缓冲。
+    /// raw-gadget 等只给出 URB 长度的传输层不提供，桥按端点最大包长均分缓冲。
     /// 不能用 length==0 判断“没提供”，否则合法的零长度包会被顶替成整包。
     bool iso_descriptors_provided = false;
     std::uint32_t interval = 0;
@@ -104,7 +104,7 @@ struct TransferRequest {
 /**
  * @brief 一次 URB 级完成（设备栈的输出）
  *
- * IN 方向的数据由 transfer 持有（TransferOperator 的私有缓冲），传输适配器
+ * IN 方向的数据由 transfer 持有（TransferOperator 的私有缓冲），传输层
  * 通过 operator 的 transfer_buffer() 直接读取；OUT 方向或无数据阶段的完成
  * 不需要 transfer。
  */
@@ -120,10 +120,10 @@ struct USBIPDCPP_CORE_API TransferCompletion {
     /// 等时传输中失败的包数
     std::uint32_t error_count = 0;
     /// 取消令牌：0 = 正常完成；非 0 = 这笔传输被 cancel_transfer 取消，
-    /// 值是取消方传入的令牌（USB/IP 适配器用 CMD_UNLINK 的 seqnum）
+    /// 值是取消方传入的令牌（USB/IP 传输层用 CMD_UNLINK 的 seqnum）
     std::uint32_t cancel_token = 0;
     /**
-     * IN 传输结束时是否允许控制器后端在整包长度后补一个零长度包。
+     * IN 传输结束时是否允许`DcdOps` 控制器驱动在整包长度后补一个零长度包。
      *
      * 这是设备类按自己的协议决定的（对应 USB gadget 的 usb_request.zero）：
      * 流式/消息式端点在数据恰好是 wMaxPacketSize 整数倍时需要 ZLP 让主机
@@ -134,9 +134,9 @@ struct USBIPDCPP_CORE_API TransferCompletion {
     /**
      * 设备模型对下一笔 OUT 传输期望的总字节数；0 = 不提供提示。
      *
-     * 传输适配器（DCD、raw-gadget）据此预挂下一笔 OUT 请求：按端点
-     * max_packet_size 向下对齐，并夹到适配器自己的单笔上限后使用。
-     * 提示小于一包、超过上限或为 0 时由适配器决定默认值（通常一包）；
+     * URB 传输层（USB/IP 等）与 raw-gadget 据此预挂下一笔 OUT 请求：按端点
+     * max_packet_size 向下对齐，并夹到传输层自己的单笔上限后使用。
+     * 提示小于一包、超过上限或为 0 时由传输层决定默认值（通常一包）；
      * 非整包或超限不会让传输出错，只是少预取。USB/IP、usbredir 本来就
      * 知道主机 URB 长度，忽略本字段。
      */

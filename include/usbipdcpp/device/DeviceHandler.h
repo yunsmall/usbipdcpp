@@ -29,6 +29,19 @@ namespace usbipdcpp::device {
 
 enum class DeviceFeature;
 
+/**
+ * @brief DeviceHandler：标准请求、配置状态与接口处理器的调度中心
+ *
+ * 线程模型（传输层与设备类实现者都必须遵守）：
+ * - bind_interface()/setup_interface_handlers() 只能在启动前单线程调用；
+ * - read_in()/write_out()/read_iso_in()/write_iso_out()/control()/
+ *   can_receive()/next_out_transfer_length()/start_direct_*() 由传输层的
+ *   数据路径调用，本类不做内部串行化：控制/配置事务与端点启用必须由
+ *   传输层串行；不同端点的数据回调可能来自不同线程（raw-gadget 每个
+ *   端点一个 worker），设备类必须自己保护跨端点共享状态；
+ * - DeviceHooks 的 notify_* 从这里进入传输层，传输层实现必须线程安全；
+ * - bus_reset()/notify_connection() 由传输层在控制线程调用。
+ */
 class USBIPDCPP_DEVICE_API DeviceHandler {
 public:
     explicit DeviceHandler(UsbDevice &handle_device,
@@ -142,7 +155,7 @@ public:
     }
 
     /**
-     * @brief 安装传输/UDC 后端的就绪钩子
+     * @brief 安装传输层/DCD 后端的就绪钩子
      * @param hooks 钩子集合
      */
     virtual void set_hooks(const DeviceHooks &hooks) noexcept;
@@ -168,7 +181,7 @@ public:
     /**
      * @brief 登记一个操作系统专用描述符提供者
      *
-     * 提供者接管自己的特殊字符串索引和厂商请求；核心按登记顺序询问，
+     * 提供者接管自己的特殊字符串索引和厂商请求；DeviceHandler 按登记顺序询问，
      * 不再把 Windows 的行为写死在设备模型里。特殊字符串索引冲突在登记
      * 时直接拒绝。
      * @param provider 提供者；生命周期由设备 handler 持有
@@ -222,7 +235,7 @@ public:
      * @brief 询问端点能否整笔接收指定长度的 OUT 数据
      *
      * 固定容量端点的环形缓冲/槽位只有在整笔放得下时才返回 true；false 时
-     * 适配器挂起 URB，等价于 USB 2.0 §8.5.1 的 NAK（主机稍后重试）。
+     * 传输层挂起 URB，等价于 USB 2.0 §8.5.1 的 NAK（主机稍后重试）。
      * @param address 端点地址
      * @param length 本笔 OUT 的字节数
      * @return true 表示整笔可以接收
@@ -232,9 +245,9 @@ public:
     /**
      * @brief 下一笔 OUT 传输还需要多少字节（可选）
      *
-     * 设备类知道当前协议阶段的总长度时返回剩余字节数，传输后端可以把下一笔
+     * 设备类知道当前协议阶段的总长度时返回剩余字节数，传输层可以把下一笔
      * OUT 请求一次挂到该长度，减少按包拆分的固定开销（raw-gadget 尤其明显）。
-     * 返回 0 表示没有提示，后端按端点包长处理。本函数在 OUT 完成路径调用，
+     * 返回 0 表示没有提示，传输层按端点包长处理。本函数在 OUT 完成路径调用，
      * 必须快速返回且不得阻塞。
      * @param address OUT 端点地址
      * @return 剩余字节数；0 = 无提示
@@ -250,6 +263,10 @@ public:
 
     /**
      * @brief 尝试为 IN 端点建立直接 I/O
+     *
+     * 在数据面调用方的服务线程调用。成功返回后，传输层会在 complete() 之前独占
+     * 使用 source.memory，这期间不会再调用 on_in()；设备类必须保证内存在
+     * complete() 前有效。complete() 的线程约定见 DirectIoSource。
      * @param address 端点地址
      * @param max_length 本次最多可发送的字节数
      * @param source 输出：直接源
@@ -259,6 +276,9 @@ public:
 
     /**
      * @brief 尝试为 OUT 端点建立直接 I/O
+     *
+     * 在数据面调用方的服务线程调用。返回 true 后传输层可能跳过 can_receive() 直接
+     * 把 sink.memory 挂到端点，因此实现必须在这里完成自己的背压判断。
      * @param address 端点地址
      * @param length 本次最多可接收的字节数
      * @param sink 输出：直接目标
@@ -297,16 +317,20 @@ public:
 
     /**
      * @brief 查询端点 halt 状态
+     *
+     * halt 是端点自身状态（USB 2.0 §9.4.5），只在下一笔主机事务被观察；
+     * 传输层在挂请求前查询即可。写入方（SET_FEATURE/CLEAR_FEATURE 与
+     * report_endpoint_stall）必须与传输路径串行，不能从任意业务线程调用。
      * @param address 端点地址
      * @return 是否 halt
      */
     [[nodiscard]] virtual bool is_endpoint_halted(std::uint8_t address) const noexcept;
 
     /**
-     * @brief 设备类报告端点传输阶段错误，请求核心 STALL 该端点
+     * @brief 设备类报告端点传输阶段错误，请求 DeviceHandler STALL 该端点
      *
-     * 端点 halt 状态归核心所有。设备类只表达“这个端点所属的传输阶段失败”，
-     * 由核心校验归属后统一置 halt 并通知传输层；设备类不能直接改 halt 状态。
+     * 端点 halt 状态归 DeviceHandler 所有。设备类只表达“这个端点所属的传输阶段失败”，
+     * 由 DeviceHandler 校验归属后统一置 halt 并通知传输层；设备类不能直接改 halt 状态。
      * 典型用法是 BOT 1.0 §6.6.1/§6.7 的 Bulk-In/Bulk-Out STALL。
      * @param address 端点地址
      * @param owner 报告该错误的接口处理器
@@ -317,7 +341,7 @@ public:
     /**
      * @brief 设备 recipient 的类/厂商请求扩展点
      *
-     * 默认不处理，核心按 STALL 返回。需要设备级自定义协议时覆写。
+     * 默认不处理，DeviceHandler 按 STALL 返回。需要设备级自定义协议时覆写。
      * @param setup Setup 包
      * @param out_data OUT 数据阶段
      * @param in_buffer IN 数据阶段缓冲
@@ -694,7 +718,7 @@ protected:
 
     Version usb_version;
 
-    /// 传输/UDC 后端的就绪钩子（端点语义）
+    /// 传输层/DCD 后端的就绪钩子（端点语义）
     DeviceHooks hooks{};
     /// 操作系统专用描述符提供者（MS OS 只是其中一个），按登记顺序询问
     std::vector<std::shared_ptr<OsDescriptorProvider>> os_descriptor_providers;
@@ -730,6 +754,48 @@ public:
 private:
     VirtualInterfaceHandler *find_interface_handler(std::uint8_t interface_number) const noexcept;
     EndpointInfo *find_endpoint(std::uint8_t address) noexcept;
+    /// 端点地址对应的接口处理器；地址未登记返回 nullptr。
+    /// 端点表在 setup 阶段建好，热路径一次下标访问，不暴露给传输层
+    [[nodiscard]] VirtualInterfaceHandler *endpoint_handler(std::uint8_t address) noexcept;
+    [[nodiscard]] const VirtualInterfaceHandler *endpoint_handler(std::uint8_t address) const noexcept;
+
+    /**
+     * @brief 数据面快查：端点当前已启用且登记了处理器
+     *
+     * 端点数据面每笔传输都要查一次。这里把地址校验、启用状态和处理器查询
+     * 合成一次下标访问，避免在 read_in 等热路径里再调用 find_endpoint /
+     * endpoint_handler 带来的跨库调用开销。
+     * @param address 端点地址
+     * @return 处理器；端点未启用或未登记返回 nullptr
+     */
+    [[nodiscard]] VirtualInterfaceHandler *active_endpoint_handler(std::uint8_t address) const noexcept {
+        if (!valid_endpoint_address(address)) {
+            return nullptr;
+        }
+        const auto slot = endpoint_slot(address);
+        const auto index = endpoint_index[slot];
+        if (index == 0 || index > active_endpoint_count) {
+            return nullptr;
+        }
+        return endpoint_handlers.slots()[slot];
+    }
+
+    /**
+     * @brief 数据面快查：端点已启用、登记了处理器且未 halt
+     *
+     * halt 的端点不能从设备类取数据（USB 2.0 §9.4.5），传输层看到 halt 要回
+     * STALL；这里直接返回 nullptr 表示本次没有可服务的数据。
+     * @param address 端点地址
+     * @return 处理器；端点未启用、未登记或已 halt 返回 nullptr
+     */
+    [[nodiscard]] VirtualInterfaceHandler *serviceable_endpoint_handler(std::uint8_t address) const noexcept {
+        auto *handler = active_endpoint_handler(address);
+        // 地址已由 active_endpoint_handler 校验
+        if (handler != nullptr && halted_state[endpoint_slot(address)]) {
+            return nullptr;
+        }
+        return handler;
+    }
     /// 按指定速度生成配置描述符；other_speed 请求用 Full 速度生成
     [[nodiscard]] std::size_t copy_configuration_descriptor_for_speed(std::span<std::uint8_t> out,
                                                                       UsbSpeed speed) const;
@@ -742,7 +808,7 @@ private:
     void set_endpoint_halted_state(std::uint8_t address, bool halted_state);
     /// 每个接口的处理器，下标与 handle_device.interfaces 对齐；持有所有权
     std::vector<std::shared_ptr<VirtualInterfaceHandler>> interface_handlers;
-    /// 接口 handler 没有提供操作器时，核心为每个接口创建的默认操作器。
+    /// 接口 handler 没有提供操作器时，DeviceHandler 为每个接口创建的默认操作器。
     /// 按接口独立，避免所有端点共享一个传输池
     std::vector<std::unique_ptr<GenericTransferOperator>> default_interface_operators;
     /// 端点地址 → 处理器（setup 阶段登记，端点热路径直接下标访问）

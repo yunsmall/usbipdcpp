@@ -29,7 +29,7 @@ namespace usbipdcpp::device {
  * - IN 端点只在 dirty 时返回报告；
  * - 会话连接状态和 wait_for_client。
  *
- * 标准请求行为：端点 feature/status 交给设备核心的 ENDPOINT_HALT 状态机
+ * 标准请求行为：端点 feature/status 交给 DeviceHandler 的 ENDPOINT_HALT 状态机
  * （USB 2.0 §9.4.5 要求中断/批量端点实现 Halt）；接口级 feature 默认
  * STALL；SET/GET_INTERFACE 只接受接口定义里存在的 alt（USB 2.0 §9.4.10：
  * 不存在的 alternate setting 回 Request Error）。

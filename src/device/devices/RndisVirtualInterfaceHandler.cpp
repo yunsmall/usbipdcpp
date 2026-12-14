@@ -510,8 +510,9 @@ InResult RndisDataInterfaceHandler::on_in(std::uint8_t address, std::span<std::u
         return InResult::no_data();
     }
     std::lock_guard lock(mutex_);
-    // 适配器正在直连发送：同一条消息不能再通过 on_in 发第二次
-    if (direct_in_owned_) {
+    finalize_direct_in_locked();
+    // 传输层正在直连发送：同一条消息不能再通过 on_in 发第二次
+    if (direct_in_owned_.load(std::memory_order_relaxed)) {
         return InResult::no_data();
     }
     // 一次 IN 服务恰好一条 RNDIS_MSG_PACKET（send_frame 已按此打包），不能把
@@ -547,7 +548,7 @@ void RndisDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std
     {
         std::lock_guard lock(mutex_);
         // 主机方向是 RNDIS_MSG_PACKET 消息流：一次 bulk OUT 可能聚合多条
-        // 消息，也可能只是半条（DCD/raw-gadget 按包交付）。按 MessageLength
+        // 消息，也可能只是半条（`DcdBackend` 按端点包交付，raw-gadget 按 ioctl 传输块交付）。按 MessageLength
         // 定位边界，按 DataOffset/DataLength 取帧，OOB 字段直接忽略（对齐
         // 内核 rndis_rm_hdr 与 rndis_host.c 的 rndis_rx_fixup）
         if (!out_stream_buffer_.append(data)) {
@@ -631,17 +632,18 @@ bool RndisDataInterfaceHandler::start_direct_in(std::uint8_t address, std::size_
         return false;
     }
     std::lock_guard lock(mutex_);
-    if (!connected_ || direct_in_owned_ || tx_frames_.empty()) {
+    finalize_direct_in_locked();
+    if (direct_in_owned_.load(std::memory_order_relaxed) || !connected_ || tx_frames_.empty()) {
         return false;
     }
     // 引用队头而不是 move 出去：FixedVector 的 move 仍是一次整条拷贝，
-    // 而适配器在 complete 之前不会让队头出队，槽位地址保持有效
+    // 而传输层在 complete 之前不会让队头出队，槽位地址保持有效
     auto &frame = tx_frames_.front();
     const auto length = std::min(max_length, frame.size());
     if (length == 0) {
         return false;
     }
-    direct_in_owned_ = true;
+    direct_in_owned_.store(true, std::memory_order_relaxed);
     source.memory = {frame.data(), length};
     source.length = length;
     source.complete = &RndisDataInterfaceHandler::direct_in_complete;
@@ -670,28 +672,30 @@ bool RndisDataInterfaceHandler::start_direct_out(std::uint8_t address, std::size
     return true;
 }
 
+void RndisDataInterfaceHandler::finalize_direct_in_locked() {
+    if (!direct_in_owned_.load(std::memory_order_acquire) ||
+        !direct_in_done_.load(std::memory_order_acquire)) {
+        return;
+    }
+    direct_in_owned_.store(false, std::memory_order_relaxed);
+    direct_in_done_.store(false, std::memory_order_relaxed);
+    if (direct_in_status_ != DIRECT_IO_NOT_CONSUMED) {
+        tx_frames_.pop_front();
+    }
+    // NOT_CONSUMED 时消息留在队头，on_in 会正常发出去
+}
+
 void RndisDataInterfaceHandler::direct_in_complete(void *context, std::size_t,
                                                    std::uint32_t status) noexcept {
     auto *self = static_cast<RndisDataInterfaceHandler *>(context);
-    bool notify = false;
-    {
-        std::lock_guard lock(self->mutex_);
-        if (!self->direct_in_owned_) {
-            // 重复完成或状态已由 on_in 清理：不能再释放一次
-            return;
-        }
-        if (status == DIRECT_IO_NOT_CONSUMED) {
-            // 适配器没法直连：消息留在队头，随后 on_in 会发出去
-            self->direct_in_owned_ = false;
-            return;
-        }
-        self->tx_frames_.pop_front();
-        self->direct_in_owned_ = false;
-        notify = self->connected_ && !self->tx_frames_.empty();
+    if (!self->direct_in_owned_.load(std::memory_order_acquire)) {
+        // 断连后迟到的完成：状态已由 on_disconnection 清理
+        return;
     }
-    if (notify) {
-        self->notify_in_ready(self->in_ep_);
-    }
+    // 完成路径不碰队列，也不抢锁：传输层随后会在同一任务里重新询问
+    // start_direct_in 或调用 on_in，由它们持锁统一出队
+    self->direct_in_status_ = status;
+    self->direct_in_done_.store(true, std::memory_order_release);
 }
 
 void RndisDataInterfaceHandler::direct_out_complete(void *context, std::size_t actual,
@@ -760,7 +764,7 @@ RndisDataInterfaceHandler::take_frame(std::uint32_t timeout_ms) {
     auto frame = std::move(rx_frames_.front());
     rx_frames_.pop_front();
     lock.unlock();
-    // 队列腾出空间：适配器之前因 can_receive 为 false 停掉了 OUT 请求，
+    // 队列腾出空间：传输层之前因 can_receive 为 false 停掉了 OUT 请求，
     // 必须通知它重试，否则队列排空一次后 OUT 会永久停住（USB 2.0 §8.5.1
     // 的 NAK 恢复语义）
     notify_out_ready(out_ep_);
@@ -821,7 +825,8 @@ void RndisDataInterfaceHandler::on_connection() {
     // 半条重组消息也不能拼进新流
     out_stream_buffer_.clear();
     tx_frames_.clear();
-    direct_in_owned_ = false;
+    direct_in_owned_.store(false, std::memory_order_relaxed);
+    direct_in_done_.store(false, std::memory_order_relaxed);
     rx_frames_.clear();
 }
 
@@ -831,8 +836,9 @@ void RndisDataInterfaceHandler::on_disconnection() {
         connected_ = false;
         out_stream_buffer_.clear();
         tx_frames_.clear();
-        // 适配器按契约先 complete 再通知断连；这里只是兜底释放
-        direct_in_owned_ = false;
+        // 传输层按契约先 complete 再通知断连；这里只是兜底释放
+        direct_in_owned_.store(false, std::memory_order_relaxed);
+        direct_in_done_.store(false, std::memory_order_relaxed);
         rx_frames_.clear();
     }
     // 唤醒等帧的线程：断开后它们必须能及时退出

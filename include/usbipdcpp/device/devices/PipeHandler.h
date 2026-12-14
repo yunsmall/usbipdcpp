@@ -56,9 +56,9 @@ struct PipeXfer {
 /**
  * @brief 接口/端点 recipient 标准请求的行为回调
  *
- * 设备核心默认处理标准请求；未设置的回调交给默认行为（GET_INTERFACE 回
+ * DeviceHandler 默认处理标准请求；未设置的回调交给默认行为（GET_INTERFACE 回
  * alt 0、SET_INTERFACE 接受定义里的 alt、端点 GET_STATUS 回 halt 位等）。
- * 回调运行在适配器控制请求上下文，必须快速返回。
+ * 回调运行在传输层控制请求上下文，必须快速返回。
  */
 struct PipeStandardRequestHandler {
     std::function<void(PipeDevice &pipe, std::uint16_t feature_selector, std::uint32_t *p_status)>
@@ -128,7 +128,7 @@ public:
     /**
      * @brief 设置非标准控制请求的同步处理回调
      *
-     * 回调运行在适配器控制请求上下文，必须快速返回。未设置时 OUT 控制请求
+     * 回调运行在传输层控制请求上下文，必须快速返回。未设置时 OUT 控制请求
      * 进入 read() 队列，IN 控制请求 STALL。
      */
     void set_control_handler(
@@ -138,7 +138,7 @@ public:
     /**
      * @brief 设置 OUT 数据的同步回调
      *
-     * 设置后 OUT 数据在适配器服务上下文直接交给回调，不再进入 read() 队列，
+     * 设置后 OUT 数据在传输层服务上下文直接交给回调，不再进入 read() 队列，
      * 适合回显、协议解析这类不需要业务线程的场景。回调必须快速返回且不得
      * 阻塞；data 只在回调期间有效，需要保留必须拷贝。必须在连接前设置。
      * @param handler 回调；空函数恢复 read() 队列行为
@@ -148,7 +148,7 @@ public:
 
     /**
      * @brief 设置接口/端点标准请求的行为回调
-     * @param handler 回调结构体；未设置的成员保持核心默认行为
+     * @param handler 回调结构体；未设置的成员保持 DeviceHandler 默认行为
      */
     void set_standard_request_handler(PipeStandardRequestHandler handler);
 
@@ -181,7 +181,7 @@ public:
     /**
      * @brief 非阻塞写 IN 端点：FIFO 没有空间时立即返回 0
      *
-     * 供同步 OUT 回调回显使用，避免在适配器回调里等待主机取走数据。
+     * 供同步 OUT 回调回显使用，避免在传输层回调里等待主机取走数据。
      * @param ep IN 端点地址（含方向位）
      * @param data 数据
      * @return 实际写入的字节数（可能小于 data.size()）
@@ -237,7 +237,7 @@ private:
     EndpointArray<ByteQueue<config::in_stream_scratch_bytes>> in_buffers_;
     EndpointArray<PipeInterfaceHandler *> endpoint_handlers_;
     /// OUT 方向的业务线程队列。零堆构建用固定环形槽位（出队不搬移数据），
-    /// 满时 can_receive 让适配器按 USB 2.0 §8.5.1 NAK/挂起 URB
+    /// 满时 can_receive 让传输层按 USB 2.0 §8.5.1 NAK/挂起 URB
     RuntimeRingQueue<PipeXfer, config::out_message_slots> out_queue_;
     std::vector<PipeInterfaceHandler *> handlers_;
     std::vector<std::shared_ptr<PipeInterfaceHandler>> owned_handlers_;
@@ -306,7 +306,7 @@ public:
     }
 
     /**
-     * @brief 业务线程取走 OUT 数据后叫醒适配器重试挂起的 OUT 请求
+     * @brief 业务线程取走 OUT 数据后叫醒传输层重试挂起的 OUT 请求
      * @param ep 端点地址
      */
     void notify_out_ready_for(std::uint8_t ep) {

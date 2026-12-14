@@ -17,8 +17,8 @@ namespace usbipdcpp {
  * （若有）追加到 iso_descriptors。IN 数据为零或完成不携带 transfer 时
  * 返回 0，不修改 out。
  *
- * 各传输后端（回环、raw-gadget 等）拿到完成消息后要自己把数据取出来发给
- * 主机，取数逻辑与本后端的线格式无关，因此放在核心库而不是某个传输里。
+ * 各传输层（回环、raw-gadget 等）拿到完成消息后要自己把数据取出来发给
+ * 主机，取数逻辑与本传输层的线格式无关，因此放在核心库而不是某个传输里。
  * @param completion 完成消息
  * @param out 输出 payload（追加写入）
  * @param iso_descriptors 可选输出等时描述符；不需要时传 nullptr

@@ -15,7 +15,7 @@ struct USBIPDCPP_CORE_API UsbInterface {
 
     /// USB 规范接口号（bInterfaceNumber），SET_INTERFACE 的 wIndex 用它匹配。
     /// 默认 0 与数组下标一致（虚拟设备接口从 0 连续编号）；
-    /// libusb 后端绑定真实设备时按配置描述符填充（跳号设备下标≠接口号）
+    /// libusb 主机侧绑定真实设备时按配置描述符填充（跳号设备下标≠接口号）
     std::uint8_t interface_number = 0;
 
     /// 当前 alternate setting。只由会话收包线程维护（SET_INTERFACE 处理）并在

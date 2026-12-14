@@ -140,7 +140,7 @@ private:
  * @brief UAC AudioStreaming 接口（麦克风方向，ISO IN）
  *
  * 每个等时包从 AudioSource 拉 PCM，应用 Feature Unit 的静音/音量后写入
- * 适配器缓冲。采样率通过类控制请求协商。
+ * 传输层缓冲。采样率通过类控制请求协商。
  *
  * AS 类描述符（General + Format Type I）必须出现在每个 alt，否则主机驱动在
  * alt 1 找不到格式描述符无法解析。ISO 数据端点需要 class-specific endpoint
@@ -357,7 +357,7 @@ private:
 
     std::vector<std::uint8_t> class_descriptor_;
     std::vector<std::uint8_t> endpoint_descriptor_;
-    /// 收流暂存：先拷贝再应用音量，避免修改适配器给的只读缓冲。
+    /// 收流暂存：先拷贝再应用音量，避免修改传输层给的只读缓冲。
     /// 等时传输不能反压（USB 2.0 §5.6.5），容量按单笔传输预算配置
     ByteAccumulator<config::transfer_payload_bytes> scratch_;
     bool streaming_ = false;

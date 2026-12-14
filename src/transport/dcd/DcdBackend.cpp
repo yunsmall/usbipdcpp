@@ -102,9 +102,6 @@ private:
 /// 一个已启用端点
 struct EndpointRuntime {
     UsbEndpoint endpoint;
-    /// 该端点所属的接口处理器；端点启用时缓存，避免每笔 OUT/IN 再按地址
-    /// 回查 DeviceHandler 的端点索引。端点关闭/alt 切换时随 runtime 一起更新。
-    device::VirtualInterfaceHandler *handler = nullptr;
     bool iso = false;
     bool halted = false;
     bool hw_in_flight = false;
@@ -202,6 +199,8 @@ private:
     DcdOps &ops_;
     DcdOptions options_;
     DcdCapabilities capabilities_{};
+    /// 平台是否接受直连内存；start() 时查询一次，传输路径不再每笔虚调用
+    bool direct_capable_ = false;
     EventQueue queue_;
 
     /// 已启用端点：按地址索引、只为实际端点构造 runtime
@@ -294,7 +293,7 @@ void DcdBackend::Impl::start(usbipdcpp::error_code &ec) {
     if (started_.load(std::memory_order_acquire)) {
         return;
     }
-    // 接口没有绑定 handler 时设备核心无效：启动直接失败，
+    // 接口没有绑定 handler 时 DeviceHandler 无效：启动直接失败，
     // 不能进入软连接后再让所有控制请求 STALL
     if (!core_.valid()) {
         ec = std::make_error_code(std::errc::invalid_argument);
@@ -307,6 +306,7 @@ void DcdBackend::Impl::start(usbipdcpp::error_code &ec) {
     bulk_close_done_ = false;
     stop_requested_.store(false, std::memory_order_release);
     capabilities_ = ops_.capabilities();
+    direct_capable_ = ops_.supports_direct_memory();
     runtimes_.clear();
     control_buffer_.clear();
     // 控制传输的数据阶段缓冲在这里一次性预留：wLength 每次都可能不同，
@@ -342,7 +342,7 @@ void DcdBackend::Impl::stop() {
     if (!started_.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    // 先让核心关闭已启用端点（会触发 endpoint_disabled 关硬件），再兜底。
+    // 先让 DeviceHandler 关闭已启用端点（会触发 endpoint_disabled 关硬件），再兜底。
     // 直连必须在这之前 complete：总线复位会通知设备类断连并清理缓冲
     abort_all_direct_io();
     core_.bus_reset();
@@ -557,7 +557,6 @@ void DcdBackend::Impl::enable_endpoint(const device::EndpointInfo &info) {
 
     EndpointRuntime runtime;
     runtime.endpoint = info.endpoint;
-    runtime.handler = info.handler;
     runtime.iso = (info.endpoint.attributes & 0x03) == static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
 
     std::uint32_t needed = info.endpoint.max_packet_size;
@@ -613,7 +612,7 @@ void DcdBackend::Impl::disable_endpoint(const device::EndpointInfo &info) {
         ops_.ep_close(info.endpoint.address);
     }
     else if (!bulk_close_done_) {
-        // 控制器不支持单端点关闭时只能整组关闭：核心在配置/alt 切换时会
+        // 控制器不支持单端点关闭时只能整组关闭：DeviceHandler在配置/alt 切换时会
         // 逐个回调禁用，整组关闭只做一次，避免把同一轮里的后续端点重复关
         ops_.ep_close_all();
         bulk_close_done_ = true;
@@ -630,7 +629,7 @@ void DcdBackend::Impl::disable_all_endpoints() {
         }
     }
     else if (!runtimes_.empty()) {
-        // 端点仍在本后端手里才需要关；核心的禁用回调可能已经整组关过
+        // 端点仍在本传输层手里才需要关；DeviceHandler 的禁用回调可能已经整组关过
         ops_.ep_close_all();
     }
     bulk_close_done_ = false;
@@ -643,9 +642,10 @@ bool DcdBackend::Impl::send_xfer(std::uint8_t address, std::uint8_t *buffer, std
 }
 
 bool DcdBackend::Impl::try_direct_in(EndpointRuntime &runtime, std::size_t request_length) {
-    if (!ops_.supports_direct_memory()) {
+    if (!direct_capable_) {
         return false;
     }
+    // 传输层只调用 DeviceHandler；端点查找在 DeviceHandler 内部是下标表，O(1)
     device::DirectIoSource source{};
     if (!core_.start_direct_in(runtime.endpoint.address, request_length, source)) {
         return false;
@@ -675,7 +675,7 @@ bool DcdBackend::Impl::try_direct_in(EndpointRuntime &runtime, std::size_t reque
 }
 
 bool DcdBackend::Impl::try_direct_out(EndpointRuntime &runtime) {
-    if (!ops_.supports_direct_memory()) {
+    if (!direct_capable_) {
         return false;
     }
     const auto requested = static_cast<std::uint16_t>(runtime.buffer.size());
@@ -788,17 +788,8 @@ void DcdBackend::Impl::issue_in(EndpointRuntime &runtime) {
         if (try_direct_in(runtime, request_length)) {
             return;
         }
-        // 与 OUT 一样直接用端点启用时缓存的 handler，避免每笔 IN 再回查
-        // 端点表（DeviceHandler::read_in 的 find_endpoint 在大传输里可见）
-        if (runtime.handler == nullptr) {
-            return;
-        }
-        const auto result = runtime.handler->on_in(
+        const auto result = core_.read_in(
                 address, std::span<std::uint8_t>(runtime.buffer.data(), request_length));
-        if (result.status == device::InStatus::Data && result.length > request_length) {
-            // handler 报告超过请求长度属于契约错误，按无数据处理
-            return;
-        }
         if (result.status == device::InStatus::NoData) {
             return;
         }
@@ -806,7 +797,7 @@ void DcdBackend::Impl::issue_in(EndpointRuntime &runtime) {
             length = 0;
         }
         else {
-            length = std::min(result.length, request_length);
+            length = result.length;
             runtime.zlp_pending = result.zero_packet &&
                                   (length % runtime.endpoint.max_packet_size == 0);
         }
@@ -839,8 +830,7 @@ void DcdBackend::Impl::issue_out(EndpointRuntime &runtime) {
         return;
     }
     if (!runtime.iso &&
-        (runtime.handler == nullptr ||
-         !runtime.handler->can_receive(runtime.endpoint.address, runtime.buffer.size()))) {
+        !core_.can_receive(runtime.endpoint.address, runtime.buffer.size())) {
         return;
     }
     const auto length = runtime.iso ? runtime.endpoint.max_packet_size
@@ -927,9 +917,9 @@ void DcdBackend::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t 
         }
         else {
             // 直连时设备类已经直接收到数据（complete 回调里提交）；
-            // 普通路径才需要把端点缓冲交给 on_out
-            if (!direct_out && runtime->handler != nullptr) {
-                runtime->handler->on_out(
+            // 普通路径才需要把端点缓冲交给 DeviceHandler
+            if (!direct_out) {
+                core_.write_out(
                         address,
                         std::span<const std::uint8_t>(runtime->buffer.data(), actual_length));
             }

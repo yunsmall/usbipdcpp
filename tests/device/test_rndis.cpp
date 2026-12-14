@@ -627,8 +627,8 @@ TEST(Rndis, OutRxMaxPendingDropsOldest) {
 }
 
 TEST(Rndis, TakingFrameNotifiesOutReady) {
-    // 适配器在 can_receive 为 false 时会停止提交 OUT；设备类取走帧后必须
-    // 通知适配器重试，否则队列排空一次后 OUT 会永久停住
+    // 传输层在 can_receive 为 false 时会停止提交 OUT；设备类取走帧后必须
+    // 通知传输层重试，否则队列排空一次后 OUT 会永久停住
     UsbDevice device = RndisFixture::make_device(UsbSpeed::High);
     RndisCommunicationInterfaceHandler communication{device.interfaces[0],
                                                      {0x02, 0x11, 0x22, 0x33, 0x44, 0x55},
@@ -723,7 +723,7 @@ TEST(RndisFunction, BuilderConfiguresMsOsCompatibleId) {
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFunctionSubClass, 0x06);
 
-    // Windows rndismp 按这两个值匹配；走真实 vendor 请求验证下发到了核心
+    // Windows rndismp 按这两个值匹配；走真实 vendor 请求验证下发到了 DeviceHandler
     const SetupPacket get_compat_id{
             .request_type = 0xC0,
             .request = MS_OS_DEFAULT_VENDOR_CODE,

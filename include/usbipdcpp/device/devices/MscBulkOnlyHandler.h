@@ -30,24 +30,24 @@ namespace usbipdcpp::device {
  *
  * 类请求：GetMaxLUN 返回 0（BOT 1.0 §3.2，单 LUN 设备；STALL 也允许，
  * 但 Windows 更偏好 0），Bulk-Only Reset 复位状态机并保留 bulk 端点的
- * toggle/STALL（§3.1）。端点 feature/status 交给设备核心的 ENDPOINT_HALT
+ * toggle/STALL（§3.1）。端点 feature/status 交给 DeviceHandler 的 ENDPOINT_HALT
  * 状态机（USB 2.0 §9.4.5）；SET/GET_INTERFACE 拒绝不存在的 alt
  * （USB 2.0 §9.4.10）。
  *
  * 主机在 SET_CONFIGURATION 后可能预先挂一条 Bulk IN 请求。BOT 在 Idle 状态
  * 没有可发的数据，on_in() 返回 NoData；当 OUT 方向解析出需要回数据的命令时，
- * 通过 notify_in_ready() 叫醒适配器，而不是 STALL（会被主机当成端点 halt）。
+ * 通过 notify_in_ready() 叫醒传输层，而不是 STALL（会被主机当成端点 halt）。
  *
  * 直接 I/O：READ 走 StorageBackend::get_direct_buffer() 返回的映射内存时，
- * start_direct_in() 可以把这段内存直接交给支持 sendfile/splice 的适配器；
- * WRITE 同理。适配器不支持时回退 on_in()/on_out()，两条路径语义一致。
+ * start_direct_in() 可以把这段内存直接交给支持 sendfile/splice 的传输层；
+ * WRITE 同理。传输层不支持时回退 on_in()/on_out()，两条路径语义一致。
  */
 class USBIPDCPP_DEVICE_API MscBulkOnlyHandler : public VirtualInterfaceHandler {
 public:
     /**
      * @brief 构造 MSC 处理器
      * @param handle_interface 本处理器负责的接口（Bulk IN/OUT 端点地址取自它）
-     * @param backend 块存储后端
+     * @param backend `StorageBackend`
      * @param config INQUIRY/VPD 标识字符串，空字段使用默认值
      * @param read_only 只读模式，WRITE/UNMAP/WRITE SAME 回写保护错误
      */
@@ -69,7 +69,7 @@ public:
 
     /**
      * @brief 获取块存储后端
-     * @return 后端指针，生命周期与处理器相同
+     * @return `StorageBackend` 指针，生命周期与处理器相同
      */
     [[nodiscard]] StorageBackend *get_backend() const noexcept {
         return backend_.get();

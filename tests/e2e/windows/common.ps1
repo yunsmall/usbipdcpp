@@ -1,6 +1,6 @@
 # Windows 端 e2e 公共函数
 #
-# 核心约束：attach 之后必须先 `usbip detach` 并确认端口消失，才允许停止服务器。
+# 关键约束：attach 之后必须先 `usbip detach` 并确认端口消失，才允许停止服务器。
 # 直接断 socket（杀服务器/断网）会让 usbip-win2 驱动处于异常状态，极易蓝屏。
 
 Set-StrictMode -Version Latest

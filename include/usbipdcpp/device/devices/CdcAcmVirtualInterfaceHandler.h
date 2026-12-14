@@ -129,7 +129,7 @@ private:
  * @brief CDC ACM 数据接口处理器
  *
  * bulk IN 发送队列 + bulk OUT 接收队列。send_data()/take_out() 提供
- * 阻塞/非阻塞 API；OUT 队列满时 can_receive() 返回 false，由适配器 NAK。
+ * 阻塞/非阻塞 API；OUT 队列满时 can_receive() 返回 false，由传输层 NAK。
  * 接口类为 CDC Data（0x0A），通信/数据接口用 Union 功能描述符关联
  * （CDC 1.2 §5.2.3.2 Table 6）。
  */
@@ -298,7 +298,7 @@ private:
     ByteQueue<config::in_stream_scratch_bytes> tx_;
     /// 主机发来的字节流（OUT 方向）。CDC 1.2 §3.4.2：数据接口不定义流格式，
     /// 总是字节流；零堆构建用固定容量环形缓冲，满时 can_receive 返回 false
-    /// 让适配器按 USB 2.0 §8.5.1 以 NAK/挂起 URB 反压，不会截断数据
+    /// 让传输层按 USB 2.0 §8.5.1 以 NAK/挂起 URB 反压，不会截断数据
     ByteQueue<config::out_stream_bytes> rx_;
     /// 发送 FIFO 容量与水印：超过高水位让 can_receive 背压，降到低水位恢复
     std::size_t tx_capacity_ = 64 * 1024;
