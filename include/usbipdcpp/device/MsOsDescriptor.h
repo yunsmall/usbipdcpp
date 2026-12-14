@@ -8,8 +8,9 @@
 #include <vector>
 
 #include "usbipdcpp/core/constant.h"
-#include "usbipdcpp/device/MsOsConstants.h"
 #include "usbipdcpp/device/EndpointTypes.h"
+#include "usbipdcpp/device/MsOsConstants.h"
+#include "usbipdcpp/device/OsDescriptorProvider.h"
 
 namespace usbipdcpp::device {
 
@@ -54,7 +55,7 @@ public:
      * @brief 字符串索引 0xEE 的签名串
      * @param index 字符串索引
      * @param out 输出缓冲
-     * @return 写入字节数；0 表示不是 MS OS 字符串
+     * @return 完整描述符长度（out 不够时只写前缀）；0 表示不是 MS OS 字符串
      */
     [[nodiscard]] std::size_t special_string(std::uint8_t index, std::span<std::uint8_t> out) const {
         // 只对字符串索引 0xEE 提供 MS OS 签名串（Windows 枚举设备时的标准
@@ -63,17 +64,17 @@ public:
         if (index != MS_OS_STRING_INDEX || !enabled()) {
             return 0;
         }
-        std::vector<std::uint8_t> descriptor;
         MsOsStringDesc string{};
         string.b_length = static_cast<std::uint8_t>(sizeof(MsOsStringDesc));
         string.b_descriptor_type = static_cast<std::uint8_t>(DescriptorType::String);
         std::memcpy(string.qw_signature.data(), MS_OS_SIGNATURE_UTF16LE.data(), MS_OS_SIGNATURE_UTF16LE.size());
         string.b_ms_vendor_code = vendor_code_;
         string.b_pad = 0;
-        string.append_to(descriptor);
-        const auto length = std::min(out.size(), descriptor.size());
-        std::copy_n(descriptor.begin(), length, out.begin());
-        return length;
+        const auto length = std::min(out.size(), sizeof(string));
+        if (length != 0) {
+            std::memcpy(out.data(), &string, length);
+        }
+        return sizeof(string);
     }
 
     /**
@@ -95,12 +96,11 @@ public:
             setup.index != MS_OS_COMPAT_ID_WINDEX || (setup.value & 0xFF) != 0) {
             return false;
         }
-        std::vector<std::uint8_t> descriptor;
         // 响应 40 字节 = 16 字节头 + 24 字节功能节（对齐 composite.c
         // fill_ext_compat：dwLength=40、bcdVersion=0x0100、bCount=1、
         // 功能节 reserved1=0x01、接口号 0）。Windows 按此节的
         // CompatibleID 加载对应内置驱动（RNDIS → rndismp）
-        MsOsCompatIdHeader{40, 0x0100, MS_OS_COMPAT_ID_WINDEX, 1, {0, 0, 0, 0, 0, 0, 0}}.append_to(descriptor);
+        MsOsCompatIdHeader header{40, 0x0100, MS_OS_COMPAT_ID_WINDEX, 1, {0, 0, 0, 0, 0, 0, 0}};
         MsOsCompatIdSection section{};
         section.b_first_interface = 0;
         section.reserved1 = 0x01;
@@ -110,9 +110,13 @@ public:
                     std::min<std::size_t>(compatible_id_.size(), sizeof(section.compatible_id)));
         std::memcpy(section.sub_compatible_id.data(), sub_compatible_id_.data(),
                     std::min<std::size_t>(sub_compatible_id_.size(), sizeof(section.sub_compatible_id)));
-        section.append_to(descriptor);
-        const auto length = std::min(in_buffer.size(), descriptor.size());
-        std::copy_n(descriptor.begin(), length, in_buffer.begin());
+        std::uint8_t descriptor[sizeof(header) + sizeof(section)];
+        std::memcpy(descriptor, &header, sizeof(header));
+        std::memcpy(descriptor + sizeof(header), &section, sizeof(section));
+        const auto length = std::min(in_buffer.size(), sizeof(descriptor));
+        if (length != 0) {
+            std::memcpy(in_buffer.data(), descriptor, length);
+        }
         result = ControlResult::data_in(length);
         return true;
     }
@@ -121,6 +125,48 @@ private:
     std::string compatible_id_;
     std::string sub_compatible_id_;
     std::uint8_t vendor_code_ = MS_OS_DEFAULT_VENDOR_CODE;
+};
+
+/**
+ * @brief MS OS 描述符提供者
+ *
+ * 把 MsOsDescriptor 接到通用的 OsDescriptorProvider 接口上；设备核心不再
+ * 特判 Microsoft 的字符串索引和厂商请求。
+ */
+class USBIPDCPP_DEVICE_API MsOsDescriptorProvider final : public OsDescriptorProvider {
+public:
+    explicit MsOsDescriptorProvider(MsOsDescriptor descriptor) : descriptor_(std::move(descriptor)) {
+    }
+
+    [[nodiscard]] bool claims_special_string(std::uint8_t index) const override {
+        return descriptor_.enabled() && index == MS_OS_STRING_INDEX;
+    }
+
+    [[nodiscard]] std::size_t special_string(std::uint8_t index,
+                                             std::span<std::uint8_t> out) const override {
+        return descriptor_.special_string(index, out);
+    }
+
+    [[nodiscard]] bool claims_control(const SetupPacket &setup) const override {
+        constexpr std::uint8_t compat_request_type =
+                static_cast<std::uint8_t>(RequestType::Vendor) |
+                static_cast<std::uint8_t>(RequestRecipient::Device) | 0x80u;
+        return descriptor_.enabled() && setup.request_type == compat_request_type &&
+               setup.request == descriptor_.vendor_code() && setup.index == MS_OS_COMPAT_ID_WINDEX &&
+               (setup.value & 0xFF) == 0;
+    }
+
+    [[nodiscard]] bool control(const SetupPacket &setup, std::span<std::uint8_t> in_buffer,
+                               ControlResult &result) const override {
+        return descriptor_.control(setup, in_buffer, result);
+    }
+
+    [[nodiscard]] const MsOsDescriptor &descriptor() const noexcept {
+        return descriptor_;
+    }
+
+private:
+    MsOsDescriptor descriptor_;
 };
 
 } // namespace usbipdcpp::device

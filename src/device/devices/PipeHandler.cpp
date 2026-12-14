@@ -467,7 +467,7 @@ std::size_t PipeInterfaceHandler::copy_class_specific_descriptor(std::span<std::
     std::lock_guard lock(pipe_->mutex_);
     const auto length = std::min(out.size(), pipe_->class_descriptor_.size());
     std::copy_n(pipe_->class_descriptor_.begin(), length, out.begin());
-    return length;
+    return pipe_->class_descriptor_.size();
 }
 
 std::size_t PipeInterfaceHandler::class_specific_descriptor_data(std::uint8_t type, std::uint8_t index,

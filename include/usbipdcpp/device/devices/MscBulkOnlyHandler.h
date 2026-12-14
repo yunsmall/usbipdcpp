@@ -11,6 +11,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/device/DeviceQueues.h"
 #include "usbipdcpp/device/MscConstants.h"
+#include "usbipdcpp/device/devices/MscTransferOperator.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
@@ -87,6 +88,15 @@ public:
 
     bool start_direct_in(std::uint8_t address, std::size_t max_length, DirectIoSource &source) override;
     bool start_direct_out(std::uint8_t address, std::size_t length, DirectIoSink &sink) override;
+
+    /**
+     * @brief 返回 MSC 专用操作器
+     *
+     * BOT 的 CBW/数据/CSW 需要直接读写存储后端，通用缓冲操作器无法表达；
+     * 操作器由本 handler 持有，调用方只绑 handler，不需要知道它。
+     * @return MSC 传输操作器
+     */
+    [[nodiscard]] TransferOperator *get_transfer_operator() override;
 
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                              std::span<std::uint8_t> in_buffer) override;
@@ -178,6 +188,9 @@ private:
     void fail_staging_locked();
 
     std::unique_ptr<StorageBackend> backend_;
+    /// MSC 端点的专用操作器。构造时只记录 this，不访问其他成员，因此可以早于
+    /// 其余成员初始化
+    MscTransferOperator transfer_operator_;
     bool read_only_ = false;
     MscConfig config_;
     std::uint8_t in_ep_ = 0;

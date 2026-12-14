@@ -13,7 +13,7 @@ using namespace usbipdcpp::device;
 
 namespace {
 
-std::size_t copy_descriptor(std::span<const std::uint8_t> descriptor, std::span<std::uint8_t> out) {
+std::size_t copy_prefix(std::span<const std::uint8_t> descriptor, std::span<std::uint8_t> out) {
     const auto length = std::min(out.size(), descriptor.size());
     std::copy_n(descriptor.begin(), length, out.begin());
     return length;
@@ -109,14 +109,16 @@ std::size_t UvcVideoControlHandler::copy_class_specific_descriptor(std::span<std
     // 主机用标准 GET_DESCRIPTOR(CS_INTERFACE=0x24) 单独读取类描述符时，
     // 设备核心会经 class_specific_descriptor_data() 回到这里
     std::lock_guard lock(mutex_);
-    return copy_descriptor(class_descriptor_, out);
+    (void) copy_prefix(class_descriptor_, out);
+    return class_descriptor_.size();
 }
 
 std::size_t UvcVideoControlHandler::copy_class_specific_endpoint_descriptor(
         const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const {
     if ((endpoint.attributes & 0x03) == static_cast<std::uint8_t>(EndpointAttributes::Interrupt)) {
         std::lock_guard lock(mutex_);
-        return copy_descriptor(endpoint_descriptor_, out);
+        (void) copy_prefix(endpoint_descriptor_, out);
+        return endpoint_descriptor_.size();
     }
     return 0;
 }
@@ -142,7 +144,7 @@ InResult UvcVideoControlHandler::on_in(std::uint8_t address, std::span<std::uint
     if (pending_status_.empty()) {
         return InResult::no_data();
     }
-    const auto length = copy_descriptor(pending_status_.data(), buffer);
+    const auto length = copy_prefix(pending_status_.data(), buffer);
     pending_status_.clear();
     return InResult::data(length);
 }
@@ -517,7 +519,8 @@ std::size_t UvcVideoStreamingHandler::copy_class_specific_descriptor(std::span<s
     // 主机用 GET_DESCRIPTOR(CS_INTERFACE) 单独读取 VS 描述符时，设备核心
     // 经 class_specific_descriptor_data() 回到这里
     std::lock_guard lock(stream_mutex_);
-    return copy_descriptor(class_descriptor_, out);
+    (void) copy_prefix(class_descriptor_, out);
+    return class_descriptor_.size();
 }
 
 std::error_code UvcVideoStreamingHandler::register_strings(StringPool &pool) {
@@ -624,7 +627,7 @@ ControlResult UvcVideoStreamingHandler::on_control(const SetupPacket &setup,
             }
         }
         const auto response = control.serialize();
-        const auto length = copy_descriptor(response, in_buffer);
+        const auto length = copy_prefix(response, in_buffer);
         return length > 0 ? ControlResult::data_in(length) : ControlResult::stall();
     }
 

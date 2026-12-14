@@ -37,9 +37,8 @@ EcmCommunicationInterfaceHandler::EcmCommunicationInterfaceHandler(UsbInterface 
     notifications_.set_capacity(max_pending_notifications);
 }
 
-std::size_t EcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+void EcmCommunicationInterfaceHandler::rebuild_class_descriptor_locked() {
     // Header + Union + Ethernet Networking（对齐内核 f_ecm.c 的 ecm_*_descriptor）
-    std::lock_guard lock(mutex_);
     class_descriptor_.clear();
     CdcHeaderFunctionalDesc{0x05, CS_INTERFACE, 0x00, 0x0110 /* bcdCDC: 1.10 */}.append_to(
             class_descriptor_);
@@ -59,9 +58,21 @@ std::size_t EcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std
                               0, // wNumberMCFilters
                               0} // bNumberPowerFilters
             .append_to(class_descriptor_);
+}
+
+std::size_t EcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+    std::lock_guard lock(mutex_);
     const auto length = std::min(out.size(), class_descriptor_.size());
     std::copy_n(class_descriptor_.begin(), length, out.begin());
-    return length;
+    return class_descriptor_.size();
+}
+
+std::error_code EcmCommunicationInterfaceHandler::on_setup_interface_handlers() {
+    {
+        std::lock_guard lock(mutex_);
+        rebuild_class_descriptor_locked();
+    }
+    return VirtualInterfaceHandler::on_setup_interface_handlers();
 }
 
 UsbInterface EcmCommunicationInterfaceHandler::make_interface(std::uint8_t interrupt_in_ep) {

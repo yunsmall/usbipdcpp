@@ -35,7 +35,8 @@ struct MsOsStringDesc {
     std::uint8_t b_ms_vendor_code; // Compatible ID 请求的请求号
     std::uint8_t b_pad; // 0
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, b_length, b_descriptor_type, qw_signature, b_ms_vendor_code, b_pad);
     }
 };
@@ -49,7 +50,8 @@ struct MsOsCompatIdHeader {
     std::uint8_t b_count; // 功能节数量
     std::array<std::uint8_t, 7> reserved;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, dw_length, bcd_version, w_index, b_count, reserved);
     }
 };
@@ -63,7 +65,8 @@ struct MsOsCompatIdSection {
     std::array<std::uint8_t, 8> sub_compatible_id; // 全 0
     std::array<std::uint8_t, 6> reserved2; // 全 0
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, b_first_interface, reserved1, compatible_id, sub_compatible_id, reserved2);
     }
 };

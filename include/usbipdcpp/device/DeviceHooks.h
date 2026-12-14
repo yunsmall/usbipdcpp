@@ -4,6 +4,10 @@
 
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
+namespace usbipdcpp {
+class TransferOperator;
+}
+
 namespace usbipdcpp::device {
 
 /**
@@ -27,6 +31,8 @@ struct DeviceHooks {
     void (*endpoint_disabled)(void *context, const EndpointInfo &info) noexcept = nullptr;
     /// 总线复位/断开；后端据此清理硬件状态
     void (*bus_reset)(void *context) noexcept = nullptr;
+    /// 装配阶段为端点分配了传输操作器；只有 URB 传输桥会安装这个钩子
+    void (*endpoint_operator)(void *context, std::uint8_t address, TransferOperator *op) noexcept = nullptr;
 };
 
 } // namespace usbipdcpp::device

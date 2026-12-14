@@ -91,50 +91,68 @@ template<typename Container, typename... Args>
     requires((std::unsigned_integral<std::remove_cvref_t<Args>> || supported_data_type<std::remove_cvref_t<Args>>) &&
              ...)
 bool append_le(Container &vec, Args... args) {
-    // 预计算总大小
-    std::size_t total_size = 0;
-    auto calc_size = [&](const auto &arg) {
-        using RawType = std::remove_cvref_t<decltype(arg)>;
-        if constexpr (supported_data_type<RawType>) {
-            total_size += std::size(arg);
-        }
-        else {
-            total_size += sizeof(RawType);
-        }
-    };
-    (calc_size(args), ...);
-
-    // 固定容量容器先检查，避免 resize 静默截断
-    if (total_size > container_capacity_limit<Container>() - vec.size()) {
-        return false;
+    // 描述符写入器直接按“已写/需要写”计数，不持有可扩容缓冲；它提供
+    // append_bytes()，由写入器决定能落盘多少、并记录完整长度
+    if constexpr (requires { vec.append_bytes(static_cast<const void *>(nullptr), std::size_t{0}); }) {
+        auto process = [&](const auto &arg) {
+            using RawType = std::remove_cvref_t<decltype(arg)>;
+            if constexpr (supported_data_type<RawType>) {
+                vec.append_bytes(arg.data(), std::size(arg));
+            }
+            else {
+                const RawType le_value = htole(arg);
+                vec.append_bytes(&le_value, sizeof(RawType));
+            }
+        };
+        (process(args), ...);
+        return true;
     }
+    else {
+        // 预计算总大小
+        std::size_t total_size = 0;
+        auto calc_size = [&](const auto &arg) {
+            using RawType = std::remove_cvref_t<decltype(arg)>;
+            if constexpr (supported_data_type<RawType>) {
+                total_size += std::size(arg);
+            }
+            else {
+                total_size += sizeof(RawType);
+            }
+        };
+        (calc_size(args), ...);
 
-    // 一次扩容到位
-    std::size_t offset = vec.size();
-    vec.resize(vec.size() + total_size);
+        // 固定容量容器先检查，避免 resize 静默截断
+        if (total_size > container_capacity_limit<Container>() - vec.size()) {
+            return false;
+        }
 
-    // 按 offset 依次写入
-    auto process = [&](const auto &arg) {
-        using RawType = std::remove_cvref_t<decltype(arg)>;
-        if constexpr (supported_data_type<RawType>) {
-            std::memcpy(vec.data() + offset, arg.data(), std::size(arg));
-            offset += std::size(arg);
-        }
-        else {
-            const RawType le_value = htole(arg);
-            std::memcpy(vec.data() + offset, &le_value, sizeof(RawType));
-            offset += sizeof(RawType);
-        }
-    };
-    (process(args), ...);
-    return true;
+        // 一次扩容到位
+        std::size_t offset = vec.size();
+        vec.resize(vec.size() + total_size);
+
+        // 按 offset 依次写入
+        auto process = [&](const auto &arg) {
+            using RawType = std::remove_cvref_t<decltype(arg)>;
+            if constexpr (supported_data_type<RawType>) {
+                std::memcpy(vec.data() + offset, arg.data(), std::size(arg));
+                offset += std::size(arg);
+            }
+            else {
+                const RawType le_value = htole(arg);
+                std::memcpy(vec.data() + offset, &le_value, sizeof(RawType));
+                offset += sizeof(RawType);
+            }
+        };
+        (process(args), ...);
+        return true;
+    }
 }
 
-/// 兼容旧调用点：std::vector 上的小端追加
-template<typename... Args>
+/// 兼容旧调用点：任意容器上的小端追加
+template<typename Container, typename... Args>
     requires((std::unsigned_integral<std::remove_cvref_t<Args>> || supported_data_type<std::remove_cvref_t<Args>>) &&
              ...)
-void vector_append_to_le(data_type &vec, Args... args) {
+void vector_append_to_le(Container &vec, Args... args) {
     (void) append_le(vec, args...);
 }
 }

@@ -143,10 +143,9 @@ std::optional<IadDesc> RndisCommunicationInterfaceHandler::interface_association
     return IadDesc::make(2, static_cast<std::uint8_t>(ClassCode::CDC), 0x02, 0xFF);
 }
 
-std::size_t RndisCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+void RndisCommunicationInterfaceHandler::rebuild_class_descriptor_locked() {
     // Header + CallManagement + ACM + Union（对齐内核 f_rndis.c 的
     // rndis_control_intf 描述符组合）
-    std::lock_guard lock(mutex_);
     const auto data_interface = data_handler_ != nullptr
                                         ? static_cast<std::uint8_t>(data_handler_->get_interface().interface_number)
                                         : data_interface_number_;
@@ -161,9 +160,21 @@ std::size_t RndisCommunicationInterfaceHandler::copy_class_specific_descriptor(s
     // 里通信接口不一定从 0 起，必须从关联 handler 取实际接口号。
     CdcUnionFunctionalDesc{0x05, CS_INTERFACE, 0x06, interface_number(), data_interface}.append_to(
             class_descriptor_);
+}
+
+std::size_t RndisCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+    std::lock_guard lock(mutex_);
     const auto length = std::min(out.size(), class_descriptor_.size());
     std::copy_n(class_descriptor_.begin(), length, out.begin());
-    return length;
+    return class_descriptor_.size();
+}
+
+std::error_code RndisCommunicationInterfaceHandler::on_setup_interface_handlers() {
+    {
+        std::lock_guard lock(mutex_);
+        rebuild_class_descriptor_locked();
+    }
+    return VirtualInterfaceHandler::on_setup_interface_handlers();
 }
 
 InResult RndisCommunicationInterfaceHandler::on_in(std::uint8_t address, std::span<std::uint8_t> buffer) {

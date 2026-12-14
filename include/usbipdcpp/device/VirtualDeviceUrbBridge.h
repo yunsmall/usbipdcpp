@@ -57,17 +57,6 @@ public:
     }
 
     /**
-     * @brief 为某个端点安装专用传输算子
-     *
-     * 需要零拷贝、固定缓冲等特殊数据路径的端点（如 MSC 的 Bulk 端点）
-     * 通过这里接入；未注册的端点仍走通用缓冲。必须在会话建立前调用。
-     * @param ep 端点地址（含方向位）
-     * @param op 端点算子，生命周期由调用方保证覆盖桥
-     * @return 成功返回空；端点冲突时返回错误
-     */
-    [[nodiscard]] std::error_code register_endpoint_operator(std::uint8_t ep, TransferOperator *op);
-
-    /**
      * @brief 安装软件节拍的唤醒驱动
      *
      * 没有硬件帧时钟的传输（USB/IP、usbredir、loopback）用软件节拍服务等时
@@ -131,6 +120,7 @@ private:
     static void in_ready_cb(void *context, std::uint8_t address) noexcept;
     static void out_ready_cb(void *context, std::uint8_t address) noexcept;
     static void control_ready_cb(void *context) noexcept;
+    static void endpoint_operator_cb(void *context, std::uint8_t address, TransferOperator *op) noexcept;
 
     void on_in_ready(std::uint8_t address);
     void on_out_ready(std::uint8_t address);

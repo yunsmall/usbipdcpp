@@ -25,7 +25,7 @@ struct CdcAcmEndpointConfig {
  * @brief CDC ACM 串口功能（通信接口 + 数据接口）
  *
  * 接口模板、handler 创建、互相关联和 IAD 都由本类完成；用户只需要把功能
- * 交给 VirtualDeviceBuilder，或通过 CdcAcmDeviceHelper 装到已有设备上。
+ * 交给 VirtualDeviceBuilder，或用 attach_function 装到已有设备上。
  * 需要自定义 handler 时派生并重写 create_*_handler。
  */
 class USBIPDCPP_DEVICE_API CdcAcmFunction : public VirtualFunction {

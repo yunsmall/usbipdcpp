@@ -95,6 +95,7 @@ public:
 
     [[nodiscard]] std::optional<IadDesc> interface_association() const override;
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
     [[nodiscard]] std::optional<MsOsDescriptor> required_ms_os_descriptor() const override {
         return MsOsDescriptor{MS_OS_COMPATIBLE_ID, MS_OS_SUB_COMPATIBLE_ID};
     }
@@ -106,6 +107,8 @@ public:
     void on_disconnection() override;
 
 private:
+    /// 装配阶段构建一次类描述符，枚举期间只读，避免主机请求时分配
+    void rebuild_class_descriptor_locked();
     /// 一条 RNDIS 控制响应（零堆构建固定容量，普通构建动态增长）
     using RndisResponse = typename MessageQueue<config::in_message_slots, config::in_message_bytes>::Message;
 

@@ -14,7 +14,7 @@ namespace usbipdcpp::device {
 class MscBulkOnlyHandler;
 
 /**
- * @brief MSC 零拷贝传输算子
+ * @brief MSC 零拷贝传输操作器
  *
  * 存储设备的数据面有两段可以直接绕开中间缓冲：
  * - IN：设备类从存储后端拿到 mmap 内存，绑定到 transfer 后由传输层
@@ -22,15 +22,15 @@ class MscBulkOnlyHandler;
  * - OUT：传输层在 socket 上直接收进 mmap（splice）或设备类指定的目标，
  *   不再经过 transfer 缓冲。
  *
- * 本算子只负责把这两条路径接到 MscBulkOnlyHandler 的端点上；普通 CBW、
- * CSW 和不适用的平台仍走 TransferOperator 的默认缓冲路径。一个算子只服务
+ * 本操作器只负责把这两条路径接到 MscBulkOnlyHandler 的端点上；普通 CBW、
+ * CSW 和不适用的平台仍走 TransferOperator 的默认缓冲路径。一个操作器只服务
  * 一台 MSC 设备。
  */
 class USBIPDCPP_DEVICE_API MscTransferOperator final : public TransferOperator {
 public:
     /**
-     * @brief 构造算子
-     * @param handler 目标 MSC 设备类，生命周期必须覆盖算子
+     * @brief 构造操作器
+     * @param handler 目标 MSC 设备类，生命周期必须覆盖操作器
      */
     explicit MscTransferOperator(MscBulkOnlyHandler *handler);
 

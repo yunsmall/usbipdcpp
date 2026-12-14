@@ -35,8 +35,8 @@ std::string pad_ascii(std::string value, std::size_t width) {
 MscBulkOnlyHandler::MscBulkOnlyHandler(UsbInterface &handle_interface,
                                        std::unique_ptr<StorageBackend> backend, MscConfig config,
                                        bool read_only) :
-    VirtualInterfaceHandler(handle_interface), backend_(std::move(backend)), read_only_(read_only),
-    config_(std::move(config)), in_ep_(handle_interface.endpoints.front()[0].address),
+    VirtualInterfaceHandler(handle_interface), backend_(std::move(backend)), transfer_operator_(this),
+    read_only_(read_only), config_(std::move(config)), in_ep_(handle_interface.endpoints.front()[0].address),
     out_ep_(handle_interface.endpoints.front()[1].address) {
     if (config_.vendor.empty()) {
         // 默认设备字符串：USB 存储的 INQUIRY 厂商/型号是设备身份，
@@ -84,6 +84,10 @@ UsbInterface MscBulkOnlyHandler::make_interface(std::uint8_t in_ep, std::uint8_t
                                 .interval = 0},
             }},
     };
+}
+
+TransferOperator *MscBulkOnlyHandler::get_transfer_operator() {
+    return &transfer_operator_;
 }
 
 void MscBulkOnlyHandler::on_connection() {

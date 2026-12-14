@@ -4,6 +4,7 @@
 // 负责生成接口模板、创建/绑定接口 handler、功能内互连和 IAD；
 // builder 负责编号和 setup 顺序。
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -38,6 +39,10 @@ struct DeviceClassInfo {
 enum class DeviceFeature {
     MsOsDescriptors,
 };
+
+/// 所有已定义的设备级能力；builder 按这张表逐项校验 requires_feature。
+/// 新增能力时在这里登记，避免校验逻辑漏掉新枚举值
+inline constexpr auto all_device_features = std::to_array({DeviceFeature::MsOsDescriptors});
 
 /**
  * @brief 一个 USB 功能（一组协同工作的接口）

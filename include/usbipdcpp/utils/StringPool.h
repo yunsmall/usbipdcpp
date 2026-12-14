@@ -55,6 +55,28 @@ public:
         return it->second;
     }
 
+    /**
+     * @brief 在锁内只读访问字符串，避免枚举路径拷贝 wstring
+     *
+     * GET_DESCRIPTOR(String) 是主机连上后的运行时路径；get_string 返回
+     * optional<wstring> 会复制一份字符串并分配堆。需要逐字节写描述符时
+     * 用本函数，在共享锁内直接把内容交给回调。
+     * @tparam F 回调类型，参数为 const std::wstring&
+     * @param index 字符串索引
+     * @param f 回调
+     * @return 索引存在并调用回调返回 true
+     */
+    template<typename F>
+    bool with_string(std::uint8_t index, F &&f) const {
+        std::shared_lock lock(string_pool_mutex);
+        auto it = string_pool.find(index);
+        if (it == string_pool.end()) {
+            return false;
+        }
+        f(it->second);
+        return true;
+    }
+
     void change_string(std::uint8_t index, const std::wstring &new_str) {
         std::lock_guard lock(string_pool_mutex);
         if (!string_pool.contains(index)) {

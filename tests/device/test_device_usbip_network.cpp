@@ -29,7 +29,6 @@
 #include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
-#include "usbipdcpp/device/devices/MscTransferOperator.h"
 #include "usbipdcpp/transport/network.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/transport/usbip/protocol.h"
@@ -281,11 +280,6 @@ TEST(UsbIpNetwork, MscWriteReadThroughDirectIo) {
     auto handler = device_handler->bind_interface<MscBulkOnlyHandler>(0, std::move(backend));
     ASSERT_NE(handler, nullptr);
     ASSERT_FALSE(device_handler->setup_interface_handlers());
-    MscTransferOperator msc_operator(handler.get());
-    auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(device->handler);
-    ASSERT_NE(bridge, nullptr);
-    ASSERT_FALSE(bridge->register_endpoint_operator(in_ep, &msc_operator));
-    ASSERT_FALSE(bridge->register_endpoint_operator(out_ep, &msc_operator));
 
     {
         WireClient wire(device);

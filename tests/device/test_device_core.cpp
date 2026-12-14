@@ -802,7 +802,8 @@ TEST(DeviceHandler, GetStringDescriptorZeroAndUnknownIndex) {
     EXPECT_EQ(f.core.control(langid, {}, buffer).action, ControlAction::Stall);
 }
 
-TEST(DeviceHandler, GetConfigurationAndDeviceStatus) {    Fixture f;
+TEST(DeviceHandler, GetConfigurationAndDeviceStatus) {
+    Fixture f;
     f.configure();
 
     std::array<std::uint8_t, 1> config{};
@@ -914,6 +915,23 @@ struct NoopHandler : VirtualInterfaceHandler {
     using VirtualInterfaceHandler::VirtualInterfaceHandler;
 };
 
+/// 返回超过 255 字节的操作系统/厂商类描述符块，用于验证配置描述符不会
+/// 按“单个描述符 255 字节”误截断整块（USB 2.0 §9.5 的 bLength 只限制
+/// 单个描述符，整份配置由 §9.6.3 Table 9-10 的 wTotalLength 决定）
+struct LargeClassDescriptorHandler final : NoopHandler {
+    using NoopHandler::NoopHandler;
+
+    static constexpr std::size_t block_size = 300;
+
+    [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override {
+        const auto length = std::min(out.size(), block_size);
+        for (std::size_t i = 0; i < length; ++i) {
+            out[i] = static_cast<std::uint8_t>(i & 0xFF);
+        }
+        return block_size;
+    }
+};
+
 std::uint16_t le16(std::uint8_t low, std::uint8_t high) {
     return static_cast<std::uint16_t>(low | (high << 8));
 }
@@ -946,6 +964,65 @@ std::wstring decode_string_descriptor(const data_type &desc) {
 } // namespace
 
 // ==================== Device_Qualifier / BOS ====================
+
+TEST(StandardRequest, ConfigurationDescriptorKeepsClassBlockAbove255Bytes) {
+    UsbInterface interface{
+            .interface_class = 0xFF,
+            .interface_subclass = 0,
+            .interface_protocol = 0,
+            .interface_number = 0,
+            .endpoints = {},
+    };
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5680, {interface});
+    DeviceHandler core{*device};
+    auto handler = std::make_shared<LargeClassDescriptorHandler>(device->interfaces[0]);
+    core.bind_interface(0, std::static_pointer_cast<VirtualInterfaceHandler>(handler));
+    ASSERT_FALSE(core.setup_interface_handlers());
+
+    std::array<std::uint8_t, 512> out{};
+    const auto total = core.copy_configuration_descriptor(out);
+    // 9 字节配置头 + 9 字节接口描述符 + 300 字节类描述符
+    EXPECT_EQ(total, 318u);
+    EXPECT_EQ(static_cast<std::uint16_t>(out[2] | (out[3] << 8)), total);
+    // 类描述符块的后半段必须真实存在，不能被截到 255
+    EXPECT_EQ(out[9 + 9 + 254], static_cast<std::uint8_t>(254));
+    EXPECT_EQ(out[9 + 9 + 299], static_cast<std::uint8_t>(299));
+
+    // 主机只请求 9 字节时仍要返回完整 wTotalLength
+    std::array<std::uint8_t, 9> header{};
+    EXPECT_EQ(core.copy_configuration_descriptor(header), total);
+    EXPECT_EQ(static_cast<std::uint16_t>(header[2] | (header[3] << 8)), total);
+}
+
+TEST(StandardRequest, ClassDescriptorGetDescriptorClampsToRequestLength) {
+    UsbInterface interface{
+            .interface_class = 0xFF,
+            .interface_subclass = 0,
+            .interface_protocol = 0,
+            .interface_number = 0,
+            .endpoints = {},
+    };
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5680, {interface});
+    DeviceHandler core{*device};
+    auto handler = std::make_shared<LargeClassDescriptorHandler>(device->interfaces[0]);
+    core.bind_interface(0, std::static_pointer_cast<VirtualInterfaceHandler>(handler));
+    ASSERT_FALSE(core.setup_interface_handlers());
+
+    // 接口 recipient 的 GET_DESCRIPTOR(CS_INTERFACE)：handler 的拷贝函数
+    // 返回完整 300 字节，但控制传输只能回 wLength 指定的长度
+    std::array<std::uint8_t, 16> buffer{};
+    SetupPacket setup{
+            .request_type = 0x81,
+            .request = static_cast<std::uint8_t>(StandardRequest::GetDescriptor),
+            .value = static_cast<std::uint16_t>(CS_INTERFACE << 8),
+            .index = 0,
+            .length = static_cast<std::uint16_t>(buffer.size()),
+    };
+    const auto result = core.control(setup, {}, buffer);
+    EXPECT_EQ(result.action, ControlAction::DataIn);
+    EXPECT_EQ(result.length, buffer.size());
+    EXPECT_EQ(buffer[15], 15);
+}
 
 TEST(StandardRequest, FullSpeedHasNoDeviceQualifier) {
     Env env(UsbSpeed::Full);
@@ -1564,10 +1641,13 @@ struct ExtraStringInterface : NoopHandler {
 struct FailingDescriptorInterface : NoopHandler {
     using NoopHandler::NoopHandler;
 
-    data_type request_get_descriptor(std::uint8_t, std::uint8_t, std::uint16_t,
-                                     std::uint32_t *p_status) override {
+    std::size_t copy_descriptor(std::uint8_t, std::uint8_t, std::span<std::uint8_t> out,
+                                std::uint32_t *p_status) override {
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {0x01, 0x02, 0x03};
+        const std::array<std::uint8_t, 3> data{0x01, 0x02, 0x03};
+        const auto length = std::min(out.size(), data.size());
+        std::copy_n(data.begin(), length, out.begin());
+        return data.size();
     }
 };
 
@@ -1717,8 +1797,8 @@ struct RecordingDevice : DeviceHandler {
     using DeviceHandler::DeviceHandler;
 
     void request_set_descriptor(std::uint8_t, std::uint8_t, std::uint16_t, std::uint16_t,
-                                const data_type &descriptor, std::uint32_t *p_status) override {
-        seen = descriptor;
+                                std::span<const std::uint8_t> descriptor, std::uint32_t *p_status) override {
+        seen.assign(descriptor.begin(), descriptor.end());
         *p_status = 0;
     }
 
@@ -1729,10 +1809,13 @@ struct RecordingDevice : DeviceHandler {
 struct FailingDescriptorDevice : DeviceHandler {
     using DeviceHandler::DeviceHandler;
 
-    data_type get_custom_descriptor(std::uint8_t, std::uint8_t, std::uint16_t,
-                                    std::uint32_t *p_status) override {
+    std::size_t copy_custom_descriptor(std::uint8_t, std::uint8_t, std::span<std::uint8_t> out,
+                                       std::uint32_t *p_status) const override {
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {0x01, 0x02, 0x03};
+        const std::array<std::uint8_t, 3> data{0x01, 0x02, 0x03};
+        const auto length = std::min(out.size(), data.size());
+        std::copy_n(data.begin(), length, out.begin());
+        return data.size();
     }
 };
 
@@ -1771,6 +1854,11 @@ TEST(StandardRequest, SetDescriptorTruncatesToReceivedBytes) {
     const std::array<std::uint8_t, 4> short_data{0xAA, 0xAA, 0xAA, 0xAA};
     EXPECT_EQ(core.control(setup_packet, short_data, {}).action, ControlAction::Handled);
     EXPECT_EQ(core.seen.size(), 4u);
+
+    // 适配器给的缓冲比 wLength 大时只交声明长度，handler 不能读到尾巴
+    std::array<std::uint8_t, 20> long_data{};
+    EXPECT_EQ(core.control(setup_packet, long_data, {}).action, ControlAction::Handled);
+    EXPECT_EQ(core.seen.size(), setup_packet.length);
 }
 
 TEST(StandardRequest, DeviceGetDescriptorErrorCarriesNoData) {

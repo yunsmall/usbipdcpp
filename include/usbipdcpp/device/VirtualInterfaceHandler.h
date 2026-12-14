@@ -6,6 +6,7 @@
 // 适配器的服务上下文里执行，必须快速返回；异步数据通过 notify_in_ready()/
 // notify_out_ready() 推进。
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -22,6 +23,10 @@
 #include "usbipdcpp/device/EndpointTypes.h"
 #include "usbipdcpp/device/MsOsDescriptor.h"
 #include "usbipdcpp/utils/StringPool.h"
+
+namespace usbipdcpp {
+class TransferOperator;
+}
 
 namespace usbipdcpp::device {
 
@@ -411,21 +416,21 @@ public:
      * @brief 接口 recipient 的 GET_DESCRIPTOR（核心调用）
      *
      * 接口/端点 recipient 的类描述符只有设备类知道（HID 0x21/0x22、UAC/UVC
-     * 的 CS_INTERFACE/CS_ENDPOINT），核心找到对应 handler 后先调用本函数，
-     * 没有结果再调用 class_specific_descriptor_data()。
+     * 的 CS_INTERFACE/CS_ENDPOINT），核心找到对应 handler 后先调用本函数；
+     * 返回 0 时再调用 class_specific_descriptor_data()。
      * @param type 描述符类型
-     * @param language_id wValue 低字节（类描述符里是描述符索引）
-     * @param descriptor_length 主机请求长度
+     * @param index wValue 低字节（类描述符里是描述符索引）
+     * @param out 输出缓冲（大小等于主机 wLength）
      * @param p_status 输出状态
-     * @return 描述符字节
+     * @return 完整描述符长度；0 表示本 handler 不处理
      */
-    virtual data_type request_get_descriptor(std::uint8_t type, std::uint8_t language_id,
-                                             std::uint16_t descriptor_length, std::uint32_t *p_status) {
+    virtual std::size_t copy_descriptor(std::uint8_t type, std::uint8_t index, std::span<std::uint8_t> out,
+                                        std::uint32_t *p_status) {
         (void) type;
-        (void) language_id;
-        (void) descriptor_length;
-        *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        (void) index;
+        (void) out;
+        *p_status = 0;
+        return 0;
     }
 
     /**
@@ -502,7 +507,8 @@ public:
      * 设备核心提供缓冲，处理器直接在锁内拷入，避免把内部缓存指针暴露给
      * 调用方，也不需要每次调用分配堆内存。
      * @param out 输出缓冲
-     * @return 实际写入的字节数；0 表示没有类特定描述符
+     * @return 描述符的完整长度；out 装不下时只写入前缀，返回值仍是完整长度。
+     *         0 表示没有类特定描述符
      */
     [[nodiscard]] virtual std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
         (void) out;
@@ -515,7 +521,8 @@ public:
      * 紧跟在端点描述符之后输出（UVC/UAC 的 CS_ENDPOINT 等）。
      * @param endpoint 端点描述符
      * @param out 输出缓冲
-     * @return 实际写入的字节数；0 表示没有
+     * @return 描述符的完整长度；out 装不下时只写入前缀，返回值仍是完整长度。
+     *         0 表示没有
      */
     [[nodiscard]] virtual std::size_t copy_class_specific_endpoint_descriptor(
             const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const {
@@ -533,7 +540,7 @@ public:
      * @param type 描述符类型（wValue 高字节，如 CS_INTERFACE）
      * @param index 描述符索引（wValue 低字节）
      * @param out 输出缓冲，长度等于 wLength
-     * @return 写入 out 的字节数；0 表示不支持（核心回 STALL）
+     * @return 实际写入 out 的字节数（不超过 out.size()）；0 表示不支持（核心回 STALL）
      */
     virtual std::size_t class_specific_descriptor_data(std::uint8_t type, std::uint8_t index,
                                                        std::span<std::uint8_t> out) {
@@ -541,7 +548,9 @@ public:
         if (type != CS_INTERFACE) {
             return 0;
         }
-        return copy_class_specific_descriptor(out);
+        // copy_class_specific_descriptor 返回完整长度；这里按 GET_DESCRIPTOR
+        // 的 wLength 只报实际写入的字节数
+        return std::min(copy_class_specific_descriptor(out), out.size());
     }
 
     /**
@@ -640,6 +649,19 @@ public:
      */
     [[nodiscard]] virtual std::optional<IadDesc> interface_association() const {
         return std::nullopt;
+    }
+
+    /**
+     * @brief 本接口端点使用的传输操作器
+     *
+     * 默认返回 nullptr，表示由设备核心为这个接口分配一个通用操作器。接口
+     * 需要专用数据路径（零拷贝、固定/DMA 缓冲等）时由设备类自己提供：
+     * 可以返回成员指针，也可以在接口 handler 本身继承 TransferOperator 后
+     * 返回 this。返回的操作器生命周期必须覆盖接口 handler。
+     * @return 传输操作器；nullptr 表示使用核心的通用操作器
+     */
+    [[nodiscard]] virtual TransferOperator *get_transfer_operator() {
+        return nullptr;
     }
 
 protected:

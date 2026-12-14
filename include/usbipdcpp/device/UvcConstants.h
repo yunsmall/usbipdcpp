@@ -163,7 +163,8 @@ struct VcHeaderDesc {
     std::uint8_t bInCollection;
     std::uint8_t baInterfaceNr;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bcdUVC, wTotalLength, dwClockFrequency,
                             bInCollection, baInterfaceNr);
     }
@@ -185,7 +186,8 @@ struct VcCameraTerminalDesc {
     std::uint8_t bControlSize;
     array_data_type<3> bmControls;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bTerminalID, wTerminalType, bAssocTerminal,
                             iTerminal, wObjectiveFocalLengthMin, wObjectiveFocalLengthMax, wOcularFocalLength,
                             bControlSize, bmControls);
@@ -206,7 +208,8 @@ struct VcProcessingUnitDesc {
     std::uint8_t iProcessing;
     std::uint8_t bmVideoStandards;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bUnitID, bSourceID, wMaxMultiplier,
                             bControlSize, bmControls, iProcessing, bmVideoStandards);
     }
@@ -224,7 +227,8 @@ struct VcOutputTerminalDesc {
     std::uint8_t bSourceID;
     std::uint8_t iTerminal;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bTerminalID, wTerminalType, bAssocTerminal,
                             bSourceID, iTerminal);
     }
@@ -247,7 +251,8 @@ struct VsInputHeaderDesc {
     std::uint8_t bControlSize;
     std::uint8_t bmaControls; // bControlSize=1
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bNumFormats, wTotalLength, bEndpointAddress,
                             bmInfo, bTerminalLink, bStillCaptureMethod, bTriggerSupport, bTriggerUsage, bControlSize,
                             bmaControls);
@@ -264,7 +269,8 @@ struct VsColorMatchingDesc {
     std::uint8_t bTransferCharacteristics;
     std::uint8_t bMatrixCoefficients;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bColorPrimaries, bTransferCharacteristics,
                             bMatrixCoefficients);
     }
@@ -278,7 +284,8 @@ struct VcInterruptEndpointDesc {
     std::uint8_t bDescriptorSubtype;
     std::uint16_t wMaxTransferSize;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, wMaxTransferSize);
     }
 };

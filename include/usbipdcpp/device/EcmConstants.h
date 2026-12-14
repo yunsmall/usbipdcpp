@@ -44,7 +44,8 @@ struct CdcEthernetFunctionalDesc {
     std::uint16_t wNumberMCFilters; // 多播过滤数，D15=0 完美过滤
     std::uint8_t bNumberPowerFilters; // 电源管理模式过滤数（0 = 不支持）
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, iMACAddress, bmEthernetStatistics,
                             wMaxSegmentSize, wNumberMCFilters, bNumberPowerFilters);
     }
@@ -60,7 +61,8 @@ struct CdcNotificationHeader {
     std::uint16_t wIndex;
     std::uint16_t wLength;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bmRequestType, bNotificationCode, wValue, wIndex, wLength);
     }
 };

@@ -82,6 +82,7 @@ public:
 
     [[nodiscard]] std::optional<IadDesc> interface_association() const override;
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
     [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
 
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
@@ -115,6 +116,8 @@ public:
     void send_speed_change(std::uint32_t up_speed, std::uint32_t down_speed);
 
 private:
+    /// 装配阶段构建一次类描述符，枚举期间只读，避免主机请求时分配
+    void rebuild_class_descriptor_locked();
     void push_notification(std::vector<std::uint8_t> notification);
 
     std::uint8_t interrupt_in_ep_ = 0;

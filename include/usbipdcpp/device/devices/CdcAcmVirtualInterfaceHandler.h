@@ -54,6 +54,7 @@ public:
 
     [[nodiscard]] std::optional<IadDesc> interface_association() const override;
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
+    [[nodiscard]] std::error_code on_setup_interface_handlers() override;
     [[nodiscard]] InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
     [[nodiscard]] ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                                            std::span<std::uint8_t> in_buffer) override;
@@ -113,6 +114,8 @@ public:
     void send_serial_state_notification(std::uint16_t state_bits);
 
 private:
+    /// 装配阶段构建一次类描述符，枚举期间只读，避免主机请求时分配
+    void rebuild_class_descriptor_locked();
     std::uint8_t interrupt_in_ep_;
     mutable std::mutex mutex_;
     LineCoding line_coding_;

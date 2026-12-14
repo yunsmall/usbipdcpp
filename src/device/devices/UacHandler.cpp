@@ -56,7 +56,7 @@ void put_le24(std::uint8_t *out, std::uint32_t value) {
     out[2] = static_cast<std::uint8_t>((value >> 16) & 0xFF);
 }
 
-std::size_t copy_descriptor(std::span<const std::uint8_t> descriptor, std::span<std::uint8_t> out) {
+std::size_t copy_prefix(std::span<const std::uint8_t> descriptor, std::span<std::uint8_t> out) {
     const auto length = std::min(out.size(), descriptor.size());
     std::copy_n(descriptor.begin(), length, out.begin());
     return length;
@@ -173,7 +173,8 @@ void UacAudioControlHandler::build_class_descriptor() {
 
 std::size_t UacAudioControlHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
     std::lock_guard lock(mutex_);
-    return copy_descriptor(class_descriptor_, out);
+    (void) copy_prefix(class_descriptor_, out);
+    return class_descriptor_.size();
 }
 
 InResult UacAudioControlHandler::on_in(std::uint8_t address, std::span<std::uint8_t> buffer) {
@@ -419,13 +420,15 @@ void UacAudioStreamingSourceHandler::build_class_descriptor() {
 
 std::size_t UacAudioStreamingSourceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
     std::lock_guard lock(stream_mutex_);
-    return copy_descriptor(class_descriptor_, out);
+    (void) copy_prefix(class_descriptor_, out);
+    return class_descriptor_.size();
 }
 
 std::size_t UacAudioStreamingSourceHandler::copy_class_specific_endpoint_descriptor(
         const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const {
     if ((endpoint.attributes & 0x03) == static_cast<std::uint8_t>(EndpointAttributes::Isochronous)) {
-        return copy_descriptor(endpoint_descriptor_, out);
+        (void) copy_prefix(endpoint_descriptor_, out);
+        return endpoint_descriptor_.size();
     }
     return 0;
 }
@@ -721,13 +724,15 @@ void UacAudioStreamingSinkHandler::build_class_descriptor() {
 
 std::size_t UacAudioStreamingSinkHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
     std::lock_guard lock(stream_mutex_);
-    return copy_descriptor(class_descriptor_, out);
+    (void) copy_prefix(class_descriptor_, out);
+    return class_descriptor_.size();
 }
 
 std::size_t UacAudioStreamingSinkHandler::copy_class_specific_endpoint_descriptor(
         const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const {
     if ((endpoint.attributes & 0x03) == static_cast<std::uint8_t>(EndpointAttributes::Isochronous)) {
-        return copy_descriptor(endpoint_descriptor_, out);
+        (void) copy_prefix(endpoint_descriptor_, out);
+        return endpoint_descriptor_.size();
     }
     return 0;
 }

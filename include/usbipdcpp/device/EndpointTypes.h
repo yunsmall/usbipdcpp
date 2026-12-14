@@ -117,7 +117,8 @@ enum class ControlAction : std::uint8_t {
      * 适配器保持 EP0 挂起（USB/IP 不回 RET_SUBMIT，即设备 NAK）；设备类准备好
      * 后调用 notify_control_ready()，适配器用同一份 setup 和 IN 缓冲重新询问。
      * 只允许 IN 方向的请求返回 Deferred；OUT/无数据阶段的请求的数据已经收到，
-     * 必须当场处理完。
+     * 必须当场处理完。（USB 2.0 §9.2.6：控制传输的数据阶段由设备通过 NAK
+     * 控制节奏。）
      */
     Deferred,
 };

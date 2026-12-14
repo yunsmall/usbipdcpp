@@ -10,9 +10,7 @@
 #include "usbipdcpp/device/storage_backends/MemoryBackend.h"
 #include "usbipdcpp/device/storage_backends/RawImageBackend.h"
 #include "usbipdcpp/device/DeviceHandler.h"
-#include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
-#include "usbipdcpp/device/devices/MscTransferOperator.h"
 
 namespace mock_msc {
 
@@ -28,11 +26,10 @@ struct DeviceOptions {
     std::uint8_t out_ep = 0x02;
 };
 
-///  设备装配结果：handler → 零拷贝算子 → 设备，全部由本对象持有。
-/// 析构顺序保证算子先于 handler 释放。
+/// 设备装配结果。MSC 的零拷贝操作器由 handler 自己持有，调用方只需要
+/// 保留 handler 和 UsbDevice 的引用
 struct Device {
     std::shared_ptr<usbipdcpp::device::MscBulkOnlyHandler> handler;
-    std::unique_ptr<usbipdcpp::device::MscTransferOperator> transfer_operator;
     std::shared_ptr<usbipdcpp::UsbDevice> usb_device;
 };
 
@@ -54,23 +51,6 @@ inline Device make_device(const DeviceOptions &options) {
             0, std::move(backend));
     if (!result.handler || device_handler->setup_interface_handlers()) {
         std::cerr << "failed to create virtual MSC device" << std::endl;
-        return {};
-    }
-    result.transfer_operator = std::make_unique<usbipdcpp::device::MscTransferOperator>(
-            result.handler.get());
-
-    auto bridge = std::dynamic_pointer_cast<usbipdcpp::device::VirtualDeviceUrbBridge>(
-            usb_device->handler);
-    if (!bridge) {
-        std::cerr << "failed to create virtual MSC device" << std::endl;
-        return {};
-    }
-    if (auto ec = bridge->register_endpoint_operator(options.in_ep, result.transfer_operator.get()); ec) {
-        std::cerr << "register MSC IN endpoint operator failed: " << ec.message() << std::endl;
-        return {};
-    }
-    if (auto ec = bridge->register_endpoint_operator(options.out_ep, result.transfer_operator.get()); ec) {
-        std::cerr << "register MSC OUT endpoint operator failed: " << ec.message() << std::endl;
         return {};
     }
     result.usb_device = std::move(usb_device);

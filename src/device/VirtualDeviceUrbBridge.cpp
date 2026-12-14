@@ -34,6 +34,7 @@ VirtualDeviceUrbBridge::VirtualDeviceUrbBridge(UsbDevice &device, std::shared_pt
             .in_ready = in_ready_cb,
             .out_ready = out_ready_cb,
             .control_ready = control_ready_cb,
+            .endpoint_operator = endpoint_operator_cb,
     });
 }
 
@@ -51,13 +52,6 @@ std::shared_ptr<UrbExecutor> attach_device_handler(UsbDevice &device,
 } // namespace usbipdcpp::detail
 
 namespace usbipdcpp::device {
-
-std::error_code VirtualDeviceUrbBridge::register_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
-    if (router_ == nullptr) {
-        return make_error_code(ErrorType::INTERNAL_ERROR);
-    }
-    return router_->register_endpoint_operator(ep, op);
-}
 
 void VirtualDeviceUrbBridge::set_iso_scheduler_driver(IsoSchedulerDriver *driver) {
     iso_scheduler_.set_driver(driver);
@@ -85,6 +79,15 @@ bool VirtualDeviceUrbBridge::submit_direct_in(const TransferRequest &request, Tr
             TransferCompletion::ok_with_transfer(request.id, static_cast<std::uint32_t>(source.length),
                                                  std::move(transfer)));
     return true;
+}
+
+void VirtualDeviceUrbBridge::endpoint_operator_cb(void *context, std::uint8_t address,
+                                                   TransferOperator *op) noexcept {
+    auto *self = static_cast<VirtualDeviceUrbBridge *>(context);
+    if (self->router_ != nullptr && op != nullptr) {
+        // 装配阶段调用；同一端点重复 setup 时注册同一个操作器，属于幂等操作
+        (void) self->router_->bind_endpoint_operator(address, op);
+    }
 }
 
 void VirtualDeviceUrbBridge::in_ready_cb(void *context, std::uint8_t address) noexcept {
@@ -255,7 +258,7 @@ void VirtualDeviceUrbBridge::handle_in(const TransferRequest &request, TransferH
         return;
     }
 
-    // 先试直接源：命中时不需要给算子分配普通 payload 缓冲
+    // 先试直接源：命中时不需要给操作器分配普通 payload 缓冲
     if (submit_direct_in(request, transfer, ep.address, request.transfer_buffer_length)) {
         return;
     }
@@ -314,7 +317,7 @@ void VirtualDeviceUrbBridge::handle_out(const TransferRequest &request, Transfer
     }
 
     // OUT 方向的 payload 长度由主机提交的 transfer_buffer_length 决定：
-    // 未注册专用算子的端点（generic_op_）在提交阶段 get_actual_length 可能
+    // 未注册专用操作器的端点（generic_op_）在提交阶段 get_actual_length 可能
     // 仍为 0，把它当长度会把真实 payload 当空数据投递
     const auto actual = static_cast<std::uint32_t>(request.transfer_buffer_length);
 

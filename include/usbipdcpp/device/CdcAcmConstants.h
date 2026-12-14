@@ -127,7 +127,8 @@ struct CdcHeaderFunctionalDesc {
     std::uint8_t bDescriptorSubtype;
     std::uint16_t bcdCDC;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bcdCDC);
     }
 };
@@ -141,7 +142,8 @@ struct CdcCallManagementDesc {
     std::uint8_t bmCapabilities;
     std::uint8_t bDataInterface;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bmCapabilities, bDataInterface);
     }
 };
@@ -154,7 +156,8 @@ struct CdcAcmFunctionalDesc {
     std::uint8_t bDescriptorSubtype;
     std::uint8_t bmCapabilities;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bmCapabilities);
     }
 };
@@ -168,7 +171,8 @@ struct CdcUnionFunctionalDesc {
     std::uint8_t bMasterInterface;
     std::uint8_t bSlaveInterface0;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bMasterInterface, bSlaveInterface0);
     }
 };

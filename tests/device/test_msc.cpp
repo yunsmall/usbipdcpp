@@ -21,7 +21,6 @@
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 
 #include "non_owning.h"
-#include "usbipdcpp/device/devices/MscTransferOperator.h"
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -943,7 +942,6 @@ struct BridgeMscFixture {
     std::unique_ptr<MemoryBackend> backend_owner;
     MemoryBackend *backend = nullptr;
     MscBulkOnlyHandler handler;
-    MscTransferOperator msc_operator;
     std::vector<std::shared_ptr<VirtualInterfaceHandler>> handlers;
     DeviceHandler core{device};
     CollectingResponder responder;
@@ -951,13 +949,11 @@ struct BridgeMscFixture {
 
     explicit BridgeMscFixture(bool direct) :
         backend_owner(std::make_unique<MemoryBackend>(16 * 512, direct)), backend(backend_owner.get()),
-        handler(device.interfaces.front(), std::move(backend_owner)), msc_operator(&handler),
+        handler(device.interfaces.front(), std::move(backend_owner)),
         handlers{test_support::non_owning(handler)}, core(device),
         bridge(device, test_support::non_owning(core)) {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        EXPECT_FALSE(bridge.register_endpoint_operator(in_ep, &msc_operator));
-        EXPECT_FALSE(bridge.register_endpoint_operator(out_ep, &msc_operator));
         error_code ec;
         bridge.start(responder, IsoPacing::Software, ec);
         EXPECT_FALSE(ec);

@@ -14,6 +14,7 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/debug/HeapGuard.h"
+#include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/devices/CdcAcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/devices/EcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
@@ -151,6 +152,68 @@ TEST(ZeroHeap, GenericTransferSteadyStateDoesNotAllocate) {
     round();
     disarm_heap_guard();
 
+    EXPECT_EQ(heap_allocation_count(), 0u);
+}
+
+TEST(ZeroHeap, EnumerationDescriptorsDoNotAllocate) {
+    if constexpr (!config::device_runtime_no_heap) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON）";
+        return;
+    }
+
+    // 构造期完成设备装配和类描述符预构建；枚举阶段只允许读
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {KeyboardHandler::make_interface(0x81)},
+                                  1, 1, 0, {}, UsbSpeed::Super);
+    device->assign_interface_numbers();
+    DeviceHandler core{*device};
+    ASSERT_NE(core.bind_interface<KeyboardHandler>(0), nullptr);
+    ASSERT_FALSE(core.setup_interface_handlers());
+
+    std::array<std::uint8_t, 1024> full{};
+    std::array<std::uint8_t, 9> header{};
+    std::uint32_t status = 0;
+
+    auto enumerate = [&] {
+        EXPECT_EQ(core.copy_descriptor(static_cast<std::uint8_t>(DescriptorType::Device), 0, full, &status),
+                  18u);
+        EXPECT_EQ(status, 0u);
+        // 主机先读 9 字节配置头是常见流程；返回值必须是完整长度，
+        // wTotalLength 也必须是完整值
+        const auto total = core.copy_descriptor(static_cast<std::uint8_t>(DescriptorType::Configuration), 0,
+                                                header, &status);
+        EXPECT_GT(total, header.size());
+        EXPECT_EQ(status, 0u);
+        EXPECT_EQ(static_cast<std::uint16_t>(header[2] | (header[3] << 8)), total);
+        EXPECT_EQ(core.copy_descriptor(static_cast<std::uint8_t>(DescriptorType::Configuration), 0, full,
+                                       &status),
+                  total);
+        EXPECT_EQ(core.copy_string_descriptor(0, core.get_string_language_id(), full, &status), 4u);
+        const auto expected_string =
+                core.copy_string_descriptor(1, core.get_string_language_id(), std::span<std::uint8_t>{}, &status);
+        EXPECT_GT(expected_string, 2u);
+        EXPECT_EQ(core.copy_string_descriptor(1, core.get_string_language_id(), full, &status),
+                  expected_string);
+        EXPECT_EQ(core.copy_descriptor(static_cast<std::uint8_t>(DescriptorType::BOS), 0, full, &status),
+                  22u);
+        EXPECT_EQ(status, 0u);
+        // 控制请求的数据阶段由适配器缓冲提供，处理路径也不能把数据拷进
+        // vector：SET_DESCRIPTOR 直接看 span，SET_SEL 只读 6 字节
+        const std::array<std::uint8_t, 6> exit_latencies{0x0A, 0x14, 0x34, 0x12, 0x78, 0x56};
+        const SetupPacket set_sel{0x00, static_cast<std::uint8_t>(StandardRequest::SetSel), 0, 0,
+                                  static_cast<std::uint16_t>(exit_latencies.size())};
+        EXPECT_EQ(core.control(set_sel, exit_latencies, {}).action, ControlAction::Handled);
+        const std::array<std::uint8_t, 4> descriptor_data{0x11, 0x22, 0x33, 0x44};
+        const SetupPacket set_descriptor{0x00, static_cast<std::uint8_t>(StandardRequest::SetDescriptor),
+                                         static_cast<std::uint16_t>(
+                                                 static_cast<std::uint8_t>(DescriptorType::Device) << 8), 0x0409,
+                                         static_cast<std::uint16_t>(descriptor_data.size())};
+        EXPECT_EQ(core.control(set_descriptor, descriptor_data, {}).action, ControlAction::Stall);
+    };
+
+    enumerate(); // 预热：任何惰性初始化都放在武装之前
+    arm_heap_guard();
+    enumerate();
+    disarm_heap_guard();
     EXPECT_EQ(heap_allocation_count(), 0u);
 }
 

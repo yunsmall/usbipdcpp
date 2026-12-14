@@ -192,7 +192,8 @@ ControlResult HidVirtualInterfaceHandler::on_control(const SetupPacket &setup, s
 std::size_t HidVirtualInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
     const auto length = std::min(out.size(), class_descriptor_.size());
     std::copy_n(class_descriptor_.begin(), length, out.begin());
-    return length;
+    // 返回完整长度：空 out 的调用用于计算配置描述符总长
+    return class_descriptor_.size();
 }
 
 std::size_t HidVirtualInterfaceHandler::class_specific_descriptor_data(std::uint8_t type, std::uint8_t index,

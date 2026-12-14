@@ -14,10 +14,10 @@
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 #include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
+#include "usbipdcpp/device/OsDescriptorProvider.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
 
 using namespace usbipdcpp;
-using namespace usbipdcpp::device;
 using namespace usbipdcpp::device;
 
 namespace {
@@ -60,7 +60,123 @@ private:
     std::size_t count;
 };
 
+/// 只声明需要 MS OS 描述符、不自己配置的功能；用于验证 builder 的能力
+/// 校验发生在绑定接口之前
+class MsOsRequiringFunction final : public VirtualFunction {
+public:
+    explicit MsOsRequiringFunction(std::uint8_t endpoint) : endpoint(endpoint) {
+    }
+
+    [[nodiscard]] std::size_t interface_count() const override {
+        return 1;
+    }
+
+    [[nodiscard]] std::vector<UsbInterface> make_interfaces(UsbSpeed) const override {
+        return {KeyboardHandler::make_interface(endpoint)};
+    }
+
+    [[nodiscard]] bool requires_feature(DeviceFeature feature) const override {
+        return feature == DeviceFeature::MsOsDescriptors;
+    }
+
+    std::error_code bind_interfaces(DeviceHandler &device_handler,
+                                    std::span<UsbInterface *> interfaces, UsbSpeed) override {
+        device_handler.bind_interface(*interfaces[0], std::make_shared<KeyboardHandler>(*interfaces[0]));
+        return {};
+    }
+
+    [[nodiscard]] const char *name() const override {
+        return "ms-os-requiring";
+    }
+
+private:
+    std::uint8_t endpoint;
+};
+
+class RejectingFeatureHandler final : public DeviceHandler {
+public:
+    using DeviceHandler::DeviceHandler;
+
+    [[nodiscard]] bool supports_feature(DeviceFeature) const override {
+        return false;
+    }
+};
+
+/// 非 MS OS 的操作系统描述符提供者：验证核心不再特判 Windows
+class FakeOsProvider final : public OsDescriptorProvider {
+public:
+    explicit FakeOsProvider(std::uint8_t index) : index(index) {
+    }
+
+    [[nodiscard]] bool claims_special_string(std::uint8_t value) const override {
+        return value == index;
+    }
+
+    [[nodiscard]] std::size_t special_string(std::uint8_t value,
+                                             std::span<std::uint8_t> out) const override {
+        if (value != index) {
+            return 0;
+        }
+        if (out.size() >= 2) {
+            out[0] = 0xAA;
+            out[1] = 0xBB;
+        }
+        return 2;
+    }
+
+    [[nodiscard]] bool claims_control(const SetupPacket &setup) const override {
+        return setup.request_type == 0xC0 && setup.request == 0x42;
+    }
+
+    [[nodiscard]] bool control(const SetupPacket &, std::span<std::uint8_t> in_buffer,
+                               ControlResult &result) const override {
+        if (!in_buffer.empty()) {
+            in_buffer[0] = 0x5A;
+        }
+        result = ControlResult::data_in(in_buffer.empty() ? 0 : 1);
+        return true;
+    }
+
+private:
+    std::uint8_t index;
+};
+
 } // namespace
+
+TEST(VirtualDevice, OsDescriptorProvidersAreGeneric) {
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {});
+    DeviceHandler core{*device};
+    ASSERT_FALSE(core.setup_interface_handlers());
+    auto provider = std::make_shared<FakeOsProvider>(0x10);
+    ASSERT_FALSE(core.add_os_descriptor_provider(provider));
+
+    std::array<std::uint8_t, 8> out{};
+    std::uint32_t status = 0;
+    EXPECT_EQ(core.copy_string_descriptor(0x10, core.get_string_language_id(), out, &status), 2u);
+    EXPECT_EQ(out[0], 0xAA);
+    EXPECT_EQ(out[1], 0xBB);
+
+    const SetupPacket setup{
+            .request_type = 0xC0,
+            .request = 0x42,
+            .value = 0,
+            .index = 0,
+            .length = 1,
+    };
+    const auto result = core.control(setup, {}, out);
+    EXPECT_EQ(result.action, ControlAction::DataIn);
+    EXPECT_EQ(result.length, 1u);
+    EXPECT_EQ(out[0], 0x5A);
+}
+
+TEST(VirtualDevice, OsDescriptorProviderConflictsAreRejected) {
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {});
+    DeviceHandler core{*device};
+    ASSERT_FALSE(core.setup_interface_handlers());
+    ASSERT_FALSE(core.add_os_descriptor_provider(std::make_shared<FakeOsProvider>(0x10)));
+    const auto ec = core.add_os_descriptor_provider(std::make_shared<FakeOsProvider>(0x10));
+    EXPECT_EQ(ec, make_error_code(ErrorType::OS_DESCRIPTOR_CONFLICT));
+}
 
 TEST(VirtualDevice, WithDeviceHandlerInstallsBridge) {
     auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {KeyboardHandler::make_interface(0x81)});
@@ -173,6 +289,22 @@ TEST(VirtualDeviceBuilder, RejectsDuplicateEndpointAddress) {
     auto build = builder.build();
     EXPECT_FALSE(build);
     EXPECT_EQ(build.error, make_error_code(ErrorType::ENDPOINT_CONFLICT));
+}
+
+TEST(VirtualDeviceBuilder, RejectsUnsupportedFeature) {
+    VirtualDeviceBuilder builder("1-1", 0x1234, 0x5678);
+    builder.add(std::make_unique<MsOsRequiringFunction>(0x81));
+    builder.with_device_handler<RejectingFeatureHandler>();
+    auto build = builder.build();
+    ASSERT_FALSE(build);
+    EXPECT_EQ(build.error, make_error_code(ErrorType::DEVICE_FEATURE_UNSUPPORTED));
+}
+
+TEST(VirtualDeviceBuilder, DefaultHandlerSatisfiesMsOsFeature) {
+    VirtualDeviceBuilder builder("1-1", 0x1234, 0x5678);
+    builder.add(std::make_unique<MsOsRequiringFunction>(0x81));
+    auto build = builder.build();
+    ASSERT_TRUE(build) << build.error.message();
 }
 
 TEST(VirtualDeviceBuilder, RejectsEmptyBuilder) {

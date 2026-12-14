@@ -66,6 +66,25 @@ std::error_code resolve_device_class(const std::vector<std::unique_ptr<VirtualFu
     return {};
 }
 
+/**
+ * @brief 校验功能要求的设备级能力
+ *
+ * 功能只声明自己需要什么，不绑定具体 handler 子类；builder 在绑定接口前
+ * 统一询问 handler。这样自定义 handler 只要覆盖 supports_feature() 就能
+ * 和内置功能共存。
+ */
+std::error_code check_required_features(const std::vector<std::unique_ptr<VirtualFunction>> &functions,
+                                        const DeviceHandler &handler) {
+    for (const auto &function: functions) {
+        for (auto feature: all_device_features) {
+            if (function->requires_feature(feature) && !handler.supports_feature(feature)) {
+                return make_error_code(ErrorType::DEVICE_FEATURE_UNSUPPORTED);
+            }
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 VirtualDeviceBuilder::VirtualDeviceBuilder(std::string busid, std::uint16_t vendor_id,
@@ -171,6 +190,9 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
     auto handler = std::dynamic_pointer_cast<DeviceHandler>(core);
     if (!handler) {
         return {nullptr, make_error_code(ErrorType::INVALID_ARG)};
+    }
+    if (auto ec = check_required_features(functions, *handler)) {
+        return {nullptr, ec};
     }
 
     std::size_t first_interface_number = 0;

@@ -4,7 +4,7 @@
 
 namespace usbipdcpp::device {
 
-std::error_code EndpointTransferRouter::register_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
+std::error_code EndpointTransferRouter::bind_endpoint_operator(std::uint8_t ep, TransferOperator *op) {
     auto *slot = endpoint_operators_.at(ep);
     if (slot == nullptr) {
         return make_error_code(ErrorType::INVALID_ARG);
@@ -27,7 +27,7 @@ void *EndpointTransferRouter::alloc_transfer_handle(const TransferRequest &reque
 }
 
 void EndpointTransferRouter::free_transfer_handle(void *handle) {
-    // TransferHandle 在 alloc 时绑定 leaf 算子，正常路径不会走到路由器
+    // TransferHandle 在 alloc 时绑定 leaf 操作器，正常路径不会走到路由器
     (void) handle;
 }
 

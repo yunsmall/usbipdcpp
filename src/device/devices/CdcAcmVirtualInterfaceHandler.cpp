@@ -32,8 +32,7 @@ std::optional<IadDesc> CdcAcmCommunicationInterfaceHandler::interface_associatio
     return IadDesc::make(2, static_cast<std::uint8_t>(ClassCode::CDC), 0x02, 0x01);
 }
 
-std::size_t CdcAcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
-    std::lock_guard lock(mutex_);
+void CdcAcmCommunicationInterfaceHandler::rebuild_class_descriptor_locked() {
     class_descriptor_.clear();
     // Header Functional Descriptor：bcdCDC 1.10
     CdcHeaderFunctionalDesc{0x05, CS_INTERFACE, 0x00, 0x0110}.append_to(class_descriptor_);
@@ -51,9 +50,21 @@ std::size_t CdcAcmCommunicationInterfaceHandler::copy_class_specific_descriptor(
     // Union：bMasterInterface=通信接口号，bSlaveInterface0=数据接口号
     CdcUnionFunctionalDesc{0x05, CS_INTERFACE, 0x06, interface_number(), data_interface}
             .append_to(class_descriptor_);
+}
+
+std::size_t CdcAcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std::span<std::uint8_t> out) const {
+    std::lock_guard lock(mutex_);
     const auto length = std::min(out.size(), class_descriptor_.size());
     std::copy_n(class_descriptor_.begin(), length, out.begin());
-    return length;
+    return class_descriptor_.size();
+}
+
+std::error_code CdcAcmCommunicationInterfaceHandler::on_setup_interface_handlers() {
+    {
+        std::lock_guard lock(mutex_);
+        rebuild_class_descriptor_locked();
+    }
+    return VirtualInterfaceHandler::on_setup_interface_handlers();
 }
 
 void CdcAcmCommunicationInterfaceHandler::on_connection() {

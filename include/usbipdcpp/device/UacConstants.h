@@ -96,7 +96,8 @@ struct AcHeaderDesc {
     std::uint8_t bInCollection;
     std::uint8_t baInterfaceNr;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bcdADC, wTotalLength, bInCollection,
                             baInterfaceNr);
     }
@@ -116,7 +117,8 @@ struct AcInputTerminalDesc {
     std::uint8_t iChannelNames;
     std::uint8_t iTerminal;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bTerminalID, wTerminalType, bAssocTerminal,
                             bNrChannels, wChannelConfig, iChannelNames, iTerminal);
     }
@@ -134,7 +136,8 @@ struct AcOutputTerminalDesc {
     std::uint8_t bSourceID;
     std::uint8_t iTerminal;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bTerminalID, wTerminalType, bAssocTerminal,
                             bSourceID, iTerminal);
     }
@@ -169,7 +172,8 @@ struct AsGeneralDesc {
     std::uint8_t bDelay;
     std::uint16_t wFormatTag;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bTerminalLink, bDelay, wFormatTag);
     }
 };
@@ -209,7 +213,8 @@ struct AsEpGeneralDesc {
     std::uint8_t bLockDelayUnits;
     std::uint16_t wLockDelay;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDescriptorSubtype, bmAttributes, bLockDelayUnits, wLockDelay);
     }
 };

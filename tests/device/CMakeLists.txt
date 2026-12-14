@@ -4,6 +4,9 @@ target_link_libraries(test_device_core PRIVATE usbipdcpp_device)
 add_test_file(test_urb_bridge)
 target_link_libraries(test_urb_bridge PRIVATE usbipdcpp_device)
 
+add_test_file(test_operator_provisioning)
+target_link_libraries(test_operator_provisioning PRIVATE usbipdcpp_device)
+
 add_test_file(test_keyboard)
 target_link_libraries(test_keyboard PRIVATE usbipdcpp_device)
 

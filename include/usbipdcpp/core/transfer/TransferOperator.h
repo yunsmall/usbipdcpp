@@ -262,7 +262,7 @@ public:
  * @brief 传输对象类型约束：能把 handle 指针取回为 TransferType*
  *
  * @tparam TransferType 传输对象类型（TransferHandle 持有的具体类型，
- *          如 GenericTransfer 或具体算子自己的传输对象）
+ *          如 GenericTransfer 或具体操作器自己的传输对象）
  * @tparam FromHandleProvider 提供静态 from_handle(void *) 返回 TransferType*
  *          的类型。通常与 TransferType 相同（类型自身提供 from_handle），
  *          但也可分离：如第三方 C 类型（libusb_transfer）不能添加成员函数，

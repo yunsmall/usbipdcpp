@@ -48,7 +48,8 @@ struct DeviceDesc {
     std::uint8_t iSerialNumber;
     std::uint8_t bNumConfigurations;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bcdUSB, bDeviceClass, bDeviceSubClass, bDeviceProtocol,
                             bMaxPacketSize0, idVendor, idProduct, bcdDevice, iManufacturer, iProduct, iSerialNumber,
                             bNumConfigurations);
@@ -67,7 +68,8 @@ struct ConfigHeaderDesc {
     std::uint8_t bmAttributes;
     std::uint8_t bMaxPower;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, wTotalLength, bNumInterfaces, bConfigurationValue,
                             iConfiguration, bmAttributes, bMaxPower);
     }
@@ -96,7 +98,8 @@ struct IadDesc {
                        b_interface_count, b_function_class, b_function_subclass, b_function_protocol, i_function};
     }
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bFirstInterface, bInterfaceCount, bFunctionClass,
                             bFunctionSubClass, bFunctionProtocol, iFunction);
     }
@@ -115,7 +118,8 @@ struct InterfaceDesc {
     std::uint8_t bInterfaceProtocol;
     std::uint8_t iInterface;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bInterfaceNumber, bAlternateSetting, bNumEndpoints,
                             bInterfaceClass, bInterfaceSubClass, bInterfaceProtocol, iInterface);
     }
@@ -134,7 +138,8 @@ struct EndpointDesc {
     std::uint16_t wMaxPacketSize;
     std::uint8_t bInterval;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bEndpointAddress, bmAttributes, wMaxPacketSize, bInterval);
     }
 };
@@ -149,7 +154,8 @@ struct SsEndpointCompanionDesc {
     std::uint8_t bmAttributes; // bit1-0 = Mult（仅等时端点），其余保留
     std::uint16_t wBytesPerInterval;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bMaxBurst, bmAttributes, wBytesPerInterval);
     }
 };
@@ -162,7 +168,8 @@ struct BosHeaderDesc {
     std::uint16_t wTotalLength;
     std::uint8_t bNumCapabilities;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, wTotalLength, bNumCapabilities);
     }
 };
@@ -175,7 +182,8 @@ struct BosUsb20ExtCapDesc {
     std::uint8_t bDevCapabilityType;
     std::uint32_t bmAttributes;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDevCapabilityType, bmAttributes);
     }
 };
@@ -193,7 +201,8 @@ struct BosSsCapDesc {
     std::uint8_t bU1DevExitLat;
     std::uint16_t wU2DevExitLat;
 
-    void append_to(data_type &d) const {
+    template<typename Container>
+    void append_to(Container &d) const {
         vector_append_to_le(d, bLength, bDescriptorType, bDevCapabilityType, bmAttributes, wSpeedsSupported,
                             bFunctionalitySupport, bU1DevExitLat, wU2DevExitLat);
     }

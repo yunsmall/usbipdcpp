@@ -8,11 +8,13 @@
 #include "usbipdcpp/device/DeviceHandler.h"
 
 #include <array>
+#include <cstring>
 
 #include "usbipdcpp/core/constant.h"
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
+#include "usbipdcpp/device/VirtualFunction.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/utils.h"
@@ -36,6 +38,53 @@ constexpr std::uint16_t DEVICE_STATUS_REMOTE_WAKEUP = 0x0002;
 constexpr std::uint16_t DEVICE_STATUS_U1_ENABLE = 0x0004;
 constexpr std::uint16_t DEVICE_STATUS_U2_ENABLE = 0x0008;
 constexpr std::uint16_t DEVICE_STATUS_LTM_ENABLE = 0x0010;
+
+/**
+ * @brief 描述符写入器：只向调用方缓冲写能放下的前缀，同时记录完整长度
+ *
+ * 枚举时主机经常先用很短的 wLength（例如 9 字节）读取配置描述符头，
+ * 但设备必须返回完整的 wTotalLength（USB 2.0 §9.6.3 Table 9-10 的
+ * wTotalLength 是 2 字节）。写入器把“已写”和“需要写”分开，避免为了
+ * 知道总长而先分配一整份描述符。
+ */
+class DescriptorWriter {
+public:
+    explicit DescriptorWriter(std::span<std::uint8_t> out) : out_(out) {
+    }
+
+    /// 完整描述符长度（可能大于 out_.size()）
+    [[nodiscard]] std::size_t size() const noexcept {
+        return required_;
+    }
+
+    /// 还能直接写的区域；已溢出时返回空
+    [[nodiscard]] std::span<std::uint8_t> remaining() const noexcept {
+        const auto offset = std::min(required_, out_.size());
+        return out_.subspan(offset);
+    }
+
+    /// 跳过 n 字节（用于 handler 已直接写入 remaining() 的类描述符）
+    void advance(std::size_t n) noexcept {
+        required_ += n;
+    }
+
+    /**
+     * @brief 追加字节
+     * @param data 源数据
+     * @param length 字节数
+     */
+    void append_bytes(const void *data, std::size_t length) noexcept {
+        if (length != 0 && required_ < out_.size()) {
+            const auto writable = std::min(length, out_.size() - required_);
+            std::memcpy(out_.data() + required_, data, writable);
+        }
+        required_ += length;
+    }
+
+private:
+    std::span<std::uint8_t> out_;
+    std::size_t required_ = 0;
+};
 
 /**
  * @brief 设备是否工作在 SuperSpeed（含 SuperSpeedPlus）
@@ -124,30 +173,18 @@ SsEndpointCompanionDesc make_ss_endpoint_companion(const UsbEndpoint &endpoint, 
                                    companion_attributes, bytes_per_interval};
 }
 
-/// OtherSpeedConfiguration：把端点 wMaxPacketSize 压到全速上限
-void convert_endpoints_to_full_speed(data_type &desc) {
-    std::size_t pos = 0;
-    while (pos + 2 <= desc.size()) {
-        const auto length = desc[pos];
-        if (length < 2 || pos + length > desc.size()) {
-            break;
-        }
-        if (desc[pos + 1] == static_cast<std::uint8_t>(DescriptorType::Endpoint) &&
-            length == sizeof(EndpointDesc)) {
-            const auto value =
-                    static_cast<std::uint16_t>(static_cast<std::uint16_t>(desc[pos + 4] |
-                                                                          (static_cast<std::uint16_t>(desc[pos + 5])
-                                                                           << 8)) &
-                                               0x07FF);
-            const auto is_iso = (desc[pos + 3] & 0x03) ==
-                                static_cast<std::uint8_t>(EndpointAttributes::Isochronous);
-            const auto max_size = static_cast<std::uint16_t>(is_iso ? 1023 : 64);
-            const auto clamped = static_cast<std::uint16_t>(std::min(value, max_size));
-            desc[pos + 4] = static_cast<std::uint8_t>(clamped & 0xFF);
-            desc[pos + 5] = static_cast<std::uint8_t>(clamped >> 8);
-        }
-        pos += length;
+/// 配置描述符里某个端点应上报的 wMaxPacketSize
+/// - SuperSpeed：Bulk 固定 1024，Interrupt/Iso 受 bMaxBurst 影响（USB 3.0 §9.6.6）
+/// - Full/Low：按 USB 2.0 端点类型上限收敛，用于 other_speed 描述符
+std::uint16_t configuration_max_packet_size(const UsbEndpoint &endpoint, UsbSpeed speed) {
+    if (is_superspeed(speed)) {
+        return superspeed_max_packet_size(endpoint);
     }
+    if (speed == UsbSpeed::Full || speed == UsbSpeed::Low) {
+        const auto limit = max_packet_size_limit(speed, static_cast<EndpointAttributes>(endpoint.attributes & 0x03));
+        return std::min(endpoint.max_packet_size, limit);
+    }
+    return endpoint.max_packet_size;
 }
 
 } // namespace
@@ -192,6 +229,21 @@ std::error_code DeviceHandler::setup_interface_handlers() {
         if (auto ec = virtual_handler->register_strings(string_pool)) {
             return ec;
         }
+        // URB 传输桥才需要端点操作器；DCD 直接走端点回调，不创建操作器，
+        // 避免 MCU 为用不到的传输池付出内存
+        TransferOperator *endpoint_operator = nullptr;
+        if (hooks.endpoint_operator != nullptr) {
+            endpoint_operator = virtual_handler->get_transfer_operator();
+            if (endpoint_operator == nullptr) {
+                if (default_interface_operators.size() != interface_handlers.size()) {
+                    default_interface_operators.resize(interface_handlers.size());
+                }
+                if (!default_interface_operators[index]) {
+                    default_interface_operators[index] = std::make_unique<GenericTransferOperator>();
+                }
+                endpoint_operator = default_interface_operators[index].get();
+            }
+        }
         for (auto &alt_eps: intf.endpoints) {
             for (auto &ep: alt_eps) {
                 auto *&slot = endpoint_handlers[ep.address];
@@ -203,6 +255,9 @@ std::error_code DeviceHandler::setup_interface_handlers() {
                     return make_error_code(ErrorType::ENDPOINT_CONFLICT);
                 }
                 slot = virtual_handler;
+                if (endpoint_operator != nullptr) {
+                    hooks.endpoint_operator(hooks.context, ep.address, endpoint_operator);
+                }
             }
         }
         interface_number_handlers[intf.interface_number] = virtual_handler;
@@ -212,10 +267,10 @@ std::error_code DeviceHandler::setup_interface_handlers() {
     }
     // 设备类要求的 MS OS 描述符（如 RNDIS 的 Compatible ID）在装配阶段自动
     // 启用；调用方之后仍可显式覆盖
-    if (!ms_os_descriptor) {
+    if (!ms_os_provider) {
         for (const auto &slot: interface_handlers) {
             if (auto descriptor = slot->required_ms_os_descriptor()) {
-                ms_os_descriptor = std::move(*descriptor);
+                set_ms_os_descriptor(std::move(*descriptor));
                 break;
             }
         }
@@ -377,8 +432,8 @@ void DeviceHandler::request_set_feature(std::uint16_t feature_selector, std::uin
     *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
 }
 
-void DeviceHandler::request_set_sel(const data_type &exit_latencies, std::uint16_t w_value,
-                                           std::uint16_t w_index, std::uint32_t *p_status) {
+void DeviceHandler::request_set_sel(std::span<const std::uint8_t> exit_latencies, std::uint16_t w_value,
+                                    std::uint16_t w_index, std::uint32_t *p_status) {
     // USB 3.0 §9.4.12：SET_SEL 是 SuperSpeed 才有的标准请求，USB 2.0 设备
     // 收到按 Request Error 处理（§9.2.7）；wValue/wIndex 必须为 0，wLength 必须为 6
     if (!is_superspeed(get_speed()) || w_value != 0 || w_index != 0 || exit_latencies.size() != 6) {
@@ -430,8 +485,8 @@ void DeviceHandler::request_set_configuration(std::uint16_t configuration_value,
 }
 
 void DeviceHandler::request_set_descriptor(std::uint8_t desc_type, std::uint8_t desc_index,
-                                                  std::uint16_t language_id, std::uint16_t descriptor_length,
-                                                  const data_type &descriptor, std::uint32_t *p_status) {
+                                           std::uint16_t language_id, std::uint16_t descriptor_length,
+                                           std::span<const std::uint8_t> descriptor, std::uint32_t *p_status) {
     (void) desc_type;
     (void) desc_index;
     (void) language_id;
@@ -445,62 +500,41 @@ void DeviceHandler::set_descriptor(std::uint16_t configuration_value) {
     (void) configuration_value;
 }
 
-data_type DeviceHandler::get_other_speed_descriptor(std::uint8_t language_id,
-                                                           std::uint16_t descriptor_length,
-                                                           std::uint32_t *p_status) {
-    // USB 2.0 §9.6.4：other_speed_configuration 只由高速能力设备提供
+std::size_t DeviceHandler::copy_other_speed_descriptor(std::span<std::uint8_t> out,
+                                                       std::uint32_t *p_status) const {
+    // USB 2.0 §9.6.4：other_speed_configuration 只由高速能力设备提供；
+    // 内容按另一速度（全速）生成，bDescriptorType 改为 OTHER_SPEED_CONFIGURATION
     if (static_cast<UsbSpeed>(handle_device.speed) != UsbSpeed::High) {
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        return 0;
     }
-    auto desc = get_configuration_descriptor(language_id, descriptor_length, p_status);
-    if (!desc.empty() && desc.size() >= 2) {
-        desc[1] = static_cast<std::uint8_t>(DescriptorType::OtherSpeedConfiguration);
-        convert_endpoints_to_full_speed(desc);
+    const auto required = copy_configuration_descriptor_for_speed(out, UsbSpeed::Full);
+    if (out.size() >= 2) {
+        out[1] = static_cast<std::uint8_t>(DescriptorType::OtherSpeedConfiguration);
     }
-    return desc;
+    return required;
 }
 
-data_type DeviceHandler::request_get_descriptor(std::uint8_t type, std::uint8_t language_id,
-                                                       std::uint16_t descriptor_length, std::uint32_t *p_status) {
-    auto desc_type = static_cast<DescriptorType>(type);
-    switch (desc_type) {
-        case DescriptorType::Device: {
-            SPDLOG_TRACE("设备get_device_descriptor");
-            return get_device_descriptor(language_id, descriptor_length, p_status);
-            break;
-        }
-        case DescriptorType::Configuration: {
-            SPDLOG_TRACE("设备get_configuration_descriptor");
-            return get_configuration_descriptor(language_id, descriptor_length, p_status);
-            break;
-        }
-        case DescriptorType::DeviceQualifier: {
-            SPDLOG_TRACE("设备get_device_qualifier_descriptor");
-            return get_device_qualifier_descriptor(language_id, descriptor_length, p_status);
-            break;
-        }
-        case DescriptorType::BOS: {
-            SPDLOG_TRACE("设备get_bos_descriptor");
-            return get_bos_descriptor(language_id, descriptor_length, p_status);
-            break;
-        }
-        case DescriptorType::String: {
-            SPDLOG_TRACE("设备get_string_descriptor");
-            // 走到这里时没有 wIndex 信息（接口级 GET_DESCRIPTOR 极少用于
-            // String），语言按设备声明的默认值处理；设备级路径在
-            // handle_control_urb 里用 wIndex 直接调用
-            return get_string_descriptor(get_string_language_id(), language_id, descriptor_length, p_status);
-        }
-        case DescriptorType::OtherSpeedConfiguration: {
-            SPDLOG_TRACE("设备get_other_speed_descriptor");
-            return get_other_speed_descriptor(language_id, descriptor_length, p_status);
-            break;
-        }
-        default: {
-            SPDLOG_DEBUG("请求非标准描述符 {:08b}", type);
-            return get_custom_descriptor(type, language_id, descriptor_length, p_status);
-        }
+std::size_t DeviceHandler::copy_descriptor(std::uint8_t type, std::uint8_t index,
+                                           std::span<std::uint8_t> out, std::uint32_t *p_status) const {
+    *p_status = 0;
+    switch (static_cast<DescriptorType>(type)) {
+        case DescriptorType::Device:
+            return copy_device_descriptor(out);
+        case DescriptorType::Configuration:
+            return copy_configuration_descriptor(out);
+        case DescriptorType::DeviceQualifier:
+            return copy_device_qualifier_descriptor(out, p_status);
+        case DescriptorType::BOS:
+            return copy_bos_descriptor(out, p_status);
+        case DescriptorType::String:
+            // 控制路径会单独处理字符串并使用 wIndex 作为 Language ID；
+            // 这里保留默认语言，供内部调用
+            return copy_string_descriptor(index, get_string_language_id(), out, p_status);
+        case DescriptorType::OtherSpeedConfiguration:
+            return copy_other_speed_descriptor(out, p_status);
+        default:
+            return copy_custom_descriptor(type, index, out, p_status);
     }
 }
 
@@ -539,15 +573,14 @@ void DeviceHandler::request_set_interface(std::uint16_t alternate_setting, std::
     *p_status = 0;
 }
 
-data_type DeviceHandler::get_device_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                                      std::uint32_t *p_status) {
-    data_type desc;
+std::size_t DeviceHandler::copy_device_descriptor(std::span<std::uint8_t> out) const {
     auto speed = static_cast<UsbSpeed>(handle_device.speed);
     // USB 3.0 §9.6.1：SuperSpeed 下 bMaxPacketSize0 是指数编码，唯一合法值
     // 为 9（512 字节）；USB 2.0 下该字段是实际字节数
     auto max_packet_size0 = (speed == UsbSpeed::Super || speed == UsbSpeed::SuperPlus)
                                     ? std::uint8_t{9}
                                     : static_cast<std::uint8_t>(handle_device.ep0_in.max_packet_size);
+    DescriptorWriter writer(out);
     DeviceDesc{0x12, static_cast<std::uint8_t>(DescriptorType::Device),
                effective_bcd_usb(speed, usb_version), // bcdUSB
                handle_device.device_class, handle_device.device_subclass, handle_device.device_protocol,
@@ -555,37 +588,33 @@ data_type DeviceHandler::get_device_descriptor(std::uint16_t language_id, std::u
                handle_device.vendor_id, handle_device.product_id,
                static_cast<std::uint16_t>(handle_device.device_bcd), // bcdDevice：整个 BCD 值按小端序列化
                string_manufacturer_value, string_product_value, string_serial_value, handle_device.num_configurations}
-            .append_to(desc);
-
-    if (descriptor_length < desc.size()) {
-        desc.resize(descriptor_length);
-    }
-    return desc;
+            .append_to(writer);
+    return writer.size();
 }
 
-data_type DeviceHandler::get_bos_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                                   std::uint32_t *p_status) {
+std::size_t DeviceHandler::copy_bos_descriptor(std::span<std::uint8_t> out,
+                                                std::uint32_t *p_status) const {
     // USB 3.0 §9.2.6.6：bcdUSB >= 0x0210 的设备才要求支持 BOS。更低版本设备
     // 收到 GET_DESCRIPTOR(BOS) 属于对设备不存在的描述符请求，按规范回 STALL
     auto speed = static_cast<UsbSpeed>(handle_device.speed);
     if (effective_bcd_usb(speed, usb_version) < 0x0210) {
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        return 0;
     }
     bool superspeed = is_superspeed(speed);
     // BOS 头 (5) + USB 2.0 Extension (7)，SuperSpeed 再加设备能力 (10)
-    data_type desc;
+    DescriptorWriter writer(out);
     BosHeaderDesc{0x05, static_cast<std::uint8_t>(DescriptorType::BOS),
                   static_cast<std::uint16_t>(superspeed ? 22 : 12),
                   static_cast<std::uint8_t>(superspeed ? 2 : 1)}
-            .append_to(desc);
+            .append_to(writer);
     BosUsb20ExtCapDesc{0x07,
                        0x10, // bDescriptorType: DEVICE CAPABILITY
                        0x02, // bDevCapabilityType: USB 2.0 EXTENSION
                        // USB 3.0 §9.6.2.1：SuperSpeed 设备的 USB 2.0 Extension
                        // 描述符必须把 bmAttributes bit1（LPM）置 1
                        static_cast<std::uint32_t>(superspeed ? 0x00000002 : 0x00000000)}
-            .append_to(desc);
+            .append_to(writer);
     if (superspeed) {
         // wSpeedsSupported: bit1 Full + bit2 High + bit3 Super（SuperSpeed
         // 设备必须同时支持至少一种 USB 2.0 速度）；bFunctionalitySupport = 3
@@ -600,25 +629,24 @@ data_type DeviceHandler::get_bos_descriptor(std::uint16_t language_id, std::uint
                      0x03,     // bFunctionalitySupport: SuperSpeed
                      0x01,     // bU1DevExitLat: 小于 1μs
                      0x0001}   // wU2DevExitLat: 小于 1μs
-                .append_to(desc);
+                .append_to(writer);
     }
-
-    if (descriptor_length < desc.size()) {
-        desc.resize(descriptor_length);
-    }
-    return desc;
+    return writer.size();
 }
 
-data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                                             std::uint32_t *p_status) {
-    const auto speed = static_cast<UsbSpeed>(handle_device.speed);
+std::size_t DeviceHandler::copy_configuration_descriptor(std::span<std::uint8_t> out) const {
+    return copy_configuration_descriptor_for_speed(out, static_cast<UsbSpeed>(handle_device.speed));
+}
+
+std::size_t DeviceHandler::copy_configuration_descriptor_for_speed(std::span<std::uint8_t> out,
+                                                                   UsbSpeed speed) const {
     const bool superspeed = is_superspeed(speed);
     // USB 3.0 §9.6.3 Table 9-15：SuperSpeed 下 bMaxPower 以 8mA 为单位，
     // USB 2.0 以 2mA 为单位（§9.6.3 Table 9-13），同一个额定电流编码不同
     const auto max_power_unit_ma = superspeed ? USB3_MAX_POWER_UNIT_MA : USB2_MAX_POWER_UNIT_MA;
-    data_type desc;
+    DescriptorWriter writer(out);
     ConfigHeaderDesc{0x09, static_cast<std::uint8_t>(DescriptorType::Configuration),
-                     0x00, // wTotalLength: 循环拼接完成后回填
+                     0x00, // wTotalLength：全部拼接后回填
                      static_cast<std::uint8_t>(handle_device.interfaces.size()), // bNumInterfaces
                      handle_device.configuration_value, // bConfigurationValue
                      string_configuration_value, // iConfiguration
@@ -626,7 +654,7 @@ data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id,
                      // DEVICE_REMOTE_WAKEUP 的 SET_FEATURE 行为一致
                      static_cast<std::uint8_t>(0x80 | (remote_wakeup_supported ? 0x20 : 0x00)),
                      encode_max_power(DEVICE_MAX_POWER_MA, max_power_unit_ma)} // bMaxPower
-            .append_to(desc);
+            .append_to(writer);
     // IAD（接口关联描述符）：多接口功能（RNDIS/UVC 等）在 Windows 上要识别
     // 为复合设备必须有 IAD（对齐内核 gadget 各功能的 *_iad_descriptor）。
     // 功能装配时通过 add_interface_association 登记到设备级；这里在功能首个
@@ -638,7 +666,7 @@ data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id,
         auto &intf = handle_device.interfaces[i];
         auto *handler = interface_handlers[i].get();
         if (const auto registered = get_interface_association(intf.interface_number)) {
-            registered->append_to(desc);
+            registered->append_to(writer);
         }
         else if (handler != nullptr) {
             // 接口类自己声明 IAD（UAC/UVC/ECM/RNDIS），设备级未登记时使用
@@ -647,14 +675,9 @@ data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id,
                 if (iad->iFunction == 0) {
                     iad->iFunction = handler->get_string_interface_value();
                 }
-                iad->append_to(desc);
+                iad->append_to(writer);
             }
         }
-        // 接口未注册 handler 时跳过 class-specific 描述符（与控制请求的 EPIPE 处理一致）
-        std::array<std::uint8_t, 255> class_specific_buffer{};
-        const auto class_specific_length = handler != nullptr
-                                                   ? handler->copy_class_specific_descriptor(class_specific_buffer)
-                                                   : std::size_t{0};
 
         auto num_alts = intf.endpoints.size();
         if (num_alts == 0)
@@ -666,7 +689,6 @@ data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id,
             auto &alt_endpoints = intf.endpoints.empty()
                                           ? no_endpoints
                                           : (alt < intf.endpoints.size() ? intf.endpoints[alt] : intf.endpoints[0]);
-            data_type intf_desc;
             InterfaceDesc{0x09, static_cast<std::uint8_t>(DescriptorType::Interface),
                           intf.interface_number, // bInterfaceNumber：严格按 interface_number
                           // 语义（多接口设备由装配方手动填写，见 UsbInterface::interface_number）
@@ -676,122 +698,132 @@ data_type DeviceHandler::get_configuration_descriptor(std::uint16_t language_id,
                           intf.interface_subclass, // bInterfaceSubClass
                           intf.interface_protocol, // bInterfaceProtocol
                           (handler ? handler->get_string_interface_value() : std::uint8_t{0})} // iInterface
-                    .append_to(intf_desc);
-            // class-specific 描述符默认只放 alt 0（TinyUSB 做法），alt>0 只放端点。
-            // 若放所有 alt，UVC 的 config descriptor 会被撑到超过 255 字节导致 Windows 截断解析失败。
-            // UAC 的 AS 接口描述符很小且 alt 1 必须有格式描述符，通过 put_class_specific_descriptor_in_all_alts 放行
+                    .append_to(writer);
+            // class-specific 描述符通常描述整个接口、与 alt 无关，默认
+            // 只放 alt 0；需要随 alt 变化的类（UAC AS 的格式描述符）通过
+            // class_specific_descriptor_in_all_alts() 放行。
+            // USB 2.0 §9.6.3 Table 9-10：wTotalLength 是 16 位，配置描述符
+            // 总长不受 255 限制；单个描述符的 bLength 才是 1 字节（§9.5）。
             bool all_alts = handler && handler->class_specific_descriptor_in_all_alts();
-            if ((alt == 0 || all_alts) && class_specific_length != 0) {
-                intf_desc.insert(intf_desc.end(), class_specific_buffer.begin(),
-                                 class_specific_buffer.begin() + class_specific_length);
+            if ((alt == 0 || all_alts) && handler != nullptr) {
+                // handler 直接写剩余缓冲；返回值是完整长度，超出时 advance
+                // 会让写入器进入溢出状态，后续描述符不会再越界写
+                writer.advance(handler->copy_class_specific_descriptor(writer.remaining()));
             }
             for (auto &endpoint: alt_endpoints) {
                 // USB 3.0 §9.6.6 Table 9-18：SuperSpeed 下 Bulk 的 wMaxPacketSize
                 // 固定 1024，Interrupt/Isochronous 在 bMaxBurst 大于 0 时也固定 1024
-                auto max_packet_size = superspeed ? superspeed_max_packet_size(endpoint) : endpoint.max_packet_size;
+                auto max_packet_size = configuration_max_packet_size(endpoint, speed);
                 EndpointDesc{0x07, static_cast<std::uint8_t>(DescriptorType::Endpoint),
                              endpoint.address, endpoint.attributes, max_packet_size, endpoint.interval}
-                        .append_to(intf_desc);
+                        .append_to(writer);
 
                 // USB 3.0 §9.6.5/§9.6.7：SuperSpeed 下每个非 EP0 端点的描述符
                 // 后必须紧跟其 Endpoint Companion 描述符，且位于类特定端点
                 // 描述符之前（伴随描述符紧跟所属端点描述符）
                 if (superspeed && !endpoint.is_ep0()) {
-                    make_ss_endpoint_companion(endpoint, max_packet_size).append_to(intf_desc);
+                    make_ss_endpoint_companion(endpoint, max_packet_size).append_to(writer);
                 }
 
                 // 端点级类特定描述符由接口 handler 按自己的类规则生成，
                 // 设备级基类只负责拼接（不再特判 UAC/UVC）
-                if (handler) {
-                    std::array<std::uint8_t, 255> endpoint_cs_buffer{};
-                    const auto endpoint_cs_length = handler->copy_class_specific_endpoint_descriptor(
-                            endpoint, endpoint_cs_buffer);
-                    intf_desc.insert(intf_desc.end(), endpoint_cs_buffer.begin(),
-                                     endpoint_cs_buffer.begin() + endpoint_cs_length);
+                if (handler != nullptr) {
+                    writer.advance(handler->copy_class_specific_endpoint_descriptor(
+                            endpoint, writer.remaining()));
                 }
             }
-            desc.insert(desc.end(), intf_desc.begin(), intf_desc.end());
         }
     }
-    desc[2] = static_cast<std::uint8_t>(desc.size());
-    desc[3] = static_cast<std::uint8_t>(desc.size() >> 8);
-    if (descriptor_length < desc.size()) {
-        desc.resize(descriptor_length);
+    // USB 2.0 §9.6.3 Table 9-10：wTotalLength 是完整配置（含所有接口、
+    // 端点、类和厂商描述符）的长度。主机可能只请求前 9 字节，但这里仍
+    // 必须回填完整值，主机随后按它重新读取整份配置
+    if (out.size() >= 4) {
+        const auto total = static_cast<std::uint16_t>(writer.size());
+        out[2] = static_cast<std::uint8_t>(total & 0xFF);
+        out[3] = static_cast<std::uint8_t>(total >> 8);
     }
-    return desc;
+    return writer.size();
 }
 
-data_type DeviceHandler::get_string_descriptor(std::uint16_t language_id, std::uint8_t descriptor_index,
-                                                      std::uint16_t descriptor_length, std::uint32_t *p_status) {
-    // 先尝试虚函数：允许子类处理特殊字符串索引（如 Microsoft OS 0xEE）
-    if (auto special = get_special_string_descriptor(descriptor_index)) {
-        if (descriptor_length < special->size())
-            special->resize(descriptor_length);
+std::size_t DeviceHandler::copy_string_descriptor(std::uint8_t index, std::uint16_t language_id,
+                                                  std::span<std::uint8_t> out,
+                                                  std::uint32_t *p_status) const {
+    // 操作系统专用字符串（如 MS OS 0xEE）由提供者优先接管
+    if (auto special = copy_special_string_descriptor(index, out)) {
         return *special;
     }
 
-    if (descriptor_index == 0) [[unlikely]] {
+    if (index == 0) {
         // USB 2.0 §9.6.7：字符串描述符索引 0 返回支持的 Language ID 列表
-        std::uint16_t langid = get_string_language_id();
-        data_type desc = {4,
-                          static_cast<std::uint8_t>(DescriptorType::String),
-                          static_cast<std::uint8_t>(langid & 0xFF),
-                          static_cast<std::uint8_t>(langid >> 8)};
-        if (descriptor_length < desc.size()) {
-            desc.resize(descriptor_length);
+        const std::uint16_t langid = get_string_language_id();
+        constexpr std::size_t required = 4;
+        if (out.size() >= 1) {
+            out[0] = 4;
         }
-        return desc;
+        if (out.size() >= 2) {
+            out[1] = static_cast<std::uint8_t>(DescriptorType::String);
+        }
+        if (out.size() >= 3) {
+            out[2] = static_cast<std::uint8_t>(langid & 0xFF);
+        }
+        if (out.size() >= 4) {
+            out[3] = static_cast<std::uint8_t>(langid >> 8);
+        }
+        return required;
     }
 
     // USB 2.0 §9.4.3：wIndex 是 Language ID；只支持一种语言，其他 LANGID 回 STALL
-    if (language_id != get_string_language_id()) [[unlikely]] {
+    if (language_id != get_string_language_id()) {
         SPDLOG_DEBUG("不支持的字符串 Language ID：0x{:04x}", language_id);
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        return 0;
     }
 
-    if (auto string_ret = string_pool.get_string(descriptor_index)) [[likely]] {
-        auto &string = string_ret.value();
+    std::size_t required = 0;
+    const bool found = string_pool.with_string(index, [&](const std::wstring &string) {
         // bLength 是单字节（USB 2.0 §9.5），最大 255：2 字节描述符头 + 每字符
         // 2 字节 UTF-16，最多 126 个字符。超长必须截断字符数据，否则 bLength
         // 溢出回绕，主机按 bLength 读取会得到与数据长度不一致的描述符
         constexpr std::size_t max_chars = (255 - 2) / 2;
-        auto chars = std::min(string.size(), max_chars);
-        data_type desc = {
-                static_cast<std::uint8_t>((chars + 1) * 2),
-                static_cast<std::uint8_t>(DescriptorType::String),
-        };
+        const auto chars = std::min(string.size(), max_chars);
+        required = 2 + chars * 2;
+        if (out.size() >= 1) {
+            out[0] = static_cast<std::uint8_t>(required);
+        }
+        if (out.size() >= 2) {
+            out[1] = static_cast<std::uint8_t>(DescriptorType::String);
+        }
         for (std::size_t i = 0; i < chars; ++i) {
-            desc.push_back(static_cast<std::uint8_t>(string[i]));
-            desc.push_back(static_cast<std::uint8_t>(string[i] >> 8));
+            const auto offset = 2 + i * 2;
+            if (offset + 1 >= out.size()) {
+                break;
+            }
+            out[offset] = static_cast<std::uint8_t>(string[i] & 0xFF);
+            out[offset + 1] = static_cast<std::uint8_t>((string[i] >> 8) & 0xFF);
         }
-        if (descriptor_length < desc.size()) {
-            desc.resize(descriptor_length);
-        }
-        return desc;
-    }
-    else {
-        SPDLOG_ERROR("非法字符串描述符索引：{}", descriptor_index);
+    });
+    if (!found) {
+        SPDLOG_ERROR("非法字符串描述符索引：{}", index);
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        return 0;
     }
+    return required;
 }
 
-data_type DeviceHandler::get_device_qualifier_descriptor(std::uint8_t language_id,
-                                                                std::uint16_t descriptor_length,
-                                                                std::uint32_t *p_status) {
+std::size_t DeviceHandler::copy_device_qualifier_descriptor(std::span<std::uint8_t> out,
+                                                            std::uint32_t *p_status) const {
     // USB 2.0 §9.6.2: 高速能力设备用 Device_Qualifier 报告另一速度（全速）
     // 的配置信息；全速/低速设备没有该描述符，收到请求回 STALL
     if (static_cast<UsbSpeed>(handle_device.speed) != UsbSpeed::High) {
         *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-        return {};
+        return 0;
     }
     // 返回全速模式下的设备描述信息（bMaxPacketSize0 等与高速相同）
     // bcdUSB 用 usb_version 的 operator uint16_t() 编码（BCD：major<<8 |
     // minor<<4 | patch），与 device descriptor 一致，不能只拆 minor/major
     // 漏掉 patch。拆成大小端两字节塞进字节数组描述符
     std::uint16_t bcd_usb = usb_version;
-    data_type desc = {
+    const std::array<std::uint8_t, 10> desc = {
             0x0A,                                                           // bLength
             static_cast<std::uint8_t>(DescriptorType::DeviceQualifier),     // bDescriptorType
             static_cast<std::uint8_t>(bcd_usb & 0x00FF),                    // bcdUSB 低字节
@@ -803,28 +835,31 @@ data_type DeviceHandler::get_device_qualifier_descriptor(std::uint8_t language_i
             handle_device.num_configurations,                               // bNumConfigurations
             0x00,                                                           // bReserved
     };
-    if (descriptor_length < desc.size()) {
-        desc.resize(descriptor_length);
-    }
-    return desc;
+    const auto length = std::min(out.size(), desc.size());
+    std::copy_n(desc.begin(), length, out.begin());
+    return desc.size();
 }
 
-std::optional<data_type> DeviceHandler::get_special_string_descriptor(std::uint8_t string_index) {
-    if (ms_os_descriptor.has_value() && string_index == MS_OS_STRING_INDEX) {
-        data_type descriptor(18);
-        const auto length = ms_os_descriptor->special_string(string_index, descriptor);
-        descriptor.resize(length);
-        return descriptor;
+std::optional<std::size_t> DeviceHandler::copy_special_string_descriptor(
+        std::uint8_t string_index, std::span<std::uint8_t> out) const {
+    for (const auto &provider: os_descriptor_providers) {
+        if (provider->claims_special_string(string_index)) {
+            return provider->special_string(string_index, out);
+        }
     }
     return std::nullopt;
 }
 
-data_type DeviceHandler::get_custom_descriptor(std::uint8_t type, std::uint8_t language_id,
-                                                      std::uint16_t descriptor_length, std::uint32_t *p_status) {
+std::size_t DeviceHandler::copy_custom_descriptor(std::uint8_t type, std::uint8_t index,
+                                                  std::span<std::uint8_t> out,
+                                                  std::uint32_t *p_status) const {
+    (void) type;
+    (void) index;
+    (void) out;
     // USB 2.0 §9.4.3：设备不支持请求的描述符类型时必须回 Request Error（STALL），
     // 不能留默认 StatusOK 回 0 长度成功应答
     *p_status = static_cast<std::uint32_t>(UrbStatusType::StatusEPIPE);
-    return {};
+    return 0;
 }
 
 // ====================  设备级接口 ====================
@@ -851,8 +886,52 @@ void DeviceHandler::notify_control_ready() {
     }
 }
 
+std::error_code DeviceHandler::add_os_descriptor_provider(
+        std::shared_ptr<OsDescriptorProvider> provider) {
+    if (!provider) {
+        return make_error_code(ErrorType::INVALID_ARG);
+    }
+    for (const auto &existing: os_descriptor_providers) {
+        if (existing.get() == provider.get()) {
+            return {};
+        }
+        // 特殊字符串索引是 8 位空间，可以完整检查冲突；厂商请求只能按
+        // 实际到达的 Setup 包匹配，登记时无法枚举，按登记顺序优先
+        for (std::uint16_t index = 0; index <= 0xFF; ++index) {
+            const auto value = static_cast<std::uint8_t>(index);
+            if (existing->claims_special_string(value) && provider->claims_special_string(value)) {
+                return make_error_code(ErrorType::OS_DESCRIPTOR_CONFLICT);
+            }
+        }
+    }
+    os_descriptor_providers.push_back(std::move(provider));
+    return {};
+}
+
 void DeviceHandler::set_ms_os_descriptor(MsOsDescriptor descriptor) {
-    ms_os_descriptor = std::move(descriptor);
+    auto provider = std::make_shared<MsOsDescriptorProvider>(std::move(descriptor));
+    if (ms_os_provider) {
+        const auto it = std::find(os_descriptor_providers.begin(), os_descriptor_providers.end(), ms_os_provider);
+        if (it != os_descriptor_providers.end()) {
+            *it = provider;
+        }
+        else {
+            os_descriptor_providers.push_back(provider);
+        }
+    }
+    else if (auto ec = add_os_descriptor_provider(provider)) {
+        // setter 没有错误返回；冲突说明另一个 OS 提供者占用了 0xEE，
+        // 此时保留原提供者，不能让 MS OS 覆盖别人的探测串
+        SPDLOG_ERROR("MS OS 描述符登记失败：{}", ec.message());
+        return;
+    }
+    ms_os_provider = std::move(provider);
+}
+
+bool DeviceHandler::supports_feature(DeviceFeature feature) const {
+    // 基类持有 MS OS 描述符槽，任何派生 handler 都能通过 set_ms_os_descriptor
+    // 启用它；其他能力默认不支持，由具体 handler 覆盖
+    return feature == DeviceFeature::MsOsDescriptors;
 }
 
 void DeviceHandler::notify_connection(bool connected) {
@@ -1450,23 +1529,24 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 // 统一产出；接口/端点 recipient 的类型（HID 0x21/0x22、UAC/UVC
                 // 的 CS_INTERFACE/CS_ENDPOINT）只有设备类知道，直接交给 handler，
                 // 不能再先问核心——否则同一个请求有两个来源，子类覆盖
-                // get_custom_descriptor 时会产生冲突
+                // copy_custom_descriptor 时会产生冲突
                 if (recipient == static_cast<std::uint8_t>(RequestRecipient::Device)) {
                     std::uint32_t status = 0;
-                    data_type descriptor;
+                    std::size_t required = 0;
                     if (static_cast<DescriptorType>(desc_type) == DescriptorType::String) {
-                        descriptor = get_string_descriptor(setup.index, desc_index, setup.length, &status);
+                        required = copy_string_descriptor(desc_index, setup.index, in_buffer, &status);
                     }
                     else {
-                        descriptor = request_get_descriptor(desc_type, setup.index, setup.length, &status);
+                        required = copy_descriptor(desc_type, setup.index, in_buffer, &status);
                     }
                     // USB 2.0 §9.4.3：不支持的描述符回 Request Error，且错误
                     // 应答不能带数据阶段
-                    if (status != 0 || descriptor.empty()) {
+                    if (status != 0 || required == 0) {
                         return ControlResult::stall();
                     }
-                    const auto length = std::min(descriptor.size(), in_buffer.size());
-                    std::copy_n(descriptor.begin(), length, in_buffer.begin());
+                    // 主机 wLength 可能只覆盖描述符前缀（典型是先读 9 字节
+                    // 配置头），只回它请求的长度
+                    const auto length = std::min(required, in_buffer.size());
                     return ControlResult::data_in(length);
                 }
 
@@ -1485,18 +1565,16 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                 }
 
                 // 接口 handler 的类请求钩子优先（HID 的 HID/Report 描述符）；
-                // 没有重写时再走 类描述符接口
+                // 没有处理时再走类描述符接口
                 std::uint32_t handler_status = 0;
-                auto handler_descriptor = handler->request_get_descriptor(desc_type, desc_index, setup.length,
-                                                                          &handler_status);
-                if (handler_status == 0 && !handler_descriptor.empty()) {
-                    const auto length = std::min(handler_descriptor.size(), in_buffer.size());
-                    std::copy_n(handler_descriptor.begin(), length, in_buffer.begin());
-                    return ControlResult::data_in(length);
+                const auto handler_required = handler->copy_descriptor(desc_type, desc_index, in_buffer,
+                                                                       &handler_status);
+                if (handler_status == 0 && handler_required > 0) {
+                    return ControlResult::data_in(std::min(handler_required, in_buffer.size()));
                 }
                 const auto length = handler->class_specific_descriptor_data(desc_type, desc_index, in_buffer);
                 if (length > 0) {
-                    return ControlResult::data_in(length);
+                    return ControlResult::data_in(std::min(length, in_buffer.size()));
                 }
                 return ControlResult::stall();
             }
@@ -1505,10 +1583,10 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                     return ControlResult::stall();
                 }
                 std::uint32_t status = 0;
-                const data_type descriptor(out_data.begin(), out_data.end());
                 request_set_descriptor(static_cast<std::uint8_t>(setup.value >> 8),
                                        static_cast<std::uint8_t>(setup.value & 0xFF), setup.index, setup.length,
-                                       descriptor, &status);
+                                       out_data.first(std::min<std::size_t>(setup.length, out_data.size())),
+                                       &status);
                 return status == 0 ? ControlResult::handled() : ControlResult::stall();
             }
             case StandardRequest::SynchFrame: {
@@ -1535,8 +1613,7 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
                     return ControlResult::stall();
                 }
                 std::uint32_t status = 0;
-                const data_type exit_latencies(out_data.begin(), out_data.end());
-                request_set_sel(exit_latencies, setup.value, setup.index, &status);
+                request_set_sel(out_data.first(6), setup.value, setup.index, &status);
                 return status == 0 ? ControlResult::handled() : ControlResult::stall();
             }
             case StandardRequest::SetIsochDelay: {
@@ -1566,11 +1643,15 @@ ControlResult DeviceHandler::control(const SetupPacket &setup, std::span<const s
             return dispatch_to_interface(endpoint != nullptr ? endpoint->handler : nullptr);
         }
         if (type == static_cast<std::uint8_t>(RequestType::Vendor) &&
-            recipient == static_cast<std::uint8_t>(RequestRecipient::Device) &&
-            ms_os_descriptor.has_value()) {
-            ControlResult result;
-            if (ms_os_descriptor->control(setup, in_buffer, result)) {
-                return result;
+            recipient == static_cast<std::uint8_t>(RequestRecipient::Device)) {
+            for (const auto &provider: os_descriptor_providers) {
+                if (!provider->claims_control(setup)) {
+                    continue;
+                }
+                ControlResult result;
+                if (provider->control(setup, in_buffer, result)) {
+                    return result;
+                }
             }
         }
         if (recipient == static_cast<std::uint8_t>(RequestRecipient::Device)) {

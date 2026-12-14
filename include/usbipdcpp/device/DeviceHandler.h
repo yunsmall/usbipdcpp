@@ -12,11 +12,13 @@
 #include <vector>
 
 #include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 #include "usbipdcpp/device/DeviceHooks.h"
 #include "usbipdcpp/device/EndpointTypes.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/MsOsDescriptor.h"
+#include "usbipdcpp/device/OsDescriptorProvider.h"
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/EndpointTable.h"
 #include "usbipdcpp/utils/FixedVector.h"
@@ -24,6 +26,8 @@
 #include "usbipdcpp/utils/StringPool.h"
 
 namespace usbipdcpp::device {
+
+enum class DeviceFeature;
 
 class USBIPDCPP_DEVICE_API DeviceHandler {
 public:
@@ -160,6 +164,28 @@ public:
      * @param descriptor MS OS Compatible ID 配置
      */
     virtual void set_ms_os_descriptor(MsOsDescriptor descriptor);
+
+    /**
+     * @brief 登记一个操作系统专用描述符提供者
+     *
+     * 提供者接管自己的特殊字符串索引和厂商请求；核心按登记顺序询问，
+     * 不再把 Windows 的行为写死在设备模型里。特殊字符串索引冲突在登记
+     * 时直接拒绝。
+     * @param provider 提供者；生命周期由设备 handler 持有
+     * @return 成功返回空；冲突返回 OS_DESCRIPTOR_CONFLICT
+     */
+    [[nodiscard]] std::error_code add_os_descriptor_provider(std::shared_ptr<OsDescriptorProvider> provider);
+
+    /**
+     * @brief 查询设备级 handler 是否支持某项功能要求
+     *
+     * 功能通过 VirtualFunction::requires_feature() 声明依赖，builder 在
+     * 绑定接口前询问这里；不支持时 build() 返回 DEVICE_FEATURE_UNSUPPORTED。
+     * 基类实现支持 MS OS 描述符；自定义 handler 可以按自己的能力覆盖。
+     * @param feature 能力
+     * @return 支持返回 true
+     */
+    [[nodiscard]] virtual bool supports_feature(DeviceFeature feature) const;
 
     /**
      * @brief 通知设备类会话建立或断开
@@ -434,21 +460,30 @@ protected:
     virtual std::uint16_t request_get_status(std::uint32_t *p_status);
     virtual void request_set_address(std::uint16_t address, std::uint32_t *status);
     virtual void request_set_configuration(std::uint16_t configuration_value, std::uint32_t *p_status);
+    /**
+     * @brief 处理 SET_DESCRIPTOR（USB 2.0 §9.4.8，可选请求）
+     * @param desc_type 描述符类型（wValue 高字节）
+     * @param desc_index 描述符索引（wValue 低字节）
+     * @param language_id 语言 ID（wIndex）
+     * @param descriptor_length wLength
+     * @param descriptor 数据阶段内容，只在回调期间有效
+     * @param p_status 输出状态；默认实现置 EPIPE
+     */
     virtual void request_set_descriptor(std::uint8_t desc_type, std::uint8_t desc_index, std::uint16_t language_id,
-                                        std::uint16_t descriptor_length, const data_type &descriptor,
+                                        std::uint16_t descriptor_length, std::span<const std::uint8_t> descriptor,
                                         std::uint32_t *p_status);
 
     virtual void request_set_feature(std::uint16_t feature_selector, std::uint32_t *p_status);
 
     /**
      * @brief 处理 SET_SEL（USB 3.0 §9.4.12），保存主机给出的 U1/U2 退出时延
-     * @param exit_latencies 数据阶段的 6 字节（U1SEL、U1PEL、U2SEL、U2PEL，单位 μs）
+     * @param exit_latencies 数据阶段的 6 字节（U1SEL、U1PEL、U2SEL、U2PEL，单位 μs），只在回调期间有效
      * @param w_value Setup 包的 wValue，规范要求必须为 0
      * @param w_index Setup 包的 wIndex，规范要求必须为 0
      * @param p_status 输出状态；非 SuperSpeed、参数非法或长度不是 6 时置 EPIPE
      */
-    virtual void request_set_sel(const data_type &exit_latencies, std::uint16_t w_value, std::uint16_t w_index,
-                                 std::uint32_t *p_status);
+    virtual void request_set_sel(std::span<const std::uint8_t> exit_latencies, std::uint16_t w_value,
+                                 std::uint16_t w_index, std::uint32_t *p_status);
 
     /**
      * @brief 处理 SET_ISOCH_DELAY（USB 3.0 §9.4.11）
@@ -457,8 +492,21 @@ protected:
      */
     virtual void request_set_isoch_delay(std::uint16_t delay_ns, std::uint32_t *p_status);
 
-    data_type request_get_descriptor(std::uint8_t type, std::uint8_t language_id, std::uint16_t descriptor_length,
-                                     std::uint32_t *p_status);
+public:
+    /**
+     * @brief 处理设备级 GET_DESCRIPTOR（枚举路径，不分配堆）
+     *
+     * 所有 copy_* 描述符方法遵循同一约定：把能放下的字节写进 out，返回
+     * 完整描述符长度。主机只请求前 N 字节（典型是先读 9 字节配置头）时
+     * out 很短，但返回值仍是完整长度，供调用方决定 DataIn 的实际长度。
+     * @param type 描述符类型（wValue 高字节）
+     * @param index 描述符索引（wValue 低字节）
+     * @param out 输出缓冲（大小等于主机 wLength）
+     * @param p_status 输出状态；不支持时置 EPIPE
+     * @return 完整描述符长度
+     */
+    std::size_t copy_descriptor(std::uint8_t type, std::uint8_t index, std::span<std::uint8_t> out,
+                                std::uint32_t *p_status) const;
 
     /**
      * @brief 按接口号（bInterfaceNumber，即控制请求的 wIndex）查找接口
@@ -475,14 +523,14 @@ protected:
     void request_set_interface(std::uint16_t alternate_setting, std::uint16_t intf, std::uint32_t *p_status);
 
 
-    virtual data_type get_device_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                            std::uint32_t *p_status);
-    virtual data_type get_bos_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                         std::uint32_t *p_status);
-    virtual data_type get_configuration_descriptor(std::uint16_t language_id, std::uint16_t descriptor_length,
-                                                   std::uint32_t *p_status);
-    virtual data_type get_string_descriptor(std::uint16_t language_id, std::uint8_t descriptor_index,
-                                            std::uint16_t descriptor_length, std::uint32_t *p_status);
+public:
+    [[nodiscard]] virtual std::size_t copy_device_descriptor(std::span<std::uint8_t> out) const;
+    [[nodiscard]] virtual std::size_t copy_bos_descriptor(std::span<std::uint8_t> out,
+                                                          std::uint32_t *p_status) const;
+    [[nodiscard]] virtual std::size_t copy_configuration_descriptor(std::span<std::uint8_t> out) const;
+    [[nodiscard]] virtual std::size_t copy_string_descriptor(std::uint8_t index, std::uint16_t language_id,
+                                                             std::span<std::uint8_t> out,
+                                                             std::uint32_t *p_status) const;
 
     /**
      * @brief 字符串描述符使用的 Language ID（USB 2.0 §9.6.7）
@@ -493,28 +541,31 @@ protected:
     [[nodiscard]] virtual std::uint16_t get_string_language_id() const {
         return 0x0409;
     }
-    virtual data_type get_device_qualifier_descriptor(std::uint8_t language_id, std::uint16_t descriptor_length,
-                                                      std::uint32_t *p_status);
-    virtual data_type get_other_speed_descriptor(std::uint8_t language_id, std::uint16_t descriptor_length,
-                                                 std::uint32_t *p_status);
+    [[nodiscard]] virtual std::size_t copy_device_qualifier_descriptor(std::span<std::uint8_t> out,
+                                                                       std::uint32_t *p_status) const;
+    [[nodiscard]] virtual std::size_t copy_other_speed_descriptor(std::span<std::uint8_t> out,
+                                                                  std::uint32_t *p_status) const;
 
     /**
-     * @brief If host wants a descriptor which is not in enum DescriptorType, then this function will be called
-     * @param type descriptor tye
-     * @param language_id which language
-     * @param descriptor_length descriptor_length
-     * @param p_status
-     * @return descriptor
+     * @brief 处理主机请求的非标准描述符
+     * @param type 描述符类型（wValue 高字节）
+     * @param index 描述符索引（wValue 低字节）
+     * @param out 输出缓冲
+     * @param p_status 输出状态；不支持时置 EPIPE
+     * @return 完整描述符长度；0 表示不支持
      */
-    virtual data_type get_custom_descriptor(std::uint8_t type, std::uint8_t language_id,
-                                            std::uint16_t descriptor_length, std::uint32_t *p_status);
+    [[nodiscard]] virtual std::size_t copy_custom_descriptor(std::uint8_t type, std::uint8_t index,
+                                                             std::span<std::uint8_t> out,
+                                                             std::uint32_t *p_status) const;
 
     /**
-     * @brief 处理特殊字符串索引（如 Microsoft OS 0xEE）
-     * @param string_index 字符串索引
-     * @return 描述符；nullopt 表示继续走 string_pool 查找
+     * @brief 写特殊字符串描述符（由操作系统描述符提供者接管）
+     * @param index 字符串索引
+     * @param out 输出缓冲
+     * @return 完整长度；nullopt 表示没有提供者接管该索引
      */
-    virtual std::optional<data_type> get_special_string_descriptor(std::uint8_t string_index);
+    [[nodiscard]] std::optional<std::size_t> copy_special_string_descriptor(
+            std::uint8_t index, std::span<std::uint8_t> out) const;
 
     virtual void set_descriptor(std::uint16_t configuration_value);
 
@@ -645,13 +696,14 @@ protected:
 
     /// 传输/UDC 后端的就绪钩子（端点语义）
     DeviceHooks hooks{};
-    /// Microsoft OS 1.0 描述符（RNDIS 等）
-    std::optional<MsOsDescriptor> ms_os_descriptor;
+    /// 操作系统专用描述符提供者（MS OS 只是其中一个），按登记顺序询问
+    std::vector<std::shared_ptr<OsDescriptorProvider>> os_descriptor_providers;
+    /// MS OS 提供者的当前位置；set_ms_os_descriptor 重复调用时原位替换
+    std::shared_ptr<MsOsDescriptorProvider> ms_os_provider;
 
     /// 设备 GET_STATUS 状态字（bit0 self-powered、bit1 remote wakeup、
     /// bit2 U1 Enable、bit3 U2 Enable、bit4 LTM Enable，USB 3.0 §9.4.5
-    /// Figure 9-5）。标准请求在会话接收线程处理，描述符构造在连接前，
-    /// 不需要额外同步
+    /// Figure 9-5）。标准请求在会话接收线程处理，状态只在控制路径读写
     std::uint16_t device_status = 0;
     /// 是否支持远程唤醒（见 set_remote_wakeup_support）
     bool remote_wakeup_supported = false;
@@ -678,6 +730,9 @@ public:
 private:
     VirtualInterfaceHandler *find_interface_handler(std::uint8_t interface_number) const noexcept;
     EndpointInfo *find_endpoint(std::uint8_t address) noexcept;
+    /// 按指定速度生成配置描述符；other_speed 请求用 Full 速度生成
+    [[nodiscard]] std::size_t copy_configuration_descriptor_for_speed(std::span<std::uint8_t> out,
+                                                                      UsbSpeed speed) const;
     void rebuild_endpoint_index() noexcept;
     void disable_all_endpoints();
     bool enable_interface_endpoints(std::uint8_t interface_number, std::uint8_t alternate_setting);
@@ -687,6 +742,9 @@ private:
     void set_endpoint_halted_state(std::uint8_t address, bool halted_state);
     /// 每个接口的处理器，下标与 handle_device.interfaces 对齐；持有所有权
     std::vector<std::shared_ptr<VirtualInterfaceHandler>> interface_handlers;
+    /// 接口 handler 没有提供操作器时，核心为每个接口创建的默认操作器。
+    /// 按接口独立，避免所有端点共享一个传输池
+    std::vector<std::unique_ptr<GenericTransferOperator>> default_interface_operators;
     /// 端点地址 → 处理器（setup 阶段登记，端点热路径直接下标访问）
     EndpointArray<VirtualInterfaceHandler *> endpoint_handlers;
     /// 接口号 → 处理器（标准请求按 wIndex 路由）
