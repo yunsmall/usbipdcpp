@@ -90,6 +90,13 @@ option(
 )
 
 option(USBIPDCPP_BUILD_USBIP "Build USB/IP transport" ON)
+# 1.x 选项名兼容：下游仍传 USBIPDCPP_BUILD_VIRTUAL_DEVICE 时映射到新名字
+if (DEFINED USBIPDCPP_BUILD_VIRTUAL_DEVICE AND NOT DEFINED USBIPDCPP_BUILD_DEVICE)
+    set(USBIPDCPP_BUILD_DEVICE ${USBIPDCPP_BUILD_VIRTUAL_DEVICE} CACHE BOOL
+            "Build endpoint-first device stack" FORCE)
+    message(DEPRECATION
+            "USBIPDCPP_BUILD_VIRTUAL_DEVICE is deprecated; use USBIPDCPP_BUILD_DEVICE")
+endif ()
 option(USBIPDCPP_BUILD_DEVICE "Build endpoint-first device stack" ON)
 option(USBIPDCPP_BUILD_LIBUSB_COMPONENTS "Build transport-independent libusb executor component" ON)
 option(USBIPDCPP_BUILD_LOOPBACK "Build in-process loopback transport" ON)

@@ -11,7 +11,7 @@ find_dependency(spdlog)
 # loopback / raw_gadget 时不要求安装 asio。
 # 构建时用 pkgconf 找的 asio，导出目标引用 PkgConfig::asio，消费方必须用
 # 同样的方式创建同名目标（apt 的 libasio-dev 只有 .pc，没有 CMake config）
-if (TARGET usbipdcpp::usbipdcpp OR TARGET usbipdcpp::usbredir OR TARGET usbipdcpp::virtual_device)
+if (TARGET usbipdcpp::usbipdcpp OR TARGET usbipdcpp::usbredir)
     if (@USBIPDCPP_CONFIG_ASIO_PKGCONF@)
         find_dependency(PkgConfig)
         pkg_check_modules(asio REQUIRED IMPORTED_TARGET asio)
@@ -27,10 +27,24 @@ if(TARGET usbipdcpp::libusb OR TARGET usbipdcpp::usbip_libusb OR TARGET usbipdcp
     pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
 endif()
 
+if (device IN_LIST usbipdcpp_FIND_COMPONENTS)
+    if(TARGET usbipdcpp::device)
+        set(usbipdcpp_device_FOUND TRUE)
+    endif()
+endif ()
+
+# 1.x 的组件/目标名是 virtual_device；2.x 改名为 device。保留旧名映射，
+# 避免下游 CMakeLists 升级后直接找不到包
 if (virtual_device IN_LIST usbipdcpp_FIND_COMPONENTS)
-    if(TARGET usbipdcpp::virtual_device)
+    if(TARGET usbipdcpp::device)
         set(usbipdcpp_virtual_device_FOUND TRUE)
     endif()
+endif ()
+
+if (TARGET usbipdcpp::device AND NOT TARGET usbipdcpp::virtual_device)
+    add_library(usbipdcpp::virtual_device INTERFACE IMPORTED)
+    set_target_properties(usbipdcpp::virtual_device PROPERTIES
+            INTERFACE_LINK_LIBRARIES usbipdcpp::device)
 endif ()
 
 if (loopback IN_LIST usbipdcpp_FIND_COMPONENTS)
