@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -133,6 +134,25 @@ TEST(FixedVector, ResizeGrowAndShrink) {
     vector.resize(0);
     EXPECT_EQ(Counted::alive, 0);
     EXPECT_TRUE(vector.empty());
+}
+
+TEST(FixedVector, ResizeUninitializedGrowsShrinkAndClamps) {
+    FixedVector<std::uint8_t, 4> vector;
+    vector.resize_uninitialized(3);
+    ASSERT_EQ(vector.size(), 3u);
+    // 只调整长度，随后的整段覆盖由调用方负责
+    vector[0] = 1;
+    vector[1] = 2;
+    vector[2] = 3;
+    EXPECT_EQ(vector.data()[2], 3);
+
+    vector.resize_uninitialized(1);
+    EXPECT_EQ(vector.size(), 1u);
+    EXPECT_EQ(vector[0], 1);
+
+    vector.resize_uninitialized(100);
+    EXPECT_EQ(vector.size(), 4u);
+    EXPECT_TRUE(vector.full());
 }
 
 TEST(FixedVector, CopyAndMove) {

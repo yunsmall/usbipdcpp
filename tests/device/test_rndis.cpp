@@ -2,8 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -734,4 +736,170 @@ TEST(RndisFunction, BuilderConfiguresMsOsCompatibleId) {
     ASSERT_EQ(result.action, ControlAction::DataIn);
     EXPECT_EQ(std::string(buffer.begin() + 18, buffer.begin() + 23), "RNDIS");
     EXPECT_EQ(std::string(buffer.begin() + 26, buffer.begin() + 33), "5162001");
+}
+
+TEST(RndisProtocol, PacketHeaderWriteToMatchesAppendTo) {
+    const RndisPacketHeader header{
+            static_cast<std::uint32_t>(rndis_msg(RndisMessageType::Packet)), 44u + 1500u, 36u, 1500u,
+    };
+    std::array<std::uint8_t, sizeof(RndisPacketHeader)> direct{};
+    header.write_to(direct);
+
+    std::vector<std::uint8_t> appended;
+    ASSERT_TRUE(header.append_to(appended));
+    ASSERT_EQ(appended.size(), direct.size());
+    EXPECT_TRUE(std::equal(appended.begin(), appended.end(), direct.begin()));
+
+    // 字段按小端线格式写入，与 host 解析的 DataOffset 基准一致
+    RndisPacketHeader parsed{};
+    std::memcpy(&parsed, direct.data(), sizeof(parsed));
+    EXPECT_EQ(parsed.message_length, 1544u);
+    EXPECT_EQ(data_start_offset(parsed), 44u);
+}
+
+// ==================== 直连 I/O ====================
+
+TEST(Rndis, DirectInServesQueuedMessage) {
+    RndisFixture f;
+    f.data.on_connection();
+    const std::vector<std::uint8_t> frame(60, 0x88);
+    ASSERT_EQ(f.data.send_frame(frame), frame.size());
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 2048, source));
+    ASSERT_GE(source.length, 44u + frame.size());
+    EXPECT_EQ(source.memory[0], static_cast<std::uint8_t>(rndis_msg(RndisMessageType::Packet)));
+    EXPECT_EQ(source.memory[44], 0x88);
+
+    std::array<std::uint8_t, 256> buffer{};
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+
+    ASSERT_NE(source.complete, nullptr);
+    source.complete(source.context, source.length, 0);
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+    EXPECT_FALSE(f.data.start_direct_in(0x81, 2048, source));
+}
+
+TEST(Rndis, DirectInNotConsumedKeepsMessageForBufferedPath) {
+    RndisFixture f;
+    f.data.on_connection();
+    const std::vector<std::uint8_t> frame(50, 0x99);
+    ASSERT_EQ(f.data.send_frame(frame), frame.size());
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 2048, source));
+    source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
+
+    std::array<std::uint8_t, 256> buffer{};
+    const auto result = f.data.on_in(0x81, buffer);
+    ASSERT_EQ(result.status, InStatus::Data);
+    EXPECT_EQ(buffer[0], static_cast<std::uint8_t>(rndis_msg(RndisMessageType::Packet)));
+    EXPECT_EQ(buffer[44], 0x99);
+}
+
+TEST(Rndis, DirectInDisconnectReleasesHeldMessage) {
+    RndisFixture f;
+    f.data.on_connection();
+    ASSERT_EQ(f.data.send_frame(std::vector<std::uint8_t>(32, 0x71)), 32u);
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 2048, source));
+    f.data.on_disconnection();
+
+    std::array<std::uint8_t, 256> buffer{};
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+    EXPECT_FALSE(f.data.start_direct_in(0x81, 2048, source));
+}
+
+TEST(Rndis, DirectOutWritesReassemblyBufferAndDecodesPackets) {
+    RndisFixture f;
+    f.data.on_connection();
+    std::vector<std::uint8_t> frame(60, 0x42);
+    frame[0] = 0x02;
+    const auto message = make_packet(frame);
+    const auto split = static_cast<std::size_t>(64);
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, split, sink));
+    ASSERT_EQ(sink.capacity, split);
+    std::copy_n(message.begin(), split, sink.memory.begin());
+    sink.complete(sink.context, split, 0);
+    EXPECT_TRUE(f.backend.received.empty());
+
+    ASSERT_TRUE(f.data.start_direct_out(0x01, split, sink));
+    const auto remaining = message.size() - split;
+    std::copy(message.begin() + static_cast<std::ptrdiff_t>(split), message.end(), sink.memory.begin());
+    sink.complete(sink.context, remaining, 0);
+
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Rndis, DirectOutHandlesAggregatedMessages) {
+    RndisFixture f;
+    f.data.on_connection();
+    std::vector<std::uint8_t> first(20, 0x11);
+    std::vector<std::uint8_t> second(30, 0x22);
+    first[0] = 0x02;
+    second[0] = 0x02;
+    auto message = make_packet(first);
+    const auto second_message = make_packet(second);
+    message.insert(message.end(), second_message.begin(), second_message.end());
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, message.size(), sink));
+    std::copy(message.begin(), message.end(), sink.memory.begin());
+    sink.complete(sink.context, message.size(), 0);
+
+    ASSERT_EQ(f.backend.received.size(), 2u);
+    EXPECT_EQ(f.backend.received[0], first);
+    EXPECT_EQ(f.backend.received[1], second);
+}
+
+TEST(Rndis, DirectOutNotConsumedFallsBackToOnOut) {
+    RndisFixture f;
+    f.data.on_connection();
+    std::vector<std::uint8_t> frame(60, 0x43);
+    frame[0] = 0x02;
+    const auto message = make_packet(frame);
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, message.size(), sink));
+    sink.complete(sink.context, 0, DIRECT_IO_NOT_CONSUMED);
+
+    f.data.on_out(0x01, message);
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Rndis, DirectOutAbortKeepsStreamState) {
+    RndisFixture f;
+    f.data.on_connection();
+    std::vector<std::uint8_t> frame(40, 0x54);
+    frame[0] = 0x02;
+    const auto message = make_packet(frame);
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, message.size(), sink));
+    sink.complete(sink.context, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+    EXPECT_TRUE(f.backend.received.empty());
+
+    // 中止写入的数据不能进入消息流，下一笔普通传输仍能解析
+    f.data.on_out(0x01, message);
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Rndis, DirectOutRejectedWhenRxQueueIsFull) {
+    auto device = RndisFixture::make_device(UsbSpeed::High);
+    RndisDataInterfaceHandler data{device.interfaces[1], nullptr};
+    data.set_interface_number(1);
+    data.on_connection();
+    data.set_rx_max_pending(1);
+    std::vector<std::uint8_t> frame(20, 0x66);
+    frame[0] = 0x02;
+    data.on_out(0x01, make_packet(frame));
+
+    DirectIoSink sink;
+    EXPECT_FALSE(data.start_direct_out(0x01, 64, sink));
 }

@@ -205,10 +205,23 @@ struct DirectTransferIo {
 and a file); the device class plugs in through `start_direct_in`/
 `start_direct_out`, which return `DirectIoSource`/`DirectIoSink`. No RTTI is
 used and byte-stream base classes carry no fd semantics; backends that cannot
-do zero-copy do not implement these methods. The second zero-copy path is `alloc_transfer_handle`
+do zero-copy do not implement these methods. After allocating a transfer
+handle, the adapter asks `supports_direct_memory(handle)` **per handle**: one
+operator may hand out different handle kinds and only some of them can consume
+device-class memory directly. The second zero-copy path is `alloc_transfer_handle`
 accepting caller `storage` (DCD endpoint buffers, raw-gadget ioctl buffers):
 when the operator accepts it, the transfer uses that memory directly and one
 copy is skipped.
+
+The DCD backend reuses the same direct-I/O contract: when
+`DcdOps::supports_direct_memory()` is true, non-isochronous IN/OUT first try
+`start_direct_*` and hand the device-class memory straight to `ep_xfer`. If the
+memory is empty or an OUT sink is smaller than the armed length, the adapter
+calls `complete(..., DIRECT_IO_NOT_CONSUMED)`, the device class keeps its state,
+and the endpoint buffer path takes over. A successful `start_direct_*` does not
+advance state by itself; only `complete()` does. Endpoint disable, bus reset,
+and stop must complete every in-flight direct transfer exactly once.
+Isochronous endpoints never use direct I/O.
 
 ## 5. Threading
 

@@ -73,10 +73,10 @@ void HidVirtualInterfaceHandler::on_connection() {
         // 报告不同”才补发一帧（例如断连期间按下的键、按钮）。从没上报过
         // 且本次连接前没有任何状态变化时，不补发空报告。
         ReportBuffer report;
-        report.resize(max_report_size_);
+        resize_for_overwrite(report, max_report_size_);
         const auto length = fill_report(report);
         if (length > 0) {
-            report.resize(std::min(length, report.size()));
+            resize_for_overwrite(report, std::min(length, report.size()));
             const bool changed =
                     have_delivered_report_
                             ? (report.size() != last_delivered_report_.size() ||
@@ -232,7 +232,7 @@ void HidVirtualInterfaceHandler::mark_dirty_locked() {
     // 一次状态变化可能产生多份报告（键盘标准键 + Consumer 键）：循环排干，
     // fill_report 返回 0 或派生类报告没有更多内容时停止
     ReportBuffer report;
-    report.resize(max_report_size_);
+    resize_for_overwrite(report, max_report_size_);
     for (int emitted = 0; emitted < 8; ++emitted) {
         const auto length = fill_report(report);
         if (length == 0) {

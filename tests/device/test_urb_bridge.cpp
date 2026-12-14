@@ -13,9 +13,11 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/EndpointTypes.h"
 #include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 
 #include "non_owning.h"
@@ -48,10 +50,49 @@ private:
     std::vector<TransferCompletion> completions_;
 };
 
+/**
+ * @brief 声明支持直连、但 bind_direct_in 仍失败的通用操作器
+ *
+ * 覆盖“设备类已经给出直连源、操作器却无法绑定”的回退路径。
+ */
+class DirectClaimOperator final : public GenericTransferOperator {
+public:
+    [[nodiscard]] bool supports_direct_memory(void *) const override {
+        return supported;
+    }
+
+    bool supported = true;
+};
+
 class BridgeHandler final : public VirtualInterfaceHandler {
 public:
     explicit BridgeHandler(UsbInterface &interface) : VirtualInterfaceHandler(interface) {
     }
+
+    [[nodiscard]] TransferOperator *get_transfer_operator() override {
+        return &direct_op_;
+    }
+
+    bool start_direct_in(std::uint8_t address, std::size_t max_length, DirectIoSource &source) override {
+        ++direct_in_calls;
+        if (!direct_in_enabled || address != 0x81 || direct_data.empty() || max_length == 0) {
+            return false;
+        }
+        const auto length = std::min(max_length, direct_data.size());
+        source.memory = {direct_data.data(), length};
+        source.length = length;
+        source.complete = &BridgeHandler::note_direct_in;
+        source.context = this;
+        return true;
+    }
+
+    static void note_direct_in(void *context, std::size_t actual, std::uint32_t status) noexcept {
+        auto *self = static_cast<BridgeHandler *>(context);
+        ++self->direct_completions;
+        self->direct_complete_actual = actual;
+        self->direct_complete_status = status;
+    }
+
     InResult on_in(std::uint8_t, std::span<std::uint8_t> buffer) override {
         if (in_data.empty()) {
             return zero_length ? InResult::zero_length() : InResult::no_data();
@@ -134,6 +175,14 @@ public:
     bool out_ready = true;
     bool zero_length = false;
     bool control_data_ready = false;
+
+    DirectClaimOperator direct_op_;
+    bool direct_in_enabled = false;
+    std::vector<std::uint8_t> direct_data;
+    int direct_in_calls = 0;
+    int direct_completions = 0;
+    std::size_t direct_complete_actual = 0;
+    std::uint32_t direct_complete_status = 0;
 };
 
 UsbDevice make_device() {
@@ -260,6 +309,42 @@ TEST(VirtualDeviceUrbBridge, InDataCompletesImmediately) {
     Fixture f;
     f.handler.in_data = {9, 8};
     f.submit_in(2, 8);
+    auto completions = f.responder.take();
+    ASSERT_EQ(completions.size(), 1u);
+    EXPECT_EQ(completions[0].actual_length, 2u);
+    EXPECT_EQ(completion_data(completions[0]), (std::vector<std::uint8_t>{9, 8}));
+}
+
+TEST(VirtualDeviceUrbBridge, DirectSourceNotConsumedFallsBackToBufferedPath) {
+    Fixture f;
+    f.handler.direct_in_enabled = true;
+    f.handler.direct_data = {1, 2, 3};
+    f.handler.in_data = {9, 8, 7, 6};
+    f.submit_in(4, 64);
+
+    // 操作器声明支持直连但 bind 失败：必须先 NOT_CONSUMED，再走 on_in
+    EXPECT_EQ(f.handler.direct_in_calls, 1);
+    EXPECT_EQ(f.handler.direct_completions, 1);
+    EXPECT_EQ(f.handler.direct_complete_status, DIRECT_IO_NOT_CONSUMED);
+    EXPECT_EQ(f.handler.direct_complete_actual, 0u);
+    auto completions = f.responder.take();
+    ASSERT_EQ(completions.size(), 1u);
+    EXPECT_EQ(completions[0].id, 4u);
+    EXPECT_EQ(completions[0].actual_length, 4u);
+    EXPECT_EQ(completion_data(completions[0]), (std::vector<std::uint8_t>{9, 8, 7, 6}));
+}
+
+TEST(VirtualDeviceUrbBridge, DirectNotAskedWhenOperatorLacksSupport) {
+    Fixture f;
+    f.handler.direct_op_.supported = false;
+    f.handler.direct_in_enabled = true;
+    f.handler.direct_data = {1, 2, 3};
+    f.handler.in_data = {9, 8};
+    f.submit_in(5, 64);
+
+    // 通用操作器不能消费直连内存：桥不应触碰设备类的直连状态
+    EXPECT_EQ(f.handler.direct_in_calls, 0);
+    EXPECT_EQ(f.handler.direct_completions, 0);
     auto completions = f.responder.take();
     ASSERT_EQ(completions.size(), 1u);
     EXPECT_EQ(completions[0].actual_length, 2u);

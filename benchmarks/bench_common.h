@@ -88,6 +88,10 @@ public:
         return true;
     }
 
+    bool supports_direct_memory() const override {
+        return direct_memory;
+    }
+
     void ep_set_halt(std::uint8_t address, bool halt) override {
         // EP0 STALL 也会结束当前控制传输，否则主循环会一直等不到状态阶段
         if (halt && (address & 0x7F) == 0) {
@@ -96,6 +100,8 @@ public:
     }
 
     dcd::DcdBackend *backend = nullptr;
+    /// 是否让 DCD 尝试直连内存；打开后测的是 MCU 上零拷贝数据面
+    bool direct_memory = false;
     /// OUT 数据填充钩子：有协议头的设备类（RNDIS）由基准构造合法报文
     std::function<void(const dcd::DcdXfer &)> fill_out;
     std::uint64_t bytes_in = 0;
@@ -168,6 +174,7 @@ inline void report(const char *device, const char *mode, std::size_t chunk,
 struct BenchArgs {
     bool do_in = false;
     bool do_out = false;
+    bool direct = false;
     int seconds = 3;
     std::size_t chunk = 4096;
 };
@@ -181,6 +188,7 @@ inline cxxopts::Options make_options(const std::string &program, const std::stri
             ("in", "只测 IN 方向")
             ("out", "只测 OUT 方向")
             ("both", "同时测 IN/OUT")
+            ("direct", "启用直连内存（设备类内存直接交给 ep_xfer）")
             ("seconds", "运行秒数", cxxopts::value<int>()->default_value("3"))
             ("chunk", "单笔传输字节数", cxxopts::value<std::size_t>()->default_value("4096"))
             ("h,help", "显示帮助");
@@ -196,6 +204,7 @@ inline std::optional<BenchArgs> parse_args(const cxxopts::Options &options,
     BenchArgs args;
     args.do_in = both || result.count("in") != 0;
     args.do_out = both || result.count("out") != 0;
+    args.direct = result.count("direct") != 0;
     args.seconds = std::max(1, result["seconds"].as<int>());
     args.chunk = result["chunk"].as<std::size_t>();
     if (!args.do_in && !args.do_out) {

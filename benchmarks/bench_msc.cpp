@@ -37,6 +37,7 @@ int main(int argc, char **argv) {
     options.add_options()("seconds", "运行秒数", cxxopts::value<int>()->default_value("3"))(
             "chunk", "每笔 READ10/WRITE10 的数据字节数（按 512 对齐）",
             cxxopts::value<std::size_t>()->default_value("8192"))(
+            "direct", "启用直连内存（设备类内存直接交给 ep_xfer）")(
             "op", "read|write（设备→主机 / 主机→设备数据阶段）",
             cxxopts::value<std::string>()->default_value("read"))("h,help", "显示帮助");
     const auto result = options.parse(argc, argv);
@@ -68,6 +69,7 @@ int main(int argc, char **argv) {
     }
 
     MockDcd mock;
+    mock.direct_memory = result.count("direct") != 0;
     std::uint32_t tag = 1;
     // WRITE10 的 OUT 必须严格按 31 字节请求：MSC 在 Idle 里收满 CBW 后，
     // 同一笔 OUT 里多出来的字节会被丢弃（BOT 1.0 §5.1 分开的 CBW/数据阶段）

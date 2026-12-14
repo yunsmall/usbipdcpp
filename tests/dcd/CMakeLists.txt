@@ -19,3 +19,7 @@ target_include_directories(test_dcd_uvc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../d
 add_test_file(test_dcd_msc)
 target_link_libraries(test_dcd_msc PRIVATE usbipdcpp_dcd usbipdcpp_device)
 target_include_directories(test_dcd_msc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../device)
+
+add_test_file(test_dcd_direct_io)
+target_link_libraries(test_dcd_direct_io PRIVATE usbipdcpp_dcd usbipdcpp_device)
+target_include_directories(test_dcd_direct_io PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../device)

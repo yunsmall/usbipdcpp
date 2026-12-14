@@ -6,6 +6,7 @@
 #include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/EndpointTypes.h"
 
 namespace usbipdcpp::device {
 
@@ -60,14 +61,25 @@ void VirtualDeviceUrbBridge::set_iso_scheduler_driver(IsoSchedulerDriver *driver
 bool VirtualDeviceUrbBridge::submit_direct_in(const TransferRequest &request, TransferHandle &transfer,
                                               std::uint8_t address, std::size_t length) {
     auto *op = transfer.get_operator();
-    if (op == nullptr) {
+    if (op == nullptr || !op->supports_direct_memory(transfer.get())) {
         return false;
     }
     DirectIoSource source;
-    if (!core_->start_direct_in(address, length, source) || source.memory.empty() || source.length == 0) {
+    if (!core_->start_direct_in(address, length, source)) {
+        return false;
+    }
+    // start_direct_in 成功即由适配器负责 complete：不能用这块内存时必须
+    // 明确退回，设备类才能保持状态并允许普通 on_in 路径
+    if (source.memory.empty() || source.length == 0) {
+        if (source.complete != nullptr) {
+            source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
+        }
         return false;
     }
     if (!op->bind_direct_in(transfer.get(), source.memory, source.offset, source.length)) {
+        if (source.complete != nullptr) {
+            source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
+        }
         return false;
     }
     if (source.complete != nullptr) {

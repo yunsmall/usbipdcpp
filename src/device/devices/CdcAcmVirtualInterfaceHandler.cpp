@@ -381,9 +381,9 @@ std::optional<CdcAcmDataInterfaceHandler::OutData> CdcAcmDataInterfaceHandler::t
     }
     // 取出整段已缓冲的字节；容量在构造期已保证能容纳一笔 OUT 传输
     OutData data;
-    data.resize(rx_.size());
+    resize_for_overwrite(data, rx_.size());
     const auto length = rx_.read(std::span<std::uint8_t>(data.data(), data.size()));
-    data.resize(length);
+    resize_for_overwrite(data, length);
     lock.unlock();
     // 队列腾出空间，唤醒 can_receive 期间被传输层挂起的 OUT 请求
     notify_out_ready(out_ep_);
@@ -398,9 +398,9 @@ std::optional<CdcAcmDataInterfaceHandler::OutData> CdcAcmDataInterfaceHandler::t
             return std::nullopt;
         }
         OutData block;
-        block.resize(rx_.size());
+        resize_for_overwrite(block, rx_.size());
         const auto length = rx_.read(std::span<std::uint8_t>(block.data(), block.size()));
-        block.resize(length);
+        resize_for_overwrite(block, length);
         data = std::move(block);
     }
     notify_out_ready(out_ep_);

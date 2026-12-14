@@ -212,6 +212,20 @@ public:
     }
 
     /**
+     * @brief 这个传输句柄能否直接使用设备类给出的内存
+     *
+     * 同一操作器可能分配多种句柄（普通缓冲、外部 storage、池化槽位），
+     * 每种句柄的访问能力不同，所以必须按 handle 询问，不能按操作器实例
+     * 询问。适配器在分配句柄之后、调用 start_direct_in 之前调用。
+     * @param handle 传输句柄
+     * @return 支持返回 true；默认 false
+     */
+    [[nodiscard]] virtual bool supports_direct_memory(void *handle) const {
+        (void) handle;
+        return false;
+    }
+
+    /**
      * @brief 绑定直接 IN 数据源（可选能力，供设备适配器使用）
      *
      * 设备类通过适配器返回一段可直接发送的连续内存（通常是存储后端的

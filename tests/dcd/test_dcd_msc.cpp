@@ -66,14 +66,9 @@ std::array<std::uint8_t, 16> write10_cdb(std::uint32_t lba, std::uint16_t blocks
 }
 
 struct DcdMscFixture {
-    UsbDevice device = *UsbDevice::make("1-1", 0x1234, 0x5691, {MscBulkOnlyHandler::make_interface(in_ep, out_ep)});
-    MemoryBackend *storage = nullptr;
-    std::shared_ptr<MscBulkOnlyHandler> handler;
-    DeviceHandler core{device};
-    MockDcd ops;
-    dcd::DcdBackend backend{core, ops};
-
-    DcdMscFixture() {
+    explicit DcdMscFixture(bool direct_memory = false, DcdOptions options = {}) :
+        backend(core, ops, options) {
+        ops.direct_memory = direct_memory;
         auto storage_owner = std::make_unique<MemoryBackend>(8);
         storage = storage_owner.get();
         handler = std::make_shared<MscBulkOnlyHandler>(device.interfaces[0], std::move(storage_owner));
@@ -109,6 +104,13 @@ struct DcdMscFixture {
         backend.poll();
         return ok;
     }
+
+    UsbDevice device = *UsbDevice::make("1-1", 0x1234, 0x5691, {MscBulkOnlyHandler::make_interface(in_ep, out_ep)});
+    MemoryBackend *storage = nullptr;
+    std::shared_ptr<MscBulkOnlyHandler> handler;
+    DeviceHandler core{device};
+    MockDcd ops;
+    dcd::DcdBackend backend;
 };
 
 } // namespace
@@ -179,6 +181,129 @@ TEST(TestDcdMsc, WriteDataStageThenCsw) {
     EXPECT_EQ(csw.dCSWTag, 0x2222u);
     EXPECT_EQ(csw.bCSWStatus, 0u);
     EXPECT_TRUE(f.ops.halts.empty());
+}
+
+TEST(TestDcdMsc, DirectReadUsesBackendMemory) {
+    DcdMscFixture f(true);
+    std::vector<std::uint8_t> pattern(2 * 512);
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        pattern[i] = static_cast<std::uint8_t>(i * 11 + 5);
+    }
+    auto *direct = static_cast<std::uint8_t *>(f.storage->get_direct_buffer(2));
+    std::memcpy(direct, pattern.data(), pattern.size());
+
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x5555, 0x80, read10_cdb(2, 2), pattern.size())));
+
+    auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(pattern.size()),
+                                static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    // 数据直接来自存储后端的映射内存，不是端点缓冲
+    EXPECT_EQ(f.ops.xfers[index].buffer, direct);
+    EXPECT_EQ(f.ops.xfers[index].data, pattern);
+
+    f.backend.post_xfer_complete(in_ep, static_cast<std::uint16_t>(pattern.size()), 0);
+    f.backend.poll();
+
+    index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                           static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    CSW csw{};
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
+    EXPECT_EQ(csw.dCSWTag, 0x5555u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+
+    f.backend.post_xfer_complete(in_ep, static_cast<std::uint16_t>(sizeof(CSW)), 0);
+    f.backend.poll();
+    EXPECT_TRUE(f.ops.halts.empty());
+}
+
+TEST(TestDcdMsc, DirectReadChunksAcrossRequests) {
+    DcdMscFixture f(true, DcdOptions{.in_request_length = 512});
+    std::vector<std::uint8_t> pattern(2 * 512);
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        pattern[i] = static_cast<std::uint8_t>(i * 3 + 1);
+    }
+    auto *direct = static_cast<std::uint8_t *>(f.storage->get_direct_buffer(0));
+    std::memcpy(direct, pattern.data(), pattern.size());
+
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x6666, 0x80, read10_cdb(0, 2), pattern.size())));
+
+    for (std::size_t chunk = 0; chunk < 2; ++chunk) {
+        const auto index = find_last_xfer(f.ops, in_ep, 512, static_cast<int>(XferKind::Data));
+        ASSERT_NE(index, std::string::npos);
+        EXPECT_EQ(f.ops.xfers[index].buffer, direct + chunk * 512);
+        EXPECT_EQ(std::vector<std::uint8_t>(f.ops.xfers[index].data.begin(),
+                                            f.ops.xfers[index].data.begin() + 512),
+                  std::vector<std::uint8_t>(pattern.begin() + static_cast<std::ptrdiff_t>(chunk * 512),
+                                            pattern.begin() + static_cast<std::ptrdiff_t>((chunk + 1) * 512)));
+        f.backend.post_xfer_complete(in_ep, 512, 0);
+        f.backend.poll();
+    }
+
+    const auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                                      static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    CSW csw{};
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
+    EXPECT_EQ(csw.dCSWTag, 0x6666u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+    EXPECT_TRUE(f.ops.halts.empty());
+}
+
+TEST(TestDcdMsc, DirectWriteUsesBackendMemory) {
+    DcdMscFixture f(true);
+    constexpr std::uint16_t blocks = 2;
+    const auto total = static_cast<std::uint32_t>(blocks) * 512;
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x7777, 0x00, write10_cdb(0, blocks), total)));
+
+    auto *direct = static_cast<std::uint8_t *>(f.storage->get_direct_buffer(0));
+    ASSERT_FALSE(f.ops.xfers.empty());
+    EXPECT_EQ(f.ops.xfers.back().buffer, direct);
+    const auto request_length = f.ops.xfers.back().length;
+    ASSERT_NE(request_length, 0);
+
+    std::vector<std::uint8_t> payload(total);
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<std::uint8_t>(i * 5 + 7);
+    }
+    for (std::size_t offset = 0; offset < payload.size(); offset += request_length) {
+        const auto chunk = std::min<std::size_t>(request_length, payload.size() - offset);
+        std::vector<std::uint8_t> part(payload.begin() + static_cast<std::ptrdiff_t>(offset),
+                                       payload.begin() + static_cast<std::ptrdiff_t>(offset + chunk));
+        ASSERT_TRUE(f.send_out(part));
+    }
+
+    EXPECT_EQ(std::memcmp(direct, payload.data(), payload.size()), 0);
+    const auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                                      static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    CSW csw{};
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
+    EXPECT_EQ(csw.dCSWTag, 0x7777u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
+    EXPECT_TRUE(f.ops.halts.empty());
+}
+
+TEST(TestDcdMsc, DirectWriteFallsBackWhenRequestExceedsRemaining) {
+    // 请求 600 字节但本命令只剩 512：直连容量不足，必须回退端点缓冲
+    DcdMscFixture f(true, DcdOptions{.max_out_request_length = 600});
+    ASSERT_TRUE(f.send_out(make_msc_cbw(0x8888, 0x00, write10_cdb(0, 1), 512)));
+
+    ASSERT_FALSE(f.ops.xfers.empty());
+    EXPECT_EQ(f.ops.xfers.back().length, 600);
+    EXPECT_NE(f.ops.xfers.back().buffer, static_cast<const std::uint8_t *>(f.storage->get_direct_buffer(0)));
+
+    std::vector<std::uint8_t> payload(512, 0x3C);
+    ASSERT_TRUE(f.send_out(payload));
+    EXPECT_EQ(std::memcmp(f.storage->get_direct_buffer(0), payload.data(), payload.size()), 0);
+
+    const auto index = find_last_xfer(f.ops, in_ep, static_cast<std::int32_t>(sizeof(CSW)),
+                                      static_cast<int>(XferKind::Data));
+    ASSERT_NE(index, std::string::npos);
+    CSW csw{};
+    std::memcpy(&csw, f.ops.xfers[index].data.data(), sizeof(CSW));
+    EXPECT_EQ(csw.dCSWTag, 0x8888u);
+    EXPECT_EQ(csw.bCSWStatus, 0u);
 }
 
 TEST(TestDcdMsc, ControlPlaneAndResetRecovery) {

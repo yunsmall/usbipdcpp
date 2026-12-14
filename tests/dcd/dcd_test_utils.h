@@ -30,10 +30,16 @@ public:
         std::vector<std::uint8_t> data; // IN 方向的数据；OUT 为空
         std::uint16_t length = 0;
         XferKind kind = XferKind::Data;
+        /// ep_xfer 收到的缓冲地址：直连测试用它确认数据来自设备类内存
+        const std::uint8_t *buffer = nullptr;
     };
 
     DcdCapabilities capabilities() const override {
         return caps;
+    }
+
+    bool supports_direct_memory() const override {
+        return direct_memory;
     }
 
     bool init(UsbSpeed speed) override {
@@ -79,6 +85,7 @@ public:
             record.address = xfer.address;
             record.length = xfer.length;
             record.kind = xfer.kind;
+            record.buffer = xfer.buffer;
             if (xfer.length != 0) {
                 record.data.assign(xfer.buffer, xfer.buffer + xfer.length);
             }
@@ -93,6 +100,7 @@ public:
         record.address = xfer.address;
         record.length = xfer.length;
         record.kind = xfer.kind;
+        record.buffer = xfer.buffer;
         xfers.push_back(std::move(record));
         pending_outs[xfer.address] = PendingOut{xfer.buffer, xfer.length};
         last_out_address = xfer.address;
@@ -138,6 +146,8 @@ public:
 
     dcd::DcdBackend *backend = nullptr;
     DcdCapabilities caps{};
+    /// 是否声明支持直连内存（DcdOps::supports_direct_memory）
+    bool direct_memory = false;
 
     bool init_ok = true;
     bool open_ok = true;

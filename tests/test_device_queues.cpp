@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -64,6 +65,29 @@ TEST(DeviceQueuesMessageQueue, EmptyFrontAndClear) {
 
     queue.clear();
     EXPECT_TRUE(queue.empty());
+}
+
+TEST(DeviceQueuesMessageQueue, EmplaceBackWithFillsSlotInPlace) {
+    MessageQueue<2, 8> queue;
+    ASSERT_TRUE(queue.emplace_back_with(3, [](std::span<std::uint8_t> out) {
+        out[0] = 0x11;
+        out[1] = 0x22;
+        out[2] = 0x33;
+        return true;
+    }));
+    ASSERT_EQ(queue.size(), 1u);
+    EXPECT_EQ(queue.front().size(), 3u);
+    EXPECT_EQ(queue.front()[0], 0x11);
+    EXPECT_EQ(queue.front()[2], 0x33);
+
+    // 弹出后缓冲复用；空消息与放弃入队也必须保持队列语义
+    queue.pop_front();
+    EXPECT_TRUE(queue.empty());
+    ASSERT_TRUE(queue.emplace_back_with(0, [](std::span<std::uint8_t>) { return true; }));
+    ASSERT_EQ(queue.size(), 1u);
+    EXPECT_TRUE(queue.front().empty());
+    EXPECT_FALSE(queue.emplace_back_with(2, [](std::span<std::uint8_t>) { return false; }));
+    EXPECT_EQ(queue.size(), 1u);
 }
 
 TEST(DeviceQueuesMessageQueue, PushDropsOldestWhenFull) {
@@ -811,4 +835,56 @@ TEST(DeviceQueuesAppendLe, FixedAndDynamicContainers) {
     ASSERT_EQ(dynamic.size(), 4u);
     EXPECT_EQ(dynamic[0], 0x01);
     EXPECT_EQ(dynamic[3], 0x04);
+}
+
+TEST(DeviceQueuesByteAccumulator, WritableSpanCommitPublishesWithoutCopy) {
+    ByteAccumulator<8> buffer;
+    const std::array<std::uint8_t, 2> prefix{0x11, 0x22};
+    ASSERT_TRUE(buffer.append(prefix));
+
+    auto writable = buffer.writable_span(3);
+    ASSERT_GE(writable.size(), 3u);
+    writable[0] = 0xAA;
+    writable[1] = 0xBB;
+    writable[2] = 0xCC;
+    // 提交前不改变有效长度：适配器直连写入的字节还不算已收数据
+    EXPECT_EQ(buffer.size(), 2u);
+    EXPECT_TRUE(buffer.commit_uninitialized(0));
+    ASSERT_TRUE(buffer.commit_uninitialized(3));
+    ASSERT_EQ(buffer.size(), 5u);
+    EXPECT_EQ(buffer.data()[0], 0x11);
+    EXPECT_EQ(buffer.data()[1], 0x22);
+    EXPECT_EQ(buffer.data()[2], 0xAA);
+    EXPECT_EQ(buffer.data()[3], 0xBB);
+    EXPECT_EQ(buffer.data()[4], 0xCC);
+
+    if constexpr (config::device_runtime_no_heap) {
+        EXPECT_TRUE(buffer.writable_span(buffer.available() + 1).empty());
+        EXPECT_FALSE(buffer.commit_uninitialized(buffer.available() + 1));
+    }
+    else {
+        // 动态构建按需扩容；超过已预留空间仍要拒绝，未提交数据不能变成有效长度
+        EXPECT_FALSE(buffer.commit_uninitialized(buffer.capacity() - buffer.size() + 1));
+    }
+}
+
+TEST(DeviceQueuesByteAccumulator, WritableSpanKeepsPrefixAcrossGrowth) {
+    ByteAccumulator<4> buffer;
+    const std::array<std::uint8_t, 3> prefix{1, 2, 3};
+    ASSERT_TRUE(buffer.append(prefix));
+
+    auto writable = buffer.writable_span(1);
+    ASSERT_FALSE(writable.empty());
+    writable[0] = 4;
+    ASSERT_TRUE(buffer.commit_uninitialized(1));
+
+    ASSERT_EQ(buffer.size(), 4u);
+    EXPECT_EQ(buffer.data()[0], 1);
+    EXPECT_EQ(buffer.data()[1], 2);
+    EXPECT_EQ(buffer.data()[2], 3);
+    EXPECT_EQ(buffer.data()[3], 4);
+    buffer.consume_prefix(2);
+    EXPECT_EQ(buffer.size(), 2u);
+    EXPECT_EQ(buffer.data()[0], 3);
+    EXPECT_EQ(buffer.data()[1], 4);
 }

@@ -166,6 +166,15 @@ struct ControlResult {
 };
 
 /**
+ * @brief 适配器无法使用设备类给出的直接 I/O 内存
+ *
+ * start_direct_* 成功后，适配器可能因为 DMA 可达性/对齐等自身限制无法使用
+ * 这块内存；此时必须调用 complete(ctx, 0, DIRECT_IO_NOT_CONSUMED)。设备类
+ * 收到该状态必须保持原状态不变，允许适配器随后走普通 on_in/on_out 路径。
+ */
+inline constexpr std::uint32_t DIRECT_IO_NOT_CONSUMED = 0xFFFFFFFFu;
+
+/**
  * @brief 端点的直接 IN 数据源
  *
  * 设备类通过 start_direct_in() 返回它，让适配器绕过中间 vector 直接发送。

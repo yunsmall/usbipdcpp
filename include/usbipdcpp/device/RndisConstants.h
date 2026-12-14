@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 
 #include "usbipdcpp/core/type.h"
 #include "usbipdcpp/utils/utils.h"
@@ -279,6 +281,28 @@ struct RndisPacketHeader {
         return append_le(d,message_type, message_length, data_offset, data_length, oob_data_offset,
                             oob_data_length, num_oob_data_elements, per_packet_info_offset,
                             per_packet_info_length, vc_handle, reserved);
+    }
+
+    /**
+     * @brief 直接按 USB 线格式写入 44 字节头
+     * @param out 输出缓冲，至少 sizeof(RndisPacketHeader) 字节
+     */
+    void write_to(std::span<std::uint8_t> out) const {
+        auto put = [&](std::size_t offset, std::uint32_t value) {
+            const auto le = htole(value);
+            std::memcpy(out.data() + offset, &le, sizeof(le));
+        };
+        put(offsetof(RndisPacketHeader, message_type), message_type);
+        put(offsetof(RndisPacketHeader, message_length), message_length);
+        put(offsetof(RndisPacketHeader, data_offset), data_offset);
+        put(offsetof(RndisPacketHeader, data_length), data_length);
+        put(offsetof(RndisPacketHeader, oob_data_offset), oob_data_offset);
+        put(offsetof(RndisPacketHeader, oob_data_length), oob_data_length);
+        put(offsetof(RndisPacketHeader, num_oob_data_elements), num_oob_data_elements);
+        put(offsetof(RndisPacketHeader, per_packet_info_offset), per_packet_info_offset);
+        put(offsetof(RndisPacketHeader, per_packet_info_length), per_packet_info_length);
+        put(offsetof(RndisPacketHeader, vc_handle), vc_handle);
+        put(offsetof(RndisPacketHeader, reserved), reserved);
     }
 };
 static_assert(sizeof(RndisPacketHeader) == 44, "RNDIS_MSG_PACKET 头固定 44 字节");

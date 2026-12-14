@@ -12,6 +12,7 @@
 
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/EndpointTypes.h"
 
 namespace usbipdcpp::dcd {
 
@@ -43,11 +44,16 @@ public:
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);
         overflowed_.store(false, std::memory_order_relaxed);
+        // 容量是 2 的幂时用位掩码代替取模：事件队列在 MCU 上每笔传输都要
+        // push/pop 一次，取模是可见开销；非 2 的幂仍退回取模
+        if ((buffer_.size() & (buffer_.size() - 1)) == 0) {
+            index_mask_ = buffer_.size() - 1;
+        }
     }
 
     bool push(const HardwareEvent &event) {
         const auto head = head_.load(std::memory_order_relaxed);
-        const auto next = (head + 1) % buffer_.size();
+        const auto next = next_index(head);
         if (next == tail_.load(std::memory_order_acquire)) {
             overflowed_.store(true, std::memory_order_release);
             return false;
@@ -63,7 +69,7 @@ public:
             return false;
         }
         event = buffer_[tail];
-        tail_.store((tail + 1) % buffer_.size(), std::memory_order_release);
+        tail_.store(next_index(tail), std::memory_order_release);
         return true;
     }
 
@@ -81,7 +87,13 @@ public:
     }
 
 private:
+    [[nodiscard]] std::size_t next_index(std::size_t index) const noexcept {
+        return index_mask_ != 0 ? ((index + 1) & index_mask_) : ((index + 1) % buffer_.size());
+    }
+
     std::vector<HardwareEvent> buffer_;
+    /// 容量为 2 的幂时的下标掩码；0 表示需要取模
+    std::size_t index_mask_ = 0;
     std::atomic<std::size_t> head_{0};
     std::atomic<std::size_t> tail_{0};
     std::atomic<bool> overflowed_{false};
@@ -96,6 +108,11 @@ struct EndpointRuntime {
     bool iso = false;
     bool halted = false;
     bool hw_in_flight = false;
+    /// 直连 I/O：内存由设备类提供，完成前保持有效
+    device::DirectIoSource direct_in{};
+    device::DirectIoSink direct_out{};
+    bool direct_in_active = false;
+    bool direct_out_active = false;
     bool zlp_pending = false;
     std::size_t buffer_limit = 0;
     std::vector<std::uint8_t> buffer;
@@ -166,6 +183,15 @@ private:
 
     void issue_in(EndpointRuntime &runtime);
     void issue_out(EndpointRuntime &runtime);
+    /// 尝试直连 IN；返回 true 表示本次已由直连路径处理（成功或已置停止）
+    bool try_direct_in(EndpointRuntime &runtime, std::size_t request_length);
+    /// 尝试直连 OUT；返回 true 表示本次已由直连路径处理（成功或已置停止）
+    bool try_direct_out(EndpointRuntime &runtime);
+    /// 结束一笔直连并清状态，complete 恰好调用一次
+    void finish_direct_in(EndpointRuntime &runtime, std::size_t actual, std::uint32_t status);
+    void finish_direct_out(EndpointRuntime &runtime, std::size_t actual, std::uint32_t status);
+    /// 中止所有在途直连；必须在关端点、断连通知之前调用
+    void abort_all_direct_io();
     void sync_halted_endpoints();
     /// 处理 notify_*_ready 置位的端点（只在 USB 任务里调用）
     void drain_ready_endpoints();
@@ -316,7 +342,9 @@ void DcdBackend::Impl::stop() {
     if (!started_.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    // 先让核心关闭已启用端点（会触发 endpoint_disabled 关硬件），再兜底
+    // 先让核心关闭已启用端点（会触发 endpoint_disabled 关硬件），再兜底。
+    // 直连必须在这之前 complete：总线复位会通知设备类断连并清理缓冲
+    abort_all_direct_io();
     core_.bus_reset();
     disable_all_endpoints();
     control_deferred_ = false;
@@ -491,6 +519,8 @@ void DcdBackend::Impl::handle_event(const HardwareEvent &event) {
             handle_xfer_complete(event.address, event.length, event.status);
             break;
         case HardwareEvent::Type::BusReset:
+            // 复位会清设备类状态，在途直连先 complete
+            abort_all_direct_io();
             core_.bus_reset();
             disable_all_endpoints();
             control_phase_ = ControlPhase::Idle;
@@ -502,6 +532,7 @@ void DcdBackend::Impl::handle_event(const HardwareEvent &event) {
         case HardwareEvent::Type::Resume:
             break;
         case HardwareEvent::Type::Unplug:
+            abort_all_direct_io();
             core_.bus_reset();
             disable_all_endpoints();
             control_deferred_ = false;
@@ -572,6 +603,12 @@ void DcdBackend::Impl::enable_endpoint(const device::EndpointInfo &info) {
 }
 
 void DcdBackend::Impl::disable_endpoint(const device::EndpointInfo &info) {
+    // 先结束在途直连：关端点/断连后设备类的内存可能被清理，
+    // 且 complete 必须恰好调用一次
+    if (auto *runtime = find_runtime(info.endpoint.address); runtime != nullptr) {
+        finish_direct_in(*runtime, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+        finish_direct_out(*runtime, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+    }
     if (capabilities_.per_endpoint_close) {
         ops_.ep_close(info.endpoint.address);
     }
@@ -585,6 +622,8 @@ void DcdBackend::Impl::disable_endpoint(const device::EndpointInfo &info) {
 }
 
 void DcdBackend::Impl::disable_all_endpoints() {
+    // 端点即将全部关闭：先让设备类收回在途直连内存
+    abort_all_direct_io();
     if (capabilities_.per_endpoint_close) {
         for (auto &entry: runtimes_.entries()) {
             ops_.ep_close(entry.value.endpoint.address);
@@ -601,6 +640,103 @@ void DcdBackend::Impl::disable_all_endpoints() {
 bool DcdBackend::Impl::send_xfer(std::uint8_t address, std::uint8_t *buffer, std::uint16_t length,
                                  XferKind kind) {
     return ops_.ep_xfer(DcdXfer{.address = address, .buffer = buffer, .length = length, .kind = kind});
+}
+
+bool DcdBackend::Impl::try_direct_in(EndpointRuntime &runtime, std::size_t request_length) {
+    if (!ops_.supports_direct_memory()) {
+        return false;
+    }
+    device::DirectIoSource source{};
+    if (!core_.start_direct_in(runtime.endpoint.address, request_length, source)) {
+        return false;
+    }
+    const auto length = std::min({request_length, source.length, source.memory.size()});
+    if (source.complete == nullptr || length == 0) {
+        // 启动成功但内存不可用：按契约退回，设备类保持原状态并允许走 on_in
+        if (source.complete != nullptr) {
+            source.complete(source.context, 0, device::DIRECT_IO_NOT_CONSUMED);
+        }
+        return false;
+    }
+
+    runtime.direct_in = source;
+    runtime.direct_in_active = true;
+    // DcdXfer 的 buffer 类型非 const 是为了 OUT 复用同一结构；IN 方向后端
+    // 按只读处理，设备类保证内存在 complete 前有效
+    if (!send_xfer(runtime.endpoint.address, const_cast<std::uint8_t *>(source.memory.data()),
+                   static_cast<std::uint16_t>(length), XferKind::Data)) {
+        finish_direct_in(runtime, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+        stop_requested_.store(true, std::memory_order_release);
+    }
+    else {
+        runtime.hw_in_flight = true;
+    }
+    return true;
+}
+
+bool DcdBackend::Impl::try_direct_out(EndpointRuntime &runtime) {
+    if (!ops_.supports_direct_memory()) {
+        return false;
+    }
+    const auto requested = static_cast<std::uint16_t>(runtime.buffer.size());
+    if (requested == 0) {
+        return false;
+    }
+    device::DirectIoSink sink{};
+    if (!core_.start_direct_out(runtime.endpoint.address, requested, sink)) {
+        return false;
+    }
+    // bulk OUT 按挂上的长度收包：容量不足会让主机数据溢出/错位，必须退回
+    // 普通缓冲路径由 can_receive 控制背压
+    if (sink.complete == nullptr || sink.capacity != requested || sink.memory.size() < requested) {
+        if (sink.complete != nullptr) {
+            sink.complete(sink.context, 0, device::DIRECT_IO_NOT_CONSUMED);
+        }
+        return false;
+    }
+
+    runtime.direct_out = sink;
+    runtime.direct_out_active = true;
+    if (!send_xfer(runtime.endpoint.address, sink.memory.data(), requested, XferKind::Data)) {
+        finish_direct_out(runtime, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+        stop_requested_.store(true, std::memory_order_release);
+    }
+    else {
+        runtime.hw_in_flight = true;
+    }
+    return true;
+}
+
+void DcdBackend::Impl::finish_direct_in(EndpointRuntime &runtime, std::size_t actual, std::uint32_t status) {
+    if (!runtime.direct_in_active) {
+        return;
+    }
+    // 先清 active 再回调：回调里 notify_in_ready 等操作不能让同一笔再完整一次
+    const auto source = runtime.direct_in;
+    runtime.direct_in = {};
+    runtime.direct_in_active = false;
+    if (source.complete != nullptr) {
+        source.complete(source.context, actual, status);
+    }
+}
+
+void DcdBackend::Impl::finish_direct_out(EndpointRuntime &runtime, std::size_t actual, std::uint32_t status) {
+    if (!runtime.direct_out_active) {
+        return;
+    }
+    const auto sink = runtime.direct_out;
+    runtime.direct_out = {};
+    runtime.direct_out_active = false;
+    if (sink.complete != nullptr) {
+        sink.complete(sink.context, actual, status);
+    }
+}
+
+void DcdBackend::Impl::abort_all_direct_io() {
+    for (auto &entry: runtimes_.entries()) {
+        finish_direct_in(entry.value, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+        finish_direct_out(entry.value, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+    }
 }
 
 void DcdBackend::Impl::issue_in(EndpointRuntime &runtime) {
@@ -648,6 +784,10 @@ void DcdBackend::Impl::issue_in(EndpointRuntime &runtime) {
         }
     }
     else {
+        // 直连优先：设备类给出稳定内存时直接按它发，省掉整帧拷贝
+        if (try_direct_in(runtime, request_length)) {
+            return;
+        }
         // 与 OUT 一样直接用端点启用时缓存的 handler，避免每笔 IN 再回查
         // 端点表（DeviceHandler::read_in 的 find_endpoint 在大传输里可见）
         if (runtime.handler == nullptr) {
@@ -692,8 +832,12 @@ void DcdBackend::Impl::issue_out(EndpointRuntime &runtime) {
         return;
     }
     // 等时传输没有握手，不能靠 NAK 反压（USB 2.0 §5.6.5），缓冲区在启用
-    // 端点时已按预算配足；bulk/interrupt 询问这一笔的完整长度，端点没空间
-    // 就先不挂 OUT 请求（等价于 USB 2.0 §8.5.1 的 NAK）
+    // 端点时已按预算配足；bulk/interrupt 先试直连（设备类直接提供接收内存），
+    // 不行再询问这一笔的完整长度，端点没空间就先不挂 OUT 请求（等价于
+    // USB 2.0 §8.5.1 的 NAK）
+    if (!runtime.iso && try_direct_out(runtime)) {
+        return;
+    }
     if (!runtime.iso &&
         (runtime.handler == nullptr ||
          !runtime.handler->can_receive(runtime.endpoint.address, runtime.buffer.size()))) {
@@ -720,6 +864,19 @@ void DcdBackend::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t 
         return;
     }
     runtime->hw_in_flight = false;
+
+    // 直连完成后先通知设备类（每笔恰好一次），再按原逻辑处理状态。
+    // complete 回调在 USB 任务里同步执行，不会重入端点配置（设备类没有
+    // 禁用端点的入口），runtime 指针保持有效，不需要重新查表
+    const bool direct_in = runtime->direct_in_active;
+    const bool direct_out = runtime->direct_out_active;
+    if (direct_in) {
+        finish_direct_in(*runtime, actual_length, static_cast<std::uint32_t>(status));
+    }
+    else if (direct_out) {
+        finish_direct_out(*runtime, actual_length, static_cast<std::uint32_t>(status));
+    }
+
     if (status != 0) {
         if (runtime->iso) {
             // 等时传输没有握手阶段：包错误只丢弃这一帧，不能升级成 STALL
@@ -769,7 +926,9 @@ void DcdBackend::Impl::handle_xfer_complete(std::uint8_t address, std::uint16_t 
                     frame);
         }
         else {
-            if (runtime->handler != nullptr) {
+            // 直连时设备类已经直接收到数据（complete 回调里提交）；
+            // 普通路径才需要把端点缓冲交给 on_out
+            if (!direct_out && runtime->handler != nullptr) {
                 runtime->handler->on_out(
                         address,
                         std::span<const std::uint8_t>(runtime->buffer.data(), actual_length));

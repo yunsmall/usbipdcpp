@@ -108,6 +108,7 @@ int main(int argc, char **argv) {
     }
 
     MockDcd mock;
+    mock.direct_memory = args->direct;
     // 主机方向每笔 OUT 恰好一条 RNDIS_MSG_PACKET：24 字节头 + 载荷，
     // DataOffset=16 表示数据从消息偏移 8+16=24 开始（紧跟主机头）
     mock.fill_out = [](const dcd::DcdXfer &xfer) {

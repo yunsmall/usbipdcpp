@@ -1084,6 +1084,10 @@ bool MscBulkOnlyHandler::start_direct_out(std::uint8_t address, std::size_t leng
 }
 
 void MscBulkOnlyHandler::direct_in_complete(void *context, std::size_t actual, std::uint32_t status) noexcept {
+    if (status == DIRECT_IO_NOT_CONSUMED) {
+        // 适配器无法直连，数据没有被消费；保持 DataIn 状态等它走普通路径
+        return;
+    }
     auto *self = static_cast<MscBulkOnlyHandler *>(context);
     bool notify = false;
     {
@@ -1097,6 +1101,10 @@ void MscBulkOnlyHandler::direct_in_complete(void *context, std::size_t actual, s
 }
 
 void MscBulkOnlyHandler::direct_out_complete(void *context, std::size_t actual, std::uint32_t status) noexcept {
+    if (status == DIRECT_IO_NOT_CONSUMED) {
+        // 适配器无法直连，目标内存没有被写；保持 DataOut 状态
+        return;
+    }
     auto *self = static_cast<MscBulkOnlyHandler *>(context);
     bool notify = false;
     {

@@ -55,6 +55,10 @@ public:
     bool bind_direct_in(void *handle, std::span<const std::uint8_t> memory, std::uint64_t file_offset,
                         std::size_t length) override;
     [[nodiscard]] bool direct_out_received(void *handle) const override;
+    /// MSC 的 IN transfer 才能绑定外部源；OUT 走 receive_direct 的 file_offset
+    [[nodiscard]] bool supports_direct_memory(void *handle) const override {
+        return handle != nullptr && Transfer::from_handle(handle)->is_in;
+    }
 
 private:
     /// 一笔 MSC transfer：普通路径用 buffer，直接路径用 external 指向 mmap

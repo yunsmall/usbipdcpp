@@ -198,7 +198,11 @@ public:
      * @brief 尝试为 IN 提供直接 I/O 源
      *
      * 适配器只有在自身支持直连且端点愿意直连时才会调用。返回 false 表示这次
-     * 回退到 on_in()，不是错误。
+     * 回退到 on_in()，不是错误。成功返回后适配器可能直接读 source.memory，
+     * 实现必须保证内存在 complete() 前有效，且这期间 on_in() 不会被调用。
+     * complete() 恰好调用一次：status == 0 表示发送完成；
+     * DIRECT_IO_NOT_CONSUMED 表示适配器没有消费内存，实现必须保持状态，
+     * 让随后的 on_in() 把同一份数据发出去。
      * @param address 端点地址
      * @param max_length 适配器本次最多能发送的字节数
      * @param source 输出：直接源描述
@@ -213,6 +217,11 @@ public:
 
     /**
      * @brief 尝试为 OUT 提供直接 I/O 目标
+     *
+     * 返回 true 后适配器会跳过 can_receive() 直接把接收内存挂到端点上，
+     * 因此实现必须在这里完成自己的背压判断（队列已满、缓冲不足时返回 false）。
+     * complete() 的调用约定与 start_direct_in 相同；NOT_CONSUMED 时目标内存
+     * 没有被写入，实现保持原重组状态即可。
      * @param address 端点地址
      * @param length 适配器本次最多能接收的字节数
      * @param sink 输出：直接目标描述

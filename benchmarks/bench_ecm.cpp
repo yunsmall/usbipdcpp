@@ -99,6 +99,7 @@ int main(int argc, char **argv) {
     }
 
     MockDcd mock;
+    mock.direct_memory = args->direct;
     dcd::DcdOptions dcd_options{};
     dcd_options.in_request_length = static_cast<std::uint32_t>(chunk);
     // OUT 请求长度就是每段长度，必须非 wMaxPacketSize 整数倍才能定帧

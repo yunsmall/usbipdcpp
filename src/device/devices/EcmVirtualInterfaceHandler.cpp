@@ -260,6 +260,10 @@ InResult EcmDataInterfaceHandler::on_in(std::uint8_t address, std::span<std::uin
         return InResult::no_data();
     }
     std::lock_guard lock(mutex_);
+    // 适配器正在直连发送：同一帧不能再通过 on_in 发第二次
+    if (direct_in_owned_) {
+        return InResult::no_data();
+    }
     // 每次 IN 服务发一帧：ECM 以太网帧按短包/ZLP 分界（CDC ECM 1.2
     // §3.3.1），一次请求里塞多帧会让主机无法判断帧边界
     if (tx_frames_.empty()) {
@@ -291,7 +295,6 @@ void EcmDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std::
         return;
     }
 
-    using RxFrame = typename MessageQueue<config::out_message_slots, config::out_message_bytes>::Message;
     RxFrame frame;
     {
         std::lock_guard lock(mutex_);
@@ -316,20 +319,29 @@ void EcmDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std::
             dropping_frame_ = !frame_end;
             return;
         }
-        if (!frame_end) {
-            return;
-        }
-        if (!assign_frame(frame, out_frame_buffer_.data())) {
-            // 单帧超过槽位上限（配置错误）：丢弃，不能截断以太网帧
-            out_frame_buffer_.clear();
-            return;
-        }
-        out_frame_buffer_.clear();
+        frame = process_appended_segment_locked(frame_end);
     }
+    dispatch_frame(frame);
+}
+
+EcmDataInterfaceHandler::RxFrame EcmDataInterfaceHandler::process_appended_segment_locked(bool frame_end) {
+    RxFrame frame;
+    if (!frame_end) {
+        return frame;
+    }
+    if (!assign_frame(frame, out_frame_buffer_.data())) {
+        // 单帧超过槽位上限（配置错误）：丢弃，不能截断以太网帧
+        out_frame_buffer_.clear();
+        return frame;
+    }
+    out_frame_buffer_.clear();
+    return frame;
+}
+
+void EcmDataInterfaceHandler::dispatch_frame(RxFrame &frame) {
     if (frame.empty()) {
         return;
     }
-
     if (backend_ != nullptr) {
         backend_->send_frame(frame.data(), frame.size());
         return;
@@ -343,6 +355,97 @@ void EcmDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std::
         rx_frames_.push_back(std::move(frame));
     }
     frame_cv_.notify_one();
+}
+
+bool EcmDataInterfaceHandler::start_direct_in(std::uint8_t address, std::size_t max_length,
+                                              DirectIoSource &source) {
+    if (address != in_ep_ || max_length == 0) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!connected_ || direct_in_owned_ || tx_frames_.empty()) {
+        return false;
+    }
+    // 引用队头而不是 move 出去：FixedVector 的 move 仍是一次整帧拷贝，
+    // 而适配器在 complete 之前不会让队头出队，槽位地址保持有效
+    auto &frame = tx_frames_.front();
+    const auto length = std::min(max_length, frame.size());
+    if (length == 0) {
+        return false;
+    }
+    direct_in_owned_ = true;
+    source.memory = {frame.data(), length};
+    source.length = length;
+    source.complete = &EcmDataInterfaceHandler::direct_in_complete;
+    source.context = this;
+    return true;
+}
+
+bool EcmDataInterfaceHandler::start_direct_out(std::uint8_t address, std::size_t length,
+                                               DirectIoSink &sink) {
+    if (address != out_ep_ || length == 0) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    // 丢弃阶段不能直连：这段数据本来就要扔掉，不能写进重组缓冲
+    if (!connected_ || dropping_frame_ || rx_frames_.full()) {
+        return false;
+    }
+    auto writable = out_frame_buffer_.writable_span(length);
+    if (writable.size() < length) {
+        return false;
+    }
+    sink.memory = writable.first(length);
+    sink.capacity = length;
+    sink.complete = &EcmDataInterfaceHandler::direct_out_complete;
+    sink.context = this;
+    return true;
+}
+
+void EcmDataInterfaceHandler::direct_in_complete(void *context, std::size_t, std::uint32_t status) noexcept {
+    auto *self = static_cast<EcmDataInterfaceHandler *>(context);
+    bool notify = false;
+    {
+        std::lock_guard lock(self->mutex_);
+        if (!self->direct_in_owned_) {
+            // 重复完成或状态已由 on_in 清理：不能再释放一次
+            return;
+        }
+        if (status == DIRECT_IO_NOT_CONSUMED) {
+            // 适配器没法直连：帧留在队头，随后 on_in 会发出去
+            self->direct_in_owned_ = false;
+            return;
+        }
+        // 发送成功、短写或会话中止：这一帧都出队。短写会让主机看到
+        // 不完整帧，但普通 on_in 在缓冲不足时也是同样行为
+        self->tx_frames_.pop_front();
+        self->direct_in_owned_ = false;
+        notify = self->connected_ && !self->tx_frames_.empty();
+    }
+    if (notify) {
+        self->notify_in_ready(self->in_ep_);
+    }
+}
+
+void EcmDataInterfaceHandler::direct_out_complete(void *context, std::size_t actual,
+                                                  std::uint32_t status) noexcept {
+    auto *self = static_cast<EcmDataInterfaceHandler *>(context);
+    if (status == DIRECT_IO_NOT_CONSUMED || status != 0) {
+        // 数据没有写进重组缓冲，保持原有半帧状态等下一段
+        return;
+    }
+    RxFrame frame;
+    {
+        std::lock_guard lock(self->mutex_);
+        if (!self->out_frame_buffer_.commit_uninitialized(actual)) {
+            return;
+        }
+        // 本次传输的包长决定段边界；ZLP（actual=0）同样结束一帧
+        const bool frame_end =
+                actual == 0 || (self->max_packet_size_ != 0 && actual % self->max_packet_size_ != 0);
+        frame = self->process_appended_segment_locked(frame_end);
+    }
+    self->dispatch_frame(frame);
 }
 
 bool EcmDataInterfaceHandler::on_frame_received(std::span<const std::uint8_t> frame) {
@@ -360,6 +463,11 @@ std::size_t EcmDataInterfaceHandler::send_frame(const std::uint8_t *data, std::s
             return 0;
         }
         if (tx_max_pending_ != 0 && tx_frames_.size() >= tx_max_pending_) {
+            if (direct_in_owned_) {
+                // 直连正在读队头，不能丢最旧；丢新帧（网络数据可丢，
+                // 由上层协议重传兜底）
+                return 0;
+            }
             // 发送队列满：丢最旧帧，网络数据可丢，由上层协议重传兜底
             tx_frames_.pop_front();
         }
@@ -448,6 +556,7 @@ void EcmDataInterfaceHandler::on_connection() {
     out_frame_buffer_.clear();
     dropping_frame_ = false;
     tx_frames_.clear();
+    direct_in_owned_ = false;
     rx_frames_.clear();
 }
 
@@ -458,6 +567,8 @@ void EcmDataInterfaceHandler::on_disconnection() {
         out_frame_buffer_.clear();
         dropping_frame_ = false;
         tx_frames_.clear();
+        // 适配器按契约先 complete 再通知断连；这里只是兜底释放
+        direct_in_owned_ = false;
         rx_frames_.clear();
     }
     frame_cv_.notify_all();

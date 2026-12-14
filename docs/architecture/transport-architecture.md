@@ -196,8 +196,17 @@ struct DirectTransferIo {
 使用它（socket fd 与文件之间的 splice/sendfile），设备类侧通过
 `start_direct_in`/`start_direct_out` 返回 `DirectIoSource`/`DirectIoSink` 接入。
 不使用 RTTI，也不给字节流基类加 fd 语义；不支持的后端连这两个方法都不用实现。
+适配器在分配 transfer 句柄之后按**句柄**询问 `supports_direct_memory(handle)`；
+同一操作器可能按场景分配不同种类的句柄，只有部分句柄能直接使用设备类内存。
 另一条零拷贝路径是 `alloc_transfer_handle` 接受调用方的 `storage`（DCD 端点缓冲、
 raw-gadget ioctl 缓冲），operator 接受时 transfer 直接使用该内存，省掉一次拷贝。
+
+DCD 后端复用同一个直连契约：`DcdOps::supports_direct_memory()` 为 true 时，
+非等时 IN/OUT 先尝试 `start_direct_*`，成功则把设备类内存直接交给 `ep_xfer`；
+内存为空或 OUT 接收容量不足时调用 `complete(..., DIRECT_IO_NOT_CONSUMED)`，
+设备类状态不变并回退到端点缓冲。`start_direct_*` 成功本身不推进状态，
+只有 `complete()` 推进；端点禁用、总线复位、停止前必须先 complete，保证
+每笔直连恰好完成一次。等时端点不参与直连。
 
 ## 5. 线程模型
 

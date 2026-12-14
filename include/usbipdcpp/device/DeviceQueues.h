@@ -15,6 +15,7 @@
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/FixedVector.h"
 #include "usbipdcpp/utils/RingBuffer.h"
+#include "usbipdcpp/utils/utils.h"
 
 namespace usbipdcpp::device {
 
@@ -413,6 +414,37 @@ public:
     }
 
     /**
+     * @brief 直接在队列槽位里构造一条消息，省掉临时容器和一次整帧拷贝
+     *
+     * 回调拿到长度恰为 size 的 span，必须整段填满；返回 false 表示放弃入队。
+     * @param size 消息字节数
+     * @param fill 填充回调
+     * @return 入队成功返回 true；超过单条上限或回调放弃时返回 false
+     */
+    template<typename Filler>
+    bool emplace_back_with(std::size_t size, Filler &&fill) {
+        if (full()) {
+            pop_front();
+        }
+        if (queue_.size() >= Slots) {
+            return false;
+        }
+        auto *slot = queue_.try_emplace_back();
+        if (slot == nullptr || size > slot->capacity_limit()) {
+            if (slot != nullptr) {
+                queue_.pop_back();
+            }
+            return false;
+        }
+        resize_for_overwrite(*slot, size);
+        if (!fill(std::span<std::uint8_t>(slot->data(), size))) {
+            queue_.pop_back();
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * @brief 运行时限制消息条数
      *
      * 零堆构建的容量由编译期 Slots 决定，这里只能把有效上限改小；
@@ -464,7 +496,10 @@ public:
      * @brief 清空所有消息
      */
     void clear() noexcept {
-        queue_.clear();
+        while (!queue_.empty()) {
+            recycle(std::move(queue_.front()));
+            queue_.pop_front();
+        }
     }
 
     /**
@@ -488,6 +523,7 @@ public:
      */
     void pop_front() noexcept {
         if (!queue_.empty()) {
+            recycle(std::move(queue_.front()));
             queue_.pop_front();
         }
     }
@@ -518,7 +554,30 @@ public:
         }
         // 普通构建不强制单条上限；SlotBytes 只用于零堆形态
         (void) sizeof(SlotBytes);
-        queue_.emplace_back(first, last);
+        auto slot = take_slot();
+        slot.assign(first, last);
+        queue_.push_back(std::move(slot));
+        return true;
+    }
+
+    /**
+     * @brief 直接在队列槽位里构造一条消息
+     * @param size 消息字节数
+     * @param fill 填充回调，必须填满长度恰为 size 的 span
+     * @return 回调返回值；false 表示放弃入队
+     */
+    template<typename Filler>
+    bool emplace_back_with(std::size_t size, Filler &&fill) {
+        if (full()) {
+            pop_front();
+        }
+        auto slot = take_slot();
+        slot.resize(size);
+        if (!fill(std::span<std::uint8_t>(slot.data(), size))) {
+            recycle(std::move(slot));
+            return false;
+        }
+        queue_.push_back(std::move(slot));
         return true;
     }
 
@@ -535,7 +594,24 @@ public:
     }
 
 private:
+    /// 取一个可复用的消息缓冲；没有空闲时新建
+    [[nodiscard]] Message take_slot() {
+        if (spare_.empty()) {
+            return {};
+        }
+        auto message = std::move(spare_.back());
+        spare_.pop_back();
+        return message;
+    }
+
+    /// 回收消息缓冲，保留已分配的容量，避免每帧 malloc/free
+    void recycle(Message &&message) {
+        spare_.push_back(std::move(message));
+    }
+
     std::deque<Message> queue_;
+    /// 已弹出的消息缓冲池；容量保留给下一条消息复用
+    std::vector<Message> spare_;
     std::size_t capacity_ = 0;
 };
 
@@ -919,6 +995,31 @@ public:
     }
 
     /**
+     * @brief 返回有效数据之后的可写视图
+     * @param min_size 需要写入的最小字节数
+     * @return 可写视图；剩余空间不足时返回空 span
+     */
+    [[nodiscard]] std::span<std::uint8_t> writable_span(std::size_t min_size) noexcept {
+        if (min_size > available()) {
+            return {};
+        }
+        return {storage_.data() + size_, Capacity - size_};
+    }
+
+    /**
+     * @brief 提交已写入可写视图的字节（只调整有效长度，不拷贝）
+     * @param count 提交的字节数
+     * @return false 表示超过剩余容量，内容不变
+     */
+    bool commit_uninitialized(std::size_t count) noexcept {
+        if (count > available()) {
+            return false;
+        }
+        size_ += count;
+        return true;
+    }
+
+    /**
      * @brief 预留容量（固定容量构建无需预留，空操作）
      * @param capacity 预留字节数
      */
@@ -972,10 +1073,10 @@ class ByteAccumulator<Capacity, false> {
 public:
     /**
      * @brief 缓冲区是否为空
-     * @return 存储为空返回 true
+     * @return 有效长度为 0 返回 true
      */
     [[nodiscard]] bool empty() const noexcept {
-        return storage_.empty();
+        return size_ == 0;
     }
 
     /**
@@ -983,7 +1084,7 @@ public:
      * @return 有效长度
      */
     [[nodiscard]] std::size_t size() const noexcept {
-        return storage_.size();
+        return size_;
     }
 
     /**
@@ -991,7 +1092,7 @@ public:
      * @return 已分配的字节数
      */
     [[nodiscard]] std::size_t capacity() const noexcept {
-        return storage_.capacity();
+        return storage_.size();
     }
 
     /**
@@ -1011,10 +1112,10 @@ public:
     }
 
     /**
-     * @brief 清空有效长度
+     * @brief 清空有效长度（保留已分配容量）
      */
     void clear() noexcept {
-        storage_.clear();
+        size_ = 0;
     }
 
     /**
@@ -1023,8 +1124,7 @@ public:
      * @return 动态构建总是返回 true
      */
     bool append(std::span<const std::uint8_t> data) {
-        storage_.insert(storage_.end(), data.begin(), data.end());
-        return true;
+        return append_uninitialized(data.data(), data.size());
     }
 
     /**
@@ -1033,8 +1133,7 @@ public:
      * @return 动态构建总是返回 true
      */
     bool append_byte(std::uint8_t byte) {
-        storage_.push_back(byte);
-        return true;
+        return append_uninitialized(&byte, 1);
     }
 
     /**
@@ -1043,7 +1142,8 @@ public:
      * @return 动态构建总是返回 true
      */
     bool try_resize(std::size_t size) {
-        storage_.resize(size);
+        ensure_room(size);
+        size_ = size;
         return true;
     }
 
@@ -1053,8 +1153,8 @@ public:
      * @return 动态构建总是返回 true
      */
     bool try_assign(std::span<const std::uint8_t> data) {
-        storage_.assign(data.begin(), data.end());
-        return true;
+        size_ = 0;
+        return append_uninitialized(data.data(), data.size());
     }
 
     /**
@@ -1062,7 +1162,32 @@ public:
      * @param capacity 预留字节数
      */
     void reserve(std::size_t capacity) {
-        storage_.reserve(capacity);
+        if (capacity > storage_.size()) {
+            grow_to(capacity);
+        }
+    }
+
+    /**
+     * @brief 返回有效数据之后的可写视图
+     * @param min_size 需要写入的最小字节数
+     * @return 可写视图；动态构建保证视图内 min_size 字节不会因扩容失效
+     */
+    [[nodiscard]] std::span<std::uint8_t> writable_span(std::size_t min_size) {
+        ensure_room(min_size);
+        return {storage_.data() + size_, storage_.size() - size_};
+    }
+
+    /**
+     * @brief 提交已写入可写视图的字节（只调整有效长度，不拷贝）
+     * @param count 提交的字节数
+     * @return false 表示超过已预留空间，内容不变
+     */
+    bool commit_uninitialized(std::size_t count) noexcept {
+        if (count > storage_.size() - size_) {
+            return false;
+        }
+        size_ += count;
+        return true;
     }
 
     /**
@@ -1070,7 +1195,7 @@ public:
      * @return 指向有效数据的 span
      */
     [[nodiscard]] std::span<std::uint8_t> data() noexcept {
-        return {storage_.data(), storage_.size()};
+        return {storage_.data(), size_};
     }
 
     /**
@@ -1078,7 +1203,7 @@ public:
      * @return 指向有效数据的常量 span
      */
     [[nodiscard]] std::span<const std::uint8_t> data() const noexcept {
-        return {storage_.data(), storage_.size()};
+        return {storage_.data(), size_};
     }
 
     /**
@@ -1086,12 +1211,7 @@ public:
      * @param count 截掉的字节数；不小于有效长度时清空
      */
     void shrink(std::size_t count) noexcept {
-        if (count >= storage_.size()) {
-            storage_.clear();
-        }
-        else {
-            storage_.resize(storage_.size() - count);
-        }
+        size_ = count >= size_ ? 0 : size_ - count;
     }
 
     /**
@@ -1099,16 +1219,59 @@ public:
      * @param count 丢掉的字节数；不小于有效长度时清空
      */
     void consume_prefix(std::size_t count) noexcept {
-        if (count >= storage_.size()) {
-            storage_.clear();
+        if (count >= size_) {
+            size_ = 0;
+            return;
         }
-        else {
-            storage_.erase(storage_.begin(), storage_.begin() + static_cast<std::ptrdiff_t>(count));
-        }
+        std::memmove(storage_.data(), storage_.data() + count, size_ - count);
+        size_ -= count;
     }
 
 private:
+    /**
+     * @brief 在有效数据后追加一段已初始化的数据
+     * @param data 数据来源
+     * @param size 字节数
+     * @return 动态构建总是返回 true
+     */
+    bool append_uninitialized(const std::uint8_t *data, std::size_t size) {
+        ensure_room(size);
+        if (size != 0) {
+            std::memcpy(storage_.data() + size_, data, size);
+        }
+        size_ += size;
+        return true;
+    }
+
+    /**
+     * @brief 保证有效长度之后至少有 extra 字节可写
+     * @param extra 需要的字节数
+     */
+    void ensure_room(std::size_t extra) {
+        if (extra <= storage_.size() - size_) {
+            return;
+        }
+        grow_to(size_ + extra);
+    }
+
+    /**
+     * @brief 扩容到至少 capacity，按倍增减少堆分配次数
+     * @param capacity 目标容量
+     */
+    void grow_to(std::size_t capacity) {
+        if (capacity <= storage_.size()) {
+            return;
+        }
+        auto new_capacity = std::max(capacity, storage_.size() * 2);
+        if (new_capacity < 64) {
+            new_capacity = 64;
+        }
+        storage_.resize(new_capacity);
+    }
+
+    /// 已分配容量与有效长度分离：直连写入时只改 size_，不做零初始化
     std::vector<std::uint8_t> storage_;
+    std::size_t size_ = 0;
 };
 
 } // namespace usbipdcpp::device

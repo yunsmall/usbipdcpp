@@ -62,34 +62,24 @@ RndisControlResponse make_indicate(RndisStatus status) {
     return response;
 }
 
-/// 把 11 个 LE32 包头字段 + 数据 + 可选 1 字节尾填充写入目标容器
-template<typename Buffer>
-bool wrap_packet_into(Buffer &wrapped, const std::uint8_t *data, std::size_t size, std::uint16_t mps) {
-    wrapped.clear();
+/// 把一条 RNDIS_MSG_PACKET 写进队列槽位：44 字节头 + 帧 + 可选尾填充
+void write_packet_message(std::span<std::uint8_t> out, const std::uint8_t *data, std::size_t size, bool pad) {
     // [MS-RNDIS] §2.2.14：设备方向固定头 44 字节（10 个 4 字节字段 + 8 字节
-    // Reserved）；DataOffset 从 DataOffset 字段本身起算（消息偏移 8），
-    // 8+36=44 就是数据起点。MessageLength=44+帧长，不含末尾填充。
-    if (!append_le(wrapped,
-                   static_cast<std::uint32_t>(rndis_msg(RndisMessageType::Packet)),
-                   static_cast<std::uint32_t>(44 + size), 36u,
-                   static_cast<std::uint32_t>(size), 0u, 0u, 0u, 0u, 0u, 0u, 0u)) {
-        return false;
+    // Reserved）；DataOffset 从 DataOffset 字段起算（消息偏移 8），8+36=44
+    // 是数据起点。MessageLength=44+帧长，不含末尾填充
+    const RndisPacketHeader header{
+            static_cast<std::uint32_t>(rndis_msg(RndisMessageType::Packet)),
+            static_cast<std::uint32_t>(44 + size), 36u, static_cast<std::uint32_t>(size),
+    };
+    header.write_to(out);
+    if (size != 0) {
+        std::memcpy(out.data() + sizeof(RndisPacketHeader), data, size);
     }
-    const bool pad = mps != 0 && (44 + size) % mps == 0;
-    const auto offset = wrapped.size();
-    // 载荷整段拷贝，不能逐字节追加：4KB 帧逐字节 push 会把 RNDIS IN 压到
-    // 几十 MB/s（perf 实测 send_frame 占 76%）
-    if (size + (pad ? 1 : 0) > container_capacity_limit<Buffer>() - offset) {
-        return false;
-    }
-    wrapped.resize(offset + size + (pad ? 1 : 0));
-    std::memcpy(wrapped.data() + offset, data, size);
     if (pad) {
-        // RNDIS 不允许 ZLP：总长是包长整数倍时补 1 字节，避免主机把消息
-        // 当成未结束而等待下一包；MessageLength 不含这 1 字节，主机拆包后 trim
-        wrapped[wrapped.size() - 1] = 0;
+        // RNDIS 不允许 ZLP：总长是包长整数倍时补 1 字节，避免主机把消息当成
+        // 未结束而等待下一包；MessageLength 不含这 1 字节
+        out.back() = 0;
     }
-    return true;
 }
 
 } // namespace
@@ -520,6 +510,10 @@ InResult RndisDataInterfaceHandler::on_in(std::uint8_t address, std::span<std::u
         return InResult::no_data();
     }
     std::lock_guard lock(mutex_);
+    // 适配器正在直连发送：同一条消息不能再通过 on_in 发第二次
+    if (direct_in_owned_) {
+        return InResult::no_data();
+    }
     // 一次 IN 服务恰好一条 RNDIS_MSG_PACKET（send_frame 已按此打包），不能把
     // 多条消息拼进同一个请求
     if (tx_frames_.empty()) {
@@ -563,8 +557,10 @@ void RndisDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std
             return;
         }
     }
+    drain_stream();
+}
 
-    using RxFrame = typename MessageQueue<config::out_message_slots, config::out_message_bytes>::Message;
+void RndisDataInterfaceHandler::drain_stream() {
     const auto max_message = std::min(rx_max_buffer_, decltype(out_stream_buffer_)::capacity_limit());
     bool queued = false;
     while (true) {
@@ -629,6 +625,91 @@ void RndisDataInterfaceHandler::on_out(std::uint8_t address, std::span<const std
     }
 }
 
+bool RndisDataInterfaceHandler::start_direct_in(std::uint8_t address, std::size_t max_length,
+                                                DirectIoSource &source) {
+    if (address != in_ep_ || max_length == 0) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!connected_ || direct_in_owned_ || tx_frames_.empty()) {
+        return false;
+    }
+    // 引用队头而不是 move 出去：FixedVector 的 move 仍是一次整条拷贝，
+    // 而适配器在 complete 之前不会让队头出队，槽位地址保持有效
+    auto &frame = tx_frames_.front();
+    const auto length = std::min(max_length, frame.size());
+    if (length == 0) {
+        return false;
+    }
+    direct_in_owned_ = true;
+    source.memory = {frame.data(), length};
+    source.length = length;
+    source.complete = &RndisDataInterfaceHandler::direct_in_complete;
+    source.context = this;
+    return true;
+}
+
+bool RndisDataInterfaceHandler::start_direct_out(std::uint8_t address, std::size_t length,
+                                                 DirectIoSink &sink) {
+    if (address != out_ep_ || length == 0) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    // 队列满时应让主机按 USB 2.0 §8.5.1 收到 NAK，不能借直连绕过背压
+    if (!connected_ || rx_frames_.full()) {
+        return false;
+    }
+    auto writable = out_stream_buffer_.writable_span(length);
+    if (writable.size() < length) {
+        return false;
+    }
+    sink.memory = writable.first(length);
+    sink.capacity = length;
+    sink.complete = &RndisDataInterfaceHandler::direct_out_complete;
+    sink.context = this;
+    return true;
+}
+
+void RndisDataInterfaceHandler::direct_in_complete(void *context, std::size_t,
+                                                   std::uint32_t status) noexcept {
+    auto *self = static_cast<RndisDataInterfaceHandler *>(context);
+    bool notify = false;
+    {
+        std::lock_guard lock(self->mutex_);
+        if (!self->direct_in_owned_) {
+            // 重复完成或状态已由 on_in 清理：不能再释放一次
+            return;
+        }
+        if (status == DIRECT_IO_NOT_CONSUMED) {
+            // 适配器没法直连：消息留在队头，随后 on_in 会发出去
+            self->direct_in_owned_ = false;
+            return;
+        }
+        self->tx_frames_.pop_front();
+        self->direct_in_owned_ = false;
+        notify = self->connected_ && !self->tx_frames_.empty();
+    }
+    if (notify) {
+        self->notify_in_ready(self->in_ep_);
+    }
+}
+
+void RndisDataInterfaceHandler::direct_out_complete(void *context, std::size_t actual,
+                                                    std::uint32_t status) noexcept {
+    auto *self = static_cast<RndisDataInterfaceHandler *>(context);
+    if (status == DIRECT_IO_NOT_CONSUMED || status != 0) {
+        // 数据没有写进重组缓冲，保持原消息流状态等下一段
+        return;
+    }
+    {
+        std::lock_guard lock(self->mutex_);
+        if (!self->out_stream_buffer_.commit_uninitialized(actual)) {
+            return;
+        }
+    }
+    self->drain_stream();
+}
+
 bool RndisDataInterfaceHandler::on_frame_received(std::span<const std::uint8_t> frame) {
     (void) frame;
     return false;
@@ -643,17 +724,16 @@ std::size_t RndisDataInterfaceHandler::send_frame(const std::uint8_t *data, std:
         if (!connected_) {
             return 0;
         }
-        // 消息模式：一个 IN 消息恰好一条 RNDIS_MSG_PACKET；帧比请求短时用
-        // 短包结束，主机 usbnet 按消息长度拆包，不能当字节流分片
-        if (tx_frames_.full()) {
-            tx_frames_.pop_front();
-        }
-        using FrameBuffer = typename decltype(tx_frames_)::Message;
-        FrameBuffer wrapped;
-        if (!wrap_packet_into(wrapped, data, size, max_packet_size_)) {
+        const bool pad = max_packet_size_ != 0 && (44 + size) % max_packet_size_ == 0;
+        const auto total = 44 + size + (pad ? 1 : 0);
+        // 直接写进队列槽位，避免“临时消息 → 队列”的第二次整帧拷贝
+        if (!tx_frames_.emplace_back_with(total, [&](std::span<std::uint8_t> out) {
+                write_packet_message(out, data, size, pad);
+                return true;
+            })) {
             return 0;
         }
-        tx_frames_.push_back(std::move(wrapped));    }
+    }
     notify_in_ready(in_ep_);
     return size;
 }
@@ -741,6 +821,7 @@ void RndisDataInterfaceHandler::on_connection() {
     // 半条重组消息也不能拼进新流
     out_stream_buffer_.clear();
     tx_frames_.clear();
+    direct_in_owned_ = false;
     rx_frames_.clear();
 }
 
@@ -750,6 +831,8 @@ void RndisDataInterfaceHandler::on_disconnection() {
         connected_ = false;
         out_stream_buffer_.clear();
         tx_frames_.clear();
+        // 适配器按契约先 complete 再通知断连；这里只是兜底释放
+        direct_in_owned_ = false;
         rx_frames_.clear();
     }
     // 唤醒等帧的线程：断开后它们必须能及时退出

@@ -290,6 +290,21 @@ public:
     }
 
     /**
+     * @brief 只调整有效长度，不构造新增元素
+     *
+     * 用于调用方随后会整段覆盖的写入路径（RNDIS 组包等）：resize 对平凡类型
+     * 也会逐字节构造零初始化，4KB 帧会先被清零再 memcpy，MCU 上开销明显。
+     * 只对可平凡构造/析构的 T 开放，避免跳过非平凡类型的构造。
+     * @param count 新的有效长度；超过容量时按容量截断
+     */
+    void resize_uninitialized(std::size_t count) noexcept
+        requires std::is_trivially_default_constructible_v<T> && std::is_trivially_destructible_v<T>
+    {
+        assert(count <= N);
+        size_ = std::min(count, N);
+    }
+
+    /**
      * @brief 用区间内容替换全部元素
      * @param first 输入区间起点
      * @param last 输入区间终点

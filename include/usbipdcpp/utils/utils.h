@@ -69,6 +69,25 @@ constexpr std::size_t container_capacity_limit() {
 }
 
 /**
+ * @brief 调整容器长度，随后由调用方整段覆盖
+ *
+ * 固定容量容器提供 resize_uninitialized() 时跳过新增元素的零初始化；
+ * 动态容器没有该接口，退回 resize。用于从主机/后端整段取数据的路径，
+ * 避免先零初始化几 KB 再被 memcpy 覆盖。
+ * @param container 要调整的容器
+ * @param size 新的有效长度
+ */
+template<typename Container>
+void resize_for_overwrite(Container &container, std::size_t size) {
+    if constexpr (requires { container.resize_uninitialized(size); }) {
+        container.resize_uninitialized(size);
+    }
+    else {
+        container.resize(size);
+    }
+}
+
+/**
  * @brief 按 USB 线格式（小端）把字段依次追加到任意字节容器
  * 只能处理 unsigned_integral 类型和 supported_data_type 类型：
  * 整数类型调用 htole 后按 sizeof 追加，range 类型直接内存复制。

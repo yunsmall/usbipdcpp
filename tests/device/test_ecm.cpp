@@ -478,3 +478,139 @@ TEST(EcmFunction, BuilderBindsHandlersAndRegistersIad) {
     EXPECT_EQ(iad->bInterfaceCount, 2);
     EXPECT_EQ(iad->bFunctionSubClass, 0x06);
 }
+
+// ==================== 直连 I/O ====================
+
+TEST(Ecm, DirectInServesQueuedFrameFromStableMemory) {
+    EcmFixture f;
+    f.data.on_connection();
+    const std::vector<std::uint8_t> frame(60, 0x5A);
+    ASSERT_EQ(f.data.send_frame(frame), frame.size());
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 128, source));
+    ASSERT_EQ(source.length, frame.size());
+    EXPECT_EQ(std::vector<std::uint8_t>(source.memory.begin(), source.memory.end()), frame);
+
+    // 直连持有期间普通 on_in 不能把同一帧再给一遍
+    std::array<std::uint8_t, 128> buffer{};
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+
+    ASSERT_NE(source.complete, nullptr);
+    source.complete(source.context, source.length, 0);
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+    EXPECT_FALSE(f.data.start_direct_in(0x81, 128, source));
+}
+
+TEST(Ecm, DirectInNotConsumedKeepsFrameForBufferedPath) {
+    EcmFixture f;
+    f.data.on_connection();
+    const std::vector<std::uint8_t> frame(40, 0x6B);
+    ASSERT_EQ(f.data.send_frame(frame), frame.size());
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 128, source));
+    source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
+
+    std::array<std::uint8_t, 128> buffer{};
+    const auto result = f.data.on_in(0x81, buffer);
+    ASSERT_EQ(result.status, InStatus::Data);
+    EXPECT_EQ(result.length, frame.size());
+    EXPECT_EQ(std::vector<std::uint8_t>(buffer.begin(), buffer.begin() + result.length), frame);
+}
+
+TEST(Ecm, DirectInDisconnectReleasesHeldFrame) {
+    EcmFixture f;
+    f.data.on_connection();
+    ASSERT_EQ(f.data.send_frame(std::vector<std::uint8_t>(32, 0x71)), 32u);
+
+    DirectIoSource source;
+    ASSERT_TRUE(f.data.start_direct_in(0x81, 128, source));
+    f.data.on_disconnection();
+
+    std::array<std::uint8_t, 128> buffer{};
+    EXPECT_EQ(f.data.on_in(0x81, buffer).status, InStatus::NoData);
+    EXPECT_FALSE(f.data.start_direct_in(0x81, 128, source));
+}
+
+TEST(Ecm, DirectOutWritesReassemblyBufferAndAssemblesFrame) {
+    EcmFixture f;
+    f.data.on_connection();
+    std::vector<std::uint8_t> frame(100, 0x33);
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    ASSERT_EQ(sink.capacity, 64u);
+    ASSERT_GE(sink.memory.size(), 64u);
+    std::copy_n(frame.begin(), 64, sink.memory.begin());
+    sink.complete(sink.context, 64, 0);
+    EXPECT_TRUE(f.backend.received.empty());
+
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    std::copy(frame.begin() + 64, frame.end(), sink.memory.begin());
+    sink.complete(sink.context, 36, 0);
+
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Ecm, DirectOutNotConsumedFallsBackToOnOut) {
+    EcmFixture f;
+    f.data.on_connection();
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    sink.complete(sink.context, 0, DIRECT_IO_NOT_CONSUMED);
+
+    const std::vector<std::uint8_t> frame(60, 0x44);
+    f.data.on_out(0x01, frame);
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Ecm, DirectOutAbortKeepsReassemblyState) {
+    EcmFixture f;
+    f.data.on_connection();
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    sink.complete(sink.context, 0, static_cast<std::uint32_t>(UrbStatusType::StatusESHUTDOWN));
+    EXPECT_TRUE(f.backend.received.empty());
+
+    // 中止的数据不生效，下一段完整帧仍能正常重组
+    const std::vector<std::uint8_t> frame(60, 0x55);
+    f.data.on_out(0x01, frame);
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Ecm, DirectOutZlpEndsExactMultipleFrame) {
+    EcmFixture f;
+    f.data.on_connection();
+    const std::vector<std::uint8_t> frame(64, 0x66);
+
+    DirectIoSink sink;
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    std::copy(frame.begin(), frame.end(), sink.memory.begin());
+    sink.complete(sink.context, 64, 0);
+    EXPECT_TRUE(f.backend.received.empty());
+
+    // ZLP（actual=0）是短包边界，结束恰好整包长的帧
+    ASSERT_TRUE(f.data.start_direct_out(0x01, 64, sink));
+    sink.complete(sink.context, 0, 0);
+    ASSERT_EQ(f.backend.received.size(), 1u);
+    EXPECT_EQ(f.backend.received[0], frame);
+}
+
+TEST(Ecm, DirectOutRejectedWhenRxQueueIsFull) {
+    // 不带 backend 时完整帧进 rx_frames_；队列满必须让主机收到 NAK，不能直连
+    auto device = EcmFixture::make_device();
+    EcmDataInterfaceHandler data{device.interfaces[1], nullptr};
+    data.set_interface_number(1);
+    data.on_connection();
+    data.set_rx_max_pending(1);
+    data.on_out(0x01, std::vector<std::uint8_t>(60, 0x77));
+
+    DirectIoSink sink;
+    EXPECT_FALSE(data.start_direct_out(0x01, 64, sink));
+}

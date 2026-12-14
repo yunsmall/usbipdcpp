@@ -173,6 +173,8 @@ public:
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
     void on_out(std::uint8_t address, std::span<const std::uint8_t> data) override;
     [[nodiscard]] bool can_receive(std::uint8_t address, std::size_t length) const override;
+    bool start_direct_in(std::uint8_t address, std::size_t max_length, DirectIoSource &source) override;
+    bool start_direct_out(std::uint8_t address, std::size_t length, DirectIoSink &sink) override;
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                              std::span<std::uint8_t> in_buffer) override;
     void on_connection() override;
@@ -229,6 +231,13 @@ public:
     void set_rx_max_buffer(std::size_t max_bytes);
 
 private:
+    using RxFrame = typename MessageQueue<config::out_message_slots, config::out_message_bytes>::Message;
+
+    static void direct_in_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
+    static void direct_out_complete(void *context, std::size_t actual, std::uint32_t status) noexcept;
+    /// 按 MessageLength 从重组缓冲拆包并派发（不持锁调用）
+    void drain_stream();
+
     std::uint8_t in_ep_ = 0;
     std::uint8_t out_ep_ = 0;
     std::uint16_t max_packet_size_ = 64;
@@ -239,6 +248,9 @@ private:
     std::condition_variable frame_cv_;
     /// 待发给主机的 RNDIS_MSG_PACKET（IN，零堆构建固定槽位/单条上限）
     MessageQueue<config::in_message_slots, config::in_message_bytes> tx_frames_;
+    /// 直连 IN 直接引用 tx_frames_ 队头：队列槽位在弹出前保持稳定，
+    /// 适配器在 complete 之前不会弹队头，所以不需要额外拷贝一条消息
+    bool direct_in_owned_ = false;
     /// 主机发来的完整帧（OUT）；零堆构建用固定槽位，满时 can_receive 反压
     MessageQueue<config::out_message_slots, config::out_message_bytes> rx_frames_;
     /// bulk OUT 消息流重组缓冲；按 [MS-RNDIS] §2.2.14 的 MessageLength 定界

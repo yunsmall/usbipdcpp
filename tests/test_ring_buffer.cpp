@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 #include "usbipdcpp/utils/RingBuffer.h"
@@ -65,6 +66,57 @@ TEST(RingBuffer, WrapAround) {
     EXPECT_EQ(rb.read(out.data(), 4), 4u);
     const std::array<std::uint8_t, 4> expect = {3, 4, 5, 6};
     EXPECT_TRUE(std::equal(out.begin(), out.end(), expect.begin()));
+}
+
+TEST(RingBuffer, MatchesDequeUnderRandomOperations) {
+    std::uint32_t seed = 0x12345678;
+    auto next = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return seed;
+    };
+
+    for (std::size_t capacity: {1u, 2u, 3u, 4u, 7u, 8u, 16u}) {
+        TestRing ring(capacity);
+        std::deque<std::uint8_t> model;
+        for (int iteration = 0; iteration < 2000; ++iteration) {
+            const auto op = next() % 4;
+            const auto length = next() % (capacity + 4);
+            std::vector<std::uint8_t> data(length);
+            for (auto &value: data) {
+                value = static_cast<std::uint8_t>(next());
+            }
+            if (op == 0) {
+                const auto expected = std::min(length, capacity - model.size());
+                EXPECT_EQ(ring.rb.write(data.data(), data.size()), expected);
+                model.insert(model.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(expected));
+            }
+            else if (op == 1) {
+                std::vector<std::uint8_t> out(length);
+                const auto expected = std::min(length, model.size());
+                ASSERT_EQ(ring.rb.read(out.data(), out.size()), expected);
+                ASSERT_TRUE(std::equal(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(expected),
+                                       model.begin()));
+                model.erase(model.begin(), model.begin() + static_cast<std::ptrdiff_t>(expected));
+            }
+            else if (op == 2) {
+                const auto expected = std::min(length, capacity - model.size());
+                EXPECT_EQ(ring.rb.prepend(data.data(), data.size()), expected);
+                model.insert(model.begin(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(expected));
+            }
+            else {
+                std::vector<std::uint8_t> out(length);
+                const auto expected = std::min(length, model.size());
+                ASSERT_EQ(ring.rb.peek(out.data(), out.size()), expected);
+                ASSERT_TRUE(std::equal(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(expected),
+                                       model.begin()));
+            }
+            EXPECT_EQ(ring.rb.size(), model.size());
+            std::vector<std::uint8_t> all(model.begin(), model.end());
+            std::vector<std::uint8_t> peeked(all.size());
+            ASSERT_EQ(ring.rb.peek(peeked.data(), peeked.size()), all.size());
+            ASSERT_TRUE(std::equal(peeked.begin(), peeked.end(), all.begin()));
+        }
+    }
 }
 
 TEST(RingBuffer, ZeroCapacity) {
