@@ -220,7 +220,7 @@ struct DirectIoFixture {
         handler = std::make_shared<DirectIoTestHandler>(device.interfaces[0]);
         core.bind_interface(0, handler);
         EXPECT_FALSE(core.setup_interface_handlers());
-        backend.start(ec);
+        ec = backend.start();
         EXPECT_FALSE(ec);
         ops.backend = &backend;
         send_configuration();
@@ -573,8 +573,7 @@ TEST(DcdDirectIo, IsochronousNeverUsesDirectIo) {
     ops.direct_memory = true;
     dcd::DcdBackend backend(core, ops);
     ops.backend = &backend;
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     const auto bytes = SetupPacket{.request_type = 0x00,
@@ -617,7 +616,7 @@ struct EcmDcdFixture {
         core.bind_interface(0, test_support::non_owning(communication));
         core.bind_interface(1, test_support::non_owning(data));
         EXPECT_FALSE(core.setup_interface_handlers());
-        backend.start(ec);
+        ec = backend.start();
         EXPECT_FALSE(ec);
         ops.backend = &backend;
         post_setup(0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
@@ -675,7 +674,7 @@ struct RndisDcdFixture {
         core.bind_interface(0, test_support::non_owning(communication));
         core.bind_interface(1, test_support::non_owning(data));
         EXPECT_FALSE(core.setup_interface_handlers());
-        backend.start(ec);
+        ec = backend.start();
         EXPECT_FALSE(ec);
         ops.backend = &backend;
         SetupPacket setup{.request_type = 0x00,

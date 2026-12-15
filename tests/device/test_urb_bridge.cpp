@@ -61,7 +61,43 @@ public:
         return supported;
     }
 
+    bool bind_direct_in(void *, std::span<const std::uint8_t> memory, std::uint64_t,
+                        std::size_t length) override {
+        return bind_succeeds && !memory.empty() && length <= memory.size();
+    }
+
+    void set_direct_in_complete(void *handle, std::size_t length,
+                                void (*complete)(void *, std::size_t, std::uint32_t) noexcept,
+                                void *context) override {
+        if (!defer_complete) {
+            if (complete != nullptr) {
+                complete(context, length, 0);
+            }
+            return;
+        }
+        pending_complete = complete;
+        pending_context = context;
+        pending_length = length;
+    }
+
+    void release_deferred() {
+        auto complete = pending_complete;
+        auto *context = pending_context;
+        const auto length = pending_length;
+        pending_complete = nullptr;
+        pending_context = nullptr;
+        pending_length = 0;
+        if (complete != nullptr) {
+            complete(context, length, 0);
+        }
+    }
+
     bool supported = true;
+    bool bind_succeeds = false;
+    bool defer_complete = false;
+    void (*pending_complete)(void *, std::size_t, std::uint32_t) noexcept = nullptr;
+    void *pending_context = nullptr;
+    std::size_t pending_length = 0;
 };
 
 class BridgeHandler final : public VirtualInterfaceHandler {
@@ -225,8 +261,7 @@ struct Fixture {
     Fixture() {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        bridge.start(responder, IsoPacing::Software, ec);
+        error_code ec = bridge.start(responder, IsoPacing::Software);
         EXPECT_FALSE(ec);
         SetupPacket set_config{
                 .request_type = 0x00,
@@ -258,8 +293,7 @@ struct Fixture {
                 .endpoint = 0x81,
                 .transfer_buffer_length = length,
         };
-        error_code ec;
-        bridge.submit_urb(request, in_ep(), {}, {}, false, {}, ec);
+        error_code ec = bridge.submit_urb(request, in_ep(), {}, {}, false, {});
         ASSERT_FALSE(ec);
     }
 
@@ -269,8 +303,7 @@ struct Fixture {
                 .endpoint = 0x01,
                 .transfer_buffer_length = static_cast<std::uint32_t>(data.size()),
         };
-        error_code ec;
-        bridge.submit_urb(request, out_ep(), {}, std::as_bytes(data), false, {}, ec);
+        error_code ec = bridge.submit_urb(request, out_ep(), {}, std::as_bytes(data), false, {});
         ASSERT_FALSE(ec);
     }
 };
@@ -351,6 +384,27 @@ TEST(VirtualDeviceUrbBridge, DirectNotAskedWhenOperatorLacksSupport) {
     EXPECT_EQ(completion_data(completions[0]), (std::vector<std::uint8_t>{9, 8}));
 }
 
+TEST(VirtualDeviceUrbBridge, DirectInCompleteWaitsForTransportRelease) {
+    Fixture f;
+    f.handler.direct_op_.bind_succeeds = true;
+    f.handler.direct_op_.defer_complete = true;
+    f.handler.direct_in_enabled = true;
+    f.handler.direct_data = {1, 2, 3};
+    f.submit_in(6, 64);
+
+    auto completions = f.responder.take();
+    ASSERT_EQ(completions.size(), 1u);
+    EXPECT_EQ(completions[0].id, 6u);
+    EXPECT_EQ(completions[0].actual_length, 3u);
+    // 桥必须把 complete 交给操作器延迟触发，不能提交时立即回调
+    EXPECT_EQ(f.handler.direct_completions, 0);
+
+    f.handler.direct_op_.release_deferred();
+    EXPECT_EQ(f.handler.direct_completions, 1);
+    EXPECT_EQ(f.handler.direct_complete_actual, 3u);
+    EXPECT_EQ(f.handler.direct_complete_status, 0u);
+}
+
 TEST(VirtualDeviceUrbBridge, OutDeliversPayloadAndCompletes) {
     Fixture f;
     const std::array<std::uint8_t, 3> payload{4, 5, 6};
@@ -414,7 +468,7 @@ TEST(VirtualDeviceUrbBridge, ControlGetDescriptorUsesCoreDescriptor) {
                    .max_packet_size = 64,
                    .interval = 0};
     error_code ec;
-    f.bridge.submit_urb(request, ep, {}, {}, false, {}, ec);
+    ec = f.bridge.submit_urb(request, ep, {}, {}, false, {});
     ASSERT_FALSE(ec);
 
     auto completions = f.responder.take();
@@ -445,7 +499,7 @@ TEST(VirtualDeviceUrbBridge, DeferredControlHoldsUrbUntilReady) {
                    .max_packet_size = 64,
                    .interval = 0};
     error_code ec;
-    f.bridge.submit_urb(request, ep, {}, {}, false, {}, ec);
+    ec = f.bridge.submit_urb(request, ep, {}, {}, false, {});
     ASSERT_FALSE(ec);
     // 设备类返回 Deferred：主机请求必须保持挂起，不能回完成
     EXPECT_TRUE(f.responder.take().empty());
@@ -479,7 +533,7 @@ TEST(VirtualDeviceUrbBridge, DeferredControlCanBeCancelled) {
                    .max_packet_size = 64,
                    .interval = 0};
     error_code ec;
-    f.bridge.submit_urb(request, ep, {}, {}, false, {}, ec);
+    ec = f.bridge.submit_urb(request, ep, {}, {}, false, {});
     ASSERT_FALSE(ec);
 
     EXPECT_EQ(f.bridge.cancel_transfer(10, 0), CancelResult::Cancelled);
@@ -519,16 +573,15 @@ TEST(VirtualDeviceUrbBridge, StartStopCanRepeatAcrossSessions) {
     // USB/IP 同一台设备会被客户端反复导入/断开：start/stop 必须可以成对重复，
     // 每次会话用新的 responder，上一会话挂起的 URB 不能泄漏到下一会话。
     Fixture f;
-    error_code ec;
-    f.bridge.stop(ec);
+    error_code ec = f.bridge.stop();
     ASSERT_FALSE(ec);
 
     // 会话停止后旧 responder 不得再收到任何完成
     EXPECT_TRUE(f.responder.take().empty());
 
     FakeResponder second;
-    f.bridge.start(second, IsoPacing::Software, ec);
-    ASSERT_FALSE(ec);
+    error_code start_ec = f.bridge.start(second, IsoPacing::Software);
+    ASSERT_FALSE(start_ec);
     f.handler.push_in({0x11, 0x22, 0x33});
     f.submit_in(2, 16);
     auto completions = second.take();
@@ -536,18 +589,18 @@ TEST(VirtualDeviceUrbBridge, StartStopCanRepeatAcrossSessions) {
     EXPECT_EQ(completions[0].status, 0u);
     EXPECT_EQ(completions[0].actual_length, 3u);
 
-    f.bridge.stop(ec);
+    ec = f.bridge.stop();
     ASSERT_FALSE(ec);
 
     FakeResponder third;
-    f.bridge.start(third, IsoPacing::Software, ec);
-    ASSERT_FALSE(ec);
+    start_ec = f.bridge.start(third, IsoPacing::Software);
+    ASSERT_FALSE(start_ec);
     f.handler.push_in({0x44});
     f.submit_in(3, 16);
     completions = third.take();
     ASSERT_EQ(completions.size(), 1u);
     EXPECT_EQ(completions[0].actual_length, 1u);
-    f.bridge.stop(ec);
+    ec = f.bridge.stop();
     EXPECT_FALSE(ec);
 }
 
@@ -557,9 +610,9 @@ TEST(VirtualDeviceUrbBridge, IsoZeroLengthPacketKeepsProvidedDescriptor) {
     Fixture f;
     error_code ec;
     // 硬件节拍让桥同步处理 ISO，不依赖软件调度线程
-    f.bridge.stop(ec);
+    ec = f.bridge.stop();
     ASSERT_FALSE(ec);
-    f.bridge.start(f.responder, IsoPacing::Hardware, ec);
+    ec = f.bridge.start(f.responder, IsoPacing::Hardware);
     ASSERT_FALSE(ec);
 
     const std::array<std::uint8_t, 24> payload{};
@@ -578,7 +631,7 @@ TEST(VirtualDeviceUrbBridge, IsoZeroLengthPacketKeepsProvidedDescriptor) {
                    .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous),
                    .max_packet_size = 1024,
                    .interval = 1};
-    f.bridge.submit_urb(request, ep, {}, std::as_bytes(std::span(payload)), false, descriptors, ec);
+    ec = f.bridge.submit_urb(request, ep, {}, std::as_bytes(std::span(payload)), false, descriptors);
     ASSERT_FALSE(ec);
 
     EXPECT_EQ(f.handler.iso_packet_lengths, (std::vector<std::size_t>{16, 0, 8}));
@@ -597,9 +650,9 @@ TEST(VirtualDeviceUrbBridge, IsoOutPacketStatusReachesCompletion) {
     // 长度必须是 0，否则主机会把“已交付的字节”和错误状态混在一起
     Fixture f;
     error_code ec;
-    f.bridge.stop(ec);
+    ec = f.bridge.stop();
     ASSERT_FALSE(ec);
-    f.bridge.start(f.responder, IsoPacing::Hardware, ec);
+    ec = f.bridge.start(f.responder, IsoPacing::Hardware);
     ASSERT_FALSE(ec);
 
     f.handler.fail_iso_out_packet = 1;
@@ -619,7 +672,7 @@ TEST(VirtualDeviceUrbBridge, IsoOutPacketStatusReachesCompletion) {
                    .attributes = static_cast<std::uint8_t>(EndpointAttributes::Isochronous),
                    .max_packet_size = 1024,
                    .interval = 1};
-    f.bridge.submit_urb(request, ep, {}, std::as_bytes(std::span(payload)), false, descriptors, ec);
+    ec = f.bridge.submit_urb(request, ep, {}, std::as_bytes(std::span(payload)), false, descriptors);
     ASSERT_FALSE(ec);
 
     EXPECT_EQ(f.handler.iso_out_packet_lengths, (std::vector<std::size_t>{8, 8, 8}));
@@ -643,9 +696,8 @@ TEST(VirtualDeviceUrbBridge, NotifyDeviceRemovedStopsSession) {
 
     // 已移除是单向终态：之后的 start 必须失败，且不能把 responder 留在注册表里
     FakeResponder next;
-    error_code ec;
-    f.bridge.start(next, IsoPacing::Software, ec);
+    error_code ec = f.bridge.start(next, IsoPacing::Software);
     EXPECT_TRUE(ec);
-    f.bridge.stop(ec);
+    ec = f.bridge.stop();
     EXPECT_FALSE(ec);
 }

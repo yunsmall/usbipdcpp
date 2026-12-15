@@ -75,7 +75,7 @@ int run_raw_gadget(mock_msc::DeviceOptions device_options, const std::string &ud
         return 1;
     }
     raw_gadget::Gadget gadget(device.usb_device, {.udc = udc});
-    gadget.start(ec);
+    ec = gadget.start();
     if (ec) {
         std::fprintf(stderr, "start raw-gadget failed: %s\n", ec.message().c_str());
         return 1;

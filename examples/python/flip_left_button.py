@@ -139,7 +139,7 @@ def main():
     iface_in_device = device.get_interface(0)
     mouse = FlipMouseHandler(iface_in_device)
 
-    device_handler = usbipdcpp.SimpleDeviceHandler(device)
+    device_handler = usbipdcpp.DeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Flip Mouse (Python)")
     device_handler.change_string_serial("python-flip-001")

@@ -37,8 +37,7 @@ struct DcdKeyboardFixture {
     DcdKeyboardFixture() {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        backend.start(ec);
+        error_code ec = backend.start();
         EXPECT_FALSE(ec);
         post_setup(SetupPacket{
                 .request_type = 0x00,

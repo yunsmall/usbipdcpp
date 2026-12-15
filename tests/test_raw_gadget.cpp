@@ -50,7 +50,8 @@ class NullHandler final : public UrbExecutor {
 public:
     using UrbExecutor::UrbExecutor;
 
-    void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint, usbipdcpp::error_code &) override {
+    usbipdcpp::error_code receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint) override {
+        return {};
     }
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {
@@ -219,8 +220,7 @@ TEST(EndpointPool, SupportsIsochronousEndpoints) {
 TEST(RawGadgetStart, RejectsDeviceWithoutHandler) {
     auto device = make_device(UsbSpeed::High, false);
     raw_gadget::Gadget gadget(device);
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
+    usbipdcpp::error_code ec = gadget.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(gadget.is_started());
 }
@@ -228,8 +228,7 @@ TEST(RawGadgetStart, RejectsDeviceWithoutHandler) {
 TEST(RawGadgetStart, RejectsWirelessSpeed) {
     auto device = make_device(UsbSpeed::Wireless);
     raw_gadget::Gadget gadget(device);
-    usbipdcpp::error_code ec;
-    gadget.start(ec);
+    usbipdcpp::error_code ec = gadget.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(gadget.is_started());
 }

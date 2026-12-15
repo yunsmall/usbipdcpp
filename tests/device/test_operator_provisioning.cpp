@@ -77,7 +77,7 @@ struct Fixture {
     }
 
     [[nodiscard]] TransferOperator *operator_for(std::uint8_t ep) const {
-        return bridge.transfer_operator()->get_operator_for_ep(ep);
+        return bridge.operator_for_endpoint(ep);
     }
 };
 
@@ -102,7 +102,7 @@ TEST(DeviceOperatorProvisioning, HandlerCanProvideItself) {
     core.bind_interface(0, test_support::non_owning(handler));
 
     ASSERT_FALSE(core.setup_interface_handlers());
-    EXPECT_EQ(bridge.transfer_operator()->get_operator_for_ep(0x81),
+    EXPECT_EQ(bridge.operator_for_endpoint(0x81),
               static_cast<TransferOperator *>(&handler));
 }
 
@@ -115,11 +115,11 @@ TEST(DeviceOperatorProvisioning, HandlerCanProvideMemberOperator) {
     core.bind_interface(0, test_support::non_owning(handler));
 
     ASSERT_FALSE(core.setup_interface_handlers());
-    EXPECT_EQ(bridge.transfer_operator()->get_operator_for_ep(0x81), static_cast<TransferOperator *>(&handler.op));
+    EXPECT_EQ(bridge.operator_for_endpoint(0x81), static_cast<TransferOperator *>(&handler.op));
 }
 
 TEST(DeviceOperatorProvisioning, DcdWithoutUrbHookDoesNotCreateOperators) {
-    // DCD 后端不安装 endpoint_operator 钩子；setup 不应该为接口分配
+    // DCD 后端不设置 needs_transfer_operators；setup 不应该为接口分配
     // 运行期用不到的传输池。这里只能从外部行为验证 setup 成功且不要求
     // handler 提供操作器。
     auto device = UsbDevice::make("1-3", 0x1234, 0x5680, {make_vendor_interface(0x81)});

@@ -38,17 +38,16 @@ public:
         Pending,
     };
 
-    void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) override {
+    std::error_code do_start(TransferResponder &, IsoPacing) override {
         if (fail_start) {
-            ec = make_error_code(ErrorType::INTERNAL_ERROR);
-            return;
+            return make_error_code(ErrorType::INTERNAL_ERROR);
         }
-        UrbExecutor::start(responder, pacing, ec);
+        return {};
     }
 
-    void stop(error_code &ec) override {
+    std::error_code do_stop() override {
         disconnected = true;
-        UrbExecutor::stop(ec);
+        return {};
     }
 
     /// 模拟设备侧请求停止：走真实的 responder 回调路径
@@ -56,10 +55,9 @@ public:
         responder->stop_transfer();
     }
 
-    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint, error_code &ec) override {
+    error_code receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint) override {
         if (fail_receive) {
-            ec = make_error_code(ErrorType::INTERNAL_ERROR);
-            return;
+            return make_error_code(ErrorType::INTERNAL_ERROR);
         }
 
         auto *op = transfer.get_operator();
@@ -85,7 +83,7 @@ public:
             });
             if (!auto_complete) {
                 pending.push_back(request.id);
-                return;
+                return {};
             }
         }
 
@@ -114,6 +112,7 @@ public:
         else {
             responder->submit(TransferCompletion::ok(request.id, static_cast<std::uint32_t>(payload_size)));
         }
+        return {};
     }
 
     CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override {
@@ -200,7 +199,7 @@ TEST(LoopbackConnection, StartStopAndRestart) {
 
     error_code ec;
     EXPECT_FALSE(connection.is_started());
-    connection.start(ec);
+    ec = connection.start();
     EXPECT_FALSE(ec);
     EXPECT_TRUE(connection.is_started());
 
@@ -208,7 +207,7 @@ TEST(LoopbackConnection, StartStopAndRestart) {
     EXPECT_FALSE(connection.is_started());
 
     // 重连：stop 后可以再次 start
-    connection.start(ec);
+    ec = connection.start();
     EXPECT_FALSE(ec);
     EXPECT_TRUE(connection.is_started());
     connection.stop();
@@ -222,8 +221,7 @@ TEST(LoopbackConnection, OutTransferDeliversPayloadAndCompletion) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     const data_type payload = {1, 2, 3, 4};
@@ -249,8 +247,7 @@ TEST(LoopbackConnection, InTransferCompletionCarriesData) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(9, 0x81, 8);
@@ -273,8 +270,7 @@ TEST(LoopbackConnection, UnknownEndpointReportsEnoent) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(3, 0x83, 4);
@@ -294,8 +290,7 @@ TEST(LoopbackConnection, CancelPendingAndUnknown) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(11, 0x81, 8);
@@ -317,8 +312,7 @@ TEST(LoopbackConnection, SubmitAfterStopIsRejected) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
     connection.stop();
 
@@ -336,8 +330,7 @@ TEST(LoopbackConnection, StopTransferSetsFlag) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
     EXPECT_FALSE(connection.stop_requested());
 
@@ -347,7 +340,7 @@ TEST(LoopbackConnection, StopTransferSetsFlag) {
 
     // 再次 start 会清除上一次的停止标志
     error_code restart_ec;
-    connection.start(restart_ec);
+    restart_ec = connection.start();
     ASSERT_FALSE(restart_ec);
     EXPECT_FALSE(connection.stop_requested());
     connection.stop();
@@ -361,8 +354,7 @@ TEST(LoopbackConnection, MultipleSubmitsKeepIds) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
     for (std::uint32_t id = 1; id <= 3; ++id) {
         auto request = make_request(id, 0x02, 0);
@@ -384,8 +376,7 @@ TEST(LoopbackConnection, CompletionFromBackgroundThread) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(21, 0x81, 0);
@@ -403,14 +394,13 @@ TEST(LoopbackConnection, CompletionFromBackgroundThread) {
 
 TEST(LoopbackConnection, RejectsMissingDeviceOrHandler) {
     Connection null_connection(nullptr);
-    error_code ec;
-    null_connection.start(ec);
+    error_code ec = null_connection.start();
     EXPECT_EQ(ec, make_error_code(ErrorType::INVALID_ARG));
 
     auto device = make_test_device();
     Connection missing_handler(device);
     ec.clear();
-    missing_handler.start(ec);
+    ec = missing_handler.start();
     EXPECT_EQ(ec, make_error_code(ErrorType::INVALID_ARG));
     EXPECT_FALSE(missing_handler.is_started());
 }
@@ -422,14 +412,13 @@ TEST(LoopbackConnection, StartFailurePropagatesAndCanRetry) {
     device->handler = handler;
     Connection connection(device);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     EXPECT_EQ(ec, make_error_code(ErrorType::INTERNAL_ERROR));
     EXPECT_FALSE(connection.is_started());
 
     handler->fail_start = false;
     ec.clear();
-    connection.start(ec);
+    ec = connection.start();
     EXPECT_FALSE(ec);
     EXPECT_TRUE(connection.is_started());
     connection.stop();
@@ -444,8 +433,7 @@ TEST(LoopbackConnection, HandlerFatalErrorPropagatesWithoutCompletion) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(31, 0x02, 0);
@@ -464,8 +452,7 @@ TEST(LoopbackConnection, UnknownEndpointStillCompletes) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     const data_type payload = {1, 2, 3};
@@ -485,8 +472,7 @@ TEST(LoopbackConnection, CancelBeforeStartAndAfterStop) {
     Connection connection(device);
     EXPECT_EQ(connection.cancel(1), CancelResult::NotFound);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
     connection.stop();
     EXPECT_EQ(connection.cancel(1), CancelResult::NotFound);
@@ -502,8 +488,7 @@ TEST(LoopbackConnection, CancelPendingDeliversCompletionWithToken) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(41, 0x81, 8);
@@ -525,8 +510,7 @@ TEST(LoopbackConnection, ControlTransferCarriesSetupAndData) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     TransferRequest request = make_request(51, 0x80, 4);
@@ -557,8 +541,7 @@ TEST(LoopbackConnection, ShortOutPayloadUsesActualLength) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     const data_type payload = {0xDE, 0xAD, 0xBE};
@@ -580,8 +563,7 @@ TEST(LoopbackConnection, ZeroLengthInStillCarriesTransfer) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     auto request = make_request(53, 0x81, 4);
@@ -607,8 +589,7 @@ TEST(LoopbackConnection, IsoTransferRoundTripsDescriptors) {
     CompletionSink sink;
     use_sink(connection, sink);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     const std::vector<IsoPacketDescriptor> iso_in = {
@@ -641,8 +622,7 @@ TEST(LoopbackConnection, NoCompletionHandlerDropsCompletion) {
     device->handler = handler;
     Connection connection(device);
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
     auto request = make_request(55, 0x81, 2);
     EXPECT_FALSE(connection.submit_urb(request, std::span<const std::byte>{}));
@@ -664,8 +644,7 @@ TEST(LoopbackConnection, DestructorStopsSession) {
     device->handler = handler;
     {
         Connection connection(device);
-        error_code ec;
-        connection.start(ec);
+        error_code ec = connection.start();
         ASSERT_FALSE(ec);
     }
     EXPECT_TRUE(handler->disconnected.load());

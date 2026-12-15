@@ -183,12 +183,13 @@ public:
         return ControlResult::handled();
     }
 
-    std::optional<ControlResult> on_standard_request(const SetupPacket &setup,
-                                                     std::span<const std::uint8_t> out_data,
-                                                     std::span<std::uint8_t> in_buffer) override {
-        (void) out_data;
-        if (override_get_interface &&
-            setup.request == static_cast<std::uint8_t>(StandardRequest::GetInterface)) {
+    std::optional<ControlResult> request_get_interface(const SetupPacket &,
+                                                       std::span<const std::uint8_t>,
+                                                       std::span<std::uint8_t> in_buffer) override {
+        if (oversize_standard_request) {
+            return ControlResult::data_in(in_buffer.size() + 1);
+        }
+        if (override_get_interface) {
             if (in_buffer.empty()) {
                 return ControlResult::stall();
             }
@@ -235,6 +236,7 @@ public:
     bool defer_control = false;
     bool control_data_ready = false;
     bool override_get_interface = false;
+    bool oversize_standard_request = false;
     std::size_t iso_length = 4;
     std::size_t iso_out_count = 0;
     std::vector<std::uint8_t> class_desc{0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x20, 0x00};
@@ -416,6 +418,91 @@ TEST(DeviceHandler, RejectsUnknownConfiguration) {
               ControlAction::Stall);
     EXPECT_EQ(f.core.configuration(), 0);
     EXPECT_TRUE(f.core.active_endpoints().empty());
+}
+
+TEST(DeviceHandler, RejectsUnknownConfigurationPreservesActiveConfig) {
+    Fixture f;
+    f.configure();
+    ASSERT_EQ(f.core.configuration(), 1);
+    ASSERT_EQ(f.core.active_endpoints().size(), 2u);
+
+    EXPECT_EQ(f.standard(static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 2).action,
+              ControlAction::Stall);
+    // 不支持的配置值不能拆掉已有配置，也不能给 handler 发 on_configuration 通知
+    EXPECT_EQ(f.core.configuration(), 1);
+    EXPECT_EQ(f.core.active_endpoints().size(), 2u);
+    EXPECT_EQ(f.handler.configurations, (std::vector<std::uint8_t>{1}));
+    EXPECT_TRUE(f.handler.disabled.empty());
+}
+
+TEST(DeviceHandler, EndpointRecipientDispatchRequiresActiveEndpoint) {
+    Fixture f;
+    std::array<std::uint8_t, 1> buffer{};
+    SetupPacket vendor_endpoint_in{
+            .request_type = 0xC2, // IN | Vendor | Endpoint
+            .request = 0x42,
+            .value = 0,
+            .index = 0x81,
+            .length = 1,
+    };
+    // 未配置时端点未启用：不能被交给 handler
+    EXPECT_EQ(f.core.control(vendor_endpoint_in, {}, buffer).action, ControlAction::Stall);
+
+    f.configure();
+    auto active = f.core.control(vendor_endpoint_in, {}, buffer);
+    EXPECT_EQ(active.action, ControlAction::DataIn);
+    EXPECT_EQ(active.length, 1u);
+    EXPECT_EQ(buffer[0], 0x5A);
+
+    // 0x82 只在 alt 1 生效，alt 0 下必须 STALL
+    SetupPacket inactive_alt_endpoint = vendor_endpoint_in;
+    inactive_alt_endpoint.index = 0x82;
+    EXPECT_EQ(f.core.control(inactive_alt_endpoint, {}, buffer).action, ControlAction::Stall);
+}
+
+TEST(DeviceHandler, OversizedStandardRequestHookReplyIsStalled) {
+    Fixture f;
+    f.configure();
+    f.handler.oversize_standard_request = true;
+    std::array<std::uint8_t, 1> buffer{};
+    SetupPacket setup{
+            .request_type = 0x81,
+            .request = static_cast<std::uint8_t>(StandardRequest::GetInterface),
+            .value = 0,
+            .index = 0,
+            .length = 1,
+    };
+    EXPECT_EQ(f.core.control(setup, {}, buffer).action, ControlAction::Stall);
+}
+
+TEST(DeviceHandler, BindInterfaceRejectsMismatchAndAfterSetup) {
+    UsbDevice device = make_device();
+    TestDeviceHandler core(device);
+    UsbInterface foreign{
+            .interface_class = 0xFF,
+            .interface_subclass = 0,
+            .interface_protocol = 0,
+            .interface_number = 0,
+            .endpoints = {{
+                    UsbEndpoint{.address = 0x81,
+                                .attributes = static_cast<std::uint8_t>(EndpointAttributes::Bulk),
+                                .max_packet_size = 64,
+                                .interval = 0},
+            }},
+    };
+    EchoHandler foreign_handler{foreign};
+    EXPECT_FALSE(core.bind_interface(0, std::shared_ptr<VirtualInterfaceHandler>(
+            &foreign_handler, [](VirtualInterfaceHandler *) {})));
+
+    EchoHandler handler{device.interfaces[0]};
+    EXPECT_TRUE(core.bind_interface(0, std::shared_ptr<VirtualInterfaceHandler>(
+            &handler, [](VirtualInterfaceHandler *) {})));
+    ASSERT_FALSE(core.setup_interface_handlers());
+
+    // setup 之后路由表保存的是裸指针，替换 handler 会悬垂，必须拒绝
+    EXPECT_FALSE(core.bind_interface(0, std::shared_ptr<VirtualInterfaceHandler>(
+            &foreign_handler, [](VirtualInterfaceHandler *) {})));
+    EXPECT_TRUE(core.bind_interface<EchoHandler>(0) == nullptr);
 }
 
 TEST(DeviceHandler, InReturnsNoDataDataZeroLength) {
@@ -1549,6 +1636,25 @@ TEST(StandardRequest, SetConfigurationResetsAlternateSettings) {
     EXPECT_EQ(handler->configurations.back(), 1);
 }
 
+TEST(StandardRequest, FailedAltSettingKeepsAltAndModelInSync) {
+    Env env(UsbSpeed::Full, {2, 0, 0}, {two_alt_interface()});
+    env.core->bind_interface<NoopHandler>(0);
+    ASSERT_TRUE(env.setup());
+    env.configure();
+
+    ASSERT_EQ(env.standard_interface(static_cast<std::uint8_t>(StandardRequest::SetInterface), 1, 0).action,
+              ControlAction::Handled);
+    ASSERT_EQ(env.standard_interface(static_cast<std::uint8_t>(StandardRequest::SetInterface), 2, 0).action,
+              ControlAction::Stall);
+
+    std::array<std::uint8_t, 1> buffer{0xFF};
+    ASSERT_EQ(env.control(0x81, static_cast<std::uint8_t>(StandardRequest::GetInterface), 0, 0, {}, buffer)
+                      .action,
+              ControlAction::DataIn);
+    EXPECT_EQ(buffer[0], 1);
+    EXPECT_EQ(env.device->interfaces[0].current_altsetting, 1);
+}
+
 TEST(StandardRequest, EmptyEndpointInterfaceAcceptsAltZero) {
     Env env(UsbSpeed::Full, {2, 0, 0}, {UsbInterface{}});
     env.core->bind_interface<NoopHandler>(0);
@@ -1603,35 +1709,19 @@ TEST(StandardRequest, InterfaceRequestsRouteByInterfaceNumber) {
 
 namespace {
 
-/// 自定义 iInterface 名字
-struct NamedInterface : NoopHandler {
-    NamedInterface(UsbInterface &interface, std::wstring name_value) :
-        NoopHandler(interface), name(std::move(name_value)) {
-    }
-
-    std::wstring interface_string_to_register() const override {
-        return name;
-    }
-
-    std::wstring name;
-};
-
 /// 额外登记一个自定义字符串
 struct ExtraStringInterface : NoopHandler {
     using NoopHandler::NoopHandler;
 
-    std::error_code register_strings(StringPool &pool) override {
-        if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
-            return ec;
-        }
+    std::error_code on_setup_interface_handlers() override {
         if (extra_index == 0) {
-            auto index = pool.try_new_string(L"Vendor Extra");
+            auto index = get_string_pool().try_new_string(L"Vendor Extra");
             if (!index) {
                 return make_error_code(ErrorType::STRING_POOL_FULL);
             }
             extra_index = *index;
         }
-        return {};
+        return VirtualInterfaceHandler::on_setup_interface_handlers();
     }
 
     std::uint8_t extra_index = 0;
@@ -1696,13 +1786,16 @@ TEST(StandardRequest, LongStringDescriptorTruncatesTo255Bytes) {
 }
 
 TEST(StandardRequest, InterfaceStringUsesDeviceStringPool) {
-    Env env(UsbSpeed::High, {2, 0, 0}, {UsbInterface{}});
-    auto handler = env.core->bind_interface<NamedInterface>(0, L"Named Interface");
+    Env env(UsbSpeed::High, {2, 0, 0}, {UsbInterface{.interface_string = L"Named Interface"}});
+    env.core->bind_interface<NoopHandler>(0);
     ASSERT_TRUE(env.setup());
 
-    const auto index = handler->get_string_interface_value();
+    const auto index = env.core->interface_string_index(0);
     ASSERT_NE(index, 0);
-    EXPECT_EQ(handler->get_string_interface(), L"Named Interface");
+    std::optional<std::wstring> stored;
+    env.core->get_string_pool().with_string(index, [&](const std::wstring &value) { stored = value; });
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(*stored, L"Named Interface");
 
     std::array<std::uint8_t, 255> buffer{};
     const auto result = env.get_descriptor(0x80, static_cast<std::uint8_t>(DescriptorType::String), index,
@@ -1712,14 +1805,36 @@ TEST(StandardRequest, InterfaceStringUsesDeviceStringPool) {
               L"Named Interface");
 }
 
-TEST(StandardRequest, InterfaceCanRegisterExtraStrings) {
+TEST(StandardRequest, InterfaceStringIndexZeroWhenUnnamed) {
     Env env(UsbSpeed::High, {2, 0, 0}, {UsbInterface{}});
+    env.core->bind_interface<NoopHandler>(0);
+    ASSERT_TRUE(env.setup());
+    EXPECT_EQ(env.core->interface_string_index(0), 0);
+}
+
+TEST(StandardRequest, SameInterfaceStringSharesStringIndex) {
+    Env env(UsbSpeed::High, {2, 0, 0},
+            {UsbInterface{.interface_string = L"Shared HID"},
+             UsbInterface{.interface_number = 1, .interface_string = L"Shared HID"}});
+    env.core->bind_interface<NoopHandler>(0);
+    env.core->bind_interface<NoopHandler>(1);
+    ASSERT_TRUE(env.setup());
+
+    const auto first = env.core->interface_string_index(0);
+    const auto second = env.core->interface_string_index(1);
+    ASSERT_NE(first, 0);
+    EXPECT_EQ(first, second);
+}
+
+TEST(StandardRequest, InterfaceCanRegisterExtraStrings) {
+    Env env(UsbSpeed::High, {2, 0, 0}, {UsbInterface{.interface_string = L"Named Interface"}});
     auto handler = env.core->bind_interface<ExtraStringInterface>(0);
     ASSERT_TRUE(env.setup());
 
-    ASSERT_NE(handler->get_string_interface_value(), 0);
+    const auto interface_index = env.core->interface_string_index(0);
+    ASSERT_NE(interface_index, 0);
     ASSERT_NE(handler->extra_index, 0);
-    EXPECT_NE(handler->get_string_interface_value(), handler->extra_index);
+    EXPECT_NE(interface_index, handler->extra_index);
 
     std::array<std::uint8_t, 255> buffer{};
     const auto result = env.get_descriptor(0x80, static_cast<std::uint8_t>(DescriptorType::String),
@@ -1729,18 +1844,17 @@ TEST(StandardRequest, InterfaceCanRegisterExtraStrings) {
               L"Vendor Extra");
 
     // 重复 setup 不能重复占索引
-    const auto interface_index = handler->get_string_interface_value();
     const auto extra_index = handler->extra_index;
     ASSERT_TRUE(env.setup());
-    EXPECT_EQ(handler->get_string_interface_value(), interface_index);
+    EXPECT_EQ(env.core->interface_string_index(0), interface_index);
     EXPECT_EQ(handler->extra_index, extra_index);
 }
 
 TEST(StandardRequest, EachDeviceOwnsItsStringPool) {
-    Env one(UsbSpeed::High, {2, 0, 0}, {UsbInterface{}});
-    Env two(UsbSpeed::High, {2, 0, 0}, {UsbInterface{}});
-    auto interface_one = one.core->bind_interface<NamedInterface>(0, L"Interface One");
-    auto interface_two = two.core->bind_interface<NamedInterface>(0, L"Interface Two");
+    Env one(UsbSpeed::High, {2, 0, 0}, {UsbInterface{.interface_string = L"Interface One"}});
+    Env two(UsbSpeed::High, {2, 0, 0}, {UsbInterface{.interface_string = L"Interface Two"}});
+    one.core->bind_interface<NoopHandler>(0);
+    two.core->bind_interface<NoopHandler>(0);
     one.core->change_string_configuration(L"Config One");
     two.core->change_string_configuration(L"Config Two");
     ASSERT_TRUE(one.setup());
@@ -1759,10 +1873,13 @@ TEST(StandardRequest, EachDeviceOwnsItsStringPool) {
     EXPECT_EQ(decode_string_descriptor(data_type(buffer.begin(), buffer.begin() + desc_two.length)),
               L"Config Two");
 
-    // 接口 handler 各用各设备的池
-    ASSERT_EQ(interface_one->get_string_interface_value(), interface_two->get_string_interface_value());
-    desc_one = one.get_descriptor(0x80, static_cast<std::uint8_t>(DescriptorType::String),
-                                  interface_one->get_string_interface_value(), 0x0409, buffer);
+    // 接口名各用各设备的池
+    const auto index_one = one.core->interface_string_index(0);
+    const auto index_two = two.core->interface_string_index(0);
+    ASSERT_EQ(index_one, index_two);
+    desc_one = one.get_descriptor(0x80, static_cast<std::uint8_t>(DescriptorType::String), index_one, 0x0409,
+                                  buffer);
+    ASSERT_EQ(desc_one.action, ControlAction::DataIn);
     EXPECT_EQ(decode_string_descriptor(data_type(buffer.begin(), buffer.begin() + desc_one.length)),
               L"Interface One");
 }
@@ -1823,9 +1940,15 @@ struct FailingDescriptorDevice : DeviceHandler {
 struct SyncHandler : NoopHandler {
     using NoopHandler::NoopHandler;
 
-    std::uint16_t request_endpoint_sync_frame(std::uint8_t, std::uint32_t *p_status) override {
-        *p_status = 0;
-        return 0x1234;
+    std::optional<ControlResult> request_endpoint_sync_frame(
+            const SetupPacket &, std::span<const std::uint8_t>,
+            std::span<std::uint8_t> in_buffer) override {
+        if (in_buffer.size() < 2) {
+            return ControlResult::stall();
+        }
+        in_buffer[0] = 0x34;
+        in_buffer[1] = 0x12;
+        return ControlResult::data_in(2);
     }
 };
 
@@ -2077,14 +2200,6 @@ TEST(StandardRequest, ControlRequestToMissingEndpointStalls) {
 
 namespace {
 
-struct StringPoolFullInterface : NoopHandler {
-    using NoopHandler::NoopHandler;
-
-    std::error_code register_strings(StringPool &) override {
-        return make_error_code(ErrorType::STRING_POOL_FULL);
-    }
-};
-
 struct SetupFailInterface : NoopHandler {
     using NoopHandler::NoopHandler;
 
@@ -2129,8 +2244,10 @@ TEST(StandardRequest, DuplicateInterfaceNumberRejectedAtSetup) {
 }
 
 TEST(StandardRequest, SetupPropagatesStringPoolFull) {
-    Env env(UsbSpeed::Full, {2, 0, 0}, {UsbInterface{}});
-    env.core->bind_interface<StringPoolFullInterface>(0);
+    Env env(UsbSpeed::Full, {2, 0, 0}, {UsbInterface{.interface_string = L"Named Interface"}});
+    env.core->bind_interface<NoopHandler>(0);
+    while (env.core->get_string_pool().try_new_string(L"filler")) {
+    }
     EXPECT_EQ(env.core->setup_interface_handlers(), make_error_code(ErrorType::STRING_POOL_FULL));
 }
 

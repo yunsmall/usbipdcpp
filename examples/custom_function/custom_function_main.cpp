@@ -4,8 +4,8 @@
 // - 接口 1（数据）：Bulk OUT 缓存最后一包，Bulk IN 原样回显；没有待回显
 //   数据时返回控制接口的版本号
 //
-// 两个接口用 device_handler 的 bind_interface 绑定，接口号由
-// UsbDevice::assign_interface_numbers 统一分配。
+// 两个接口组成一个 VirtualFunction，由 VirtualDeviceBuilder 统一编号、
+// 登记 IAD 并绑定 handler，演示自定义功能的标准装配方式。
 
 #include <spdlog/spdlog.h>
 
@@ -13,12 +13,18 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <span>
+#include <system_error>
 #include <vector>
 
 #include "../example_utils.h"
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/transport/usbip/Server.h"
 #include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/VirtualDeviceBuilder.h"
+#include "usbipdcpp/device/VirtualFunction.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 
 using namespace usbipdcpp;
@@ -49,11 +55,6 @@ public:
 
     void set_data_handler(VendorEchoHandler *handler) {
         data_handler_ = handler;
-    }
-
-    [[nodiscard]] std::optional<usbipdcpp::device::IadDesc> interface_association() const override {
-        // 两个接口组成一个厂商功能（bFunctionClass=0xFF）
-        return usbipdcpp::device::IadDesc::make(2, 0xFF, 0x00);
     }
 
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t>,
@@ -124,6 +125,44 @@ private:
     std::vector<std::uint8_t> last_payload_;
 };
 
+/// 厂商私有双接口功能：声明接口模板、IAD、设备级类信息并绑定互连的 handler
+class VendorFunction final : public VirtualFunction {
+public:
+    [[nodiscard]] std::size_t interface_count() const override {
+        return 2;
+    }
+
+    [[nodiscard]] std::vector<UsbInterface> make_interfaces(UsbSpeed) const override {
+        return {VendorControlHandler::make_interface(), VendorEchoHandler::make_interface()};
+    }
+
+    [[nodiscard]] std::optional<DeviceClassInfo> device_class() const override {
+        return DeviceClassInfo{0xEF, 0x02, 0x01};
+    }
+
+    [[nodiscard]] std::optional<IadDesc> interface_association() const override {
+        // 两个接口组成一个厂商功能（bFunctionClass=0xFF）
+        return IadDesc::make(2, 0xFF, 0x00);
+    }
+
+    std::error_code bind_interfaces(DeviceHandler &device_handler,
+                                    std::span<UsbInterface *> interfaces, UsbSpeed) override {
+        auto control = std::make_shared<VendorControlHandler>(*interfaces[0]);
+        auto data = std::make_shared<VendorEchoHandler>(*interfaces[1]);
+        if (!device_handler.bind_interface(*interfaces[0], control) ||
+            !device_handler.bind_interface(*interfaces[1], data)) {
+            return make_error_code(ErrorType::INVALID_ARG);
+        }
+        control->set_data_handler(data.get());
+        data->set_control_handler(control.get());
+        return {};
+    }
+
+    [[nodiscard]] const char *name() const override {
+        return "Vendor function";
+    }
+};
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -134,20 +173,15 @@ int main(int argc, char **argv) {
 
     spdlog::set_level(spdlog::level::debug);
 
-    auto device = UsbDevice::make(busid, 0x1234, 0x5690,
-                                  {VendorControlHandler::make_interface(), VendorEchoHandler::make_interface()},
-                                  1, 1, 0xEF, "/usbipdcpp/mock_custom_function", UsbSpeed::Full,
-                                  Version{0, 1, 0}, 0x02, 0x01);
-    device->assign_interface_numbers();
-    auto device_handler = device->with_device_handler<DeviceHandler>();
-    auto control = device_handler->bind_interface<VendorControlHandler>(0);
-    auto data = device_handler->bind_interface<VendorEchoHandler>(1);
-    if (!control || !data || device_handler->setup_interface_handlers()) {
-        SPDLOG_ERROR("虚拟设备构建失败：接口处理器绑定失败");
+    auto build = VirtualDeviceBuilder(busid, 0x1234, 0x5690)
+                         .set_path("/usbipdcpp/mock_custom_function")
+                         .add<VendorFunction>()
+                         .build();
+    if (!build) {
+        SPDLOG_ERROR("虚拟设备构建失败：{}", build.error.message());
         return 1;
     }
-    control->set_data_handler(data.get());
-    data->set_control_handler(control.get());
+    auto device = std::move(build.device);
 
     Server server;
     server.add_device(device);

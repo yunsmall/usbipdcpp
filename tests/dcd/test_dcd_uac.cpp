@@ -75,8 +75,7 @@ struct DcdAudioFixture {
         EXPECT_NE(core, nullptr);
         backend = std::make_unique<dcd::DcdBackend>(*core, ops);
         ops.backend = backend.get();
-        error_code ec;
-        backend->start(ec);
+        error_code ec = backend->start();
         EXPECT_FALSE(ec);
         post_setup(SetupPacket{
                 .request_type = 0x00,

@@ -9,6 +9,7 @@
 
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/SetupPacket.h"
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/device/UvcConstants.h"
 #include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
@@ -336,8 +337,10 @@ TEST(Uvc, NewConnectionKeepsCommittedFormat) {
 TEST(Uvc, SharedInterfaceStringIndependentOfArrayOrder) {
     UvcFixture f;
     // USBCCGP 移除 IAD 后靠相同 iInterface 归组：VC/VS 必须共用同一个索引
-    EXPECT_NE(f.control.get_string_interface_value(), 0);
-    EXPECT_EQ(f.control.get_string_interface_value(), f.streaming.get_string_interface_value());
+    const auto control_index = f.core->interface_string_index(0);
+    const auto streaming_index = f.core->interface_string_index(1);
+    EXPECT_NE(control_index, 0);
+    EXPECT_EQ(control_index, streaming_index);
 }
 
 TEST(Uvc, H264FormatAndFrameDescriptorFollowPayloadSpec) {
@@ -435,7 +438,36 @@ TEST(UvcCameraFunction, BuilderBindsAndWiresHandlers) {
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFirstInterface, 0);
     EXPECT_EQ(iad->bInterfaceCount, 2);
-    EXPECT_EQ(iad->iFunction, core->interface_handler(0)->get_string_interface_value());
+    EXPECT_EQ(iad->iFunction, core->interface_string_index(0));
+}
+
+TEST(UvcCameraFunction, RejectsMismatchedInterfaceStrings) {
+    auto mismatch = VirtualDeviceBuilder("1-1", 0x1234, 0x5681)
+                            .set_speed(UsbSpeed::High)
+                            .add(make_uvc_camera_function(std::make_unique<MockVideoSource>()))
+                            .set_interface_string(0, L"Custom Camera")
+                            .build();
+    EXPECT_FALSE(mismatch);
+    EXPECT_EQ(mismatch.error, make_error_code(ErrorType::INVALID_ARG));
+
+    auto matching = VirtualDeviceBuilder("1-1", 0x1234, 0x5681)
+                            .set_speed(UsbSpeed::High)
+                            .add(make_uvc_camera_function(std::make_unique<MockVideoSource>()))
+                            .set_interface_string(0, L"Custom Camera")
+                            .set_interface_string(1, L"Custom Camera")
+                            .build();
+    ASSERT_TRUE(matching) << matching.error.message();
+    auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(matching.device->handler);
+    ASSERT_NE(bridge, nullptr);
+    auto *core = dynamic_cast<DeviceHandler *>(bridge->device_handler().get());
+    ASSERT_NE(core, nullptr);
+    const auto index = core->interface_string_index(0);
+    ASSERT_NE(index, 0);
+    EXPECT_EQ(index, core->interface_string_index(1));
+    std::optional<std::wstring> stored;
+    core->get_string_pool().with_string(index, [&](const std::wstring &value) { stored = value; });
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(*stored, L"Custom Camera");
 }
 
 TEST(Uvc, LargeFrameSpansMultipleUrbs) {

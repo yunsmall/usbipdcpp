@@ -281,6 +281,33 @@ TEST(VirtualDeviceBuilder, NumbersInterfacesAndAppliesDeviceFields) {
     EXPECT_EQ(build.device->device_bcd.patch, 3);
 }
 
+TEST(VirtualDeviceBuilder, SetInterfaceStringOverridesDefaultAndValidatesNumber) {
+    auto build = VirtualDeviceBuilder("1-1", 0x1234, 0x5678)
+                         .add(std::make_unique<TestFunction>(0x81, 2))
+                         .set_interface_string(0, L"Custom Zero")
+                         .set_interface_string(1, L"")
+                         .build();
+    ASSERT_TRUE(build) << build.error.message();
+    const auto &interfaces = build.device->interfaces;
+    ASSERT_EQ(interfaces.size(), 2u);
+    EXPECT_EQ(interfaces[0].interface_string, L"Custom Zero");
+    EXPECT_TRUE(interfaces[1].interface_string.empty());
+
+    auto bridge = std::dynamic_pointer_cast<VirtualDeviceUrbBridge>(build.device->handler);
+    ASSERT_NE(bridge, nullptr);
+    auto *core = dynamic_cast<DeviceHandler *>(bridge->device_handler().get());
+    ASSERT_NE(core, nullptr);
+    EXPECT_NE(core->interface_string_index(0), 0);
+    EXPECT_EQ(core->interface_string_index(1), 0);
+
+    auto bad = VirtualDeviceBuilder("1-1", 0x1234, 0x5678)
+                       .add(std::make_unique<TestFunction>(0x81, 1))
+                       .set_interface_string(1, L"Missing")
+                       .build();
+    EXPECT_FALSE(bad);
+    EXPECT_EQ(bad.error, make_error_code(ErrorType::INVALID_ARG));
+}
+
 TEST(VirtualDeviceBuilder, RejectsDuplicateEndpointAddress) {
     VirtualDeviceBuilder builder("1-1", 0x1234, 0x5678);
     // 两个接口都声明 0x81：端点号设备内必须唯一
@@ -348,7 +375,7 @@ TEST(VirtualDevice, IadRegistersAndFillsFirstInterface) {
     EXPECT_EQ(iad->bFunctionClass, 0x03);
     // iFunction 自动取功能首个接口的 iInterface 索引
     EXPECT_NE(iad->iFunction, 0);
-    EXPECT_EQ(iad->iFunction, f.core->interface_handler(0)->get_string_interface_value());
+    EXPECT_EQ(iad->iFunction, f.core->interface_string_index(0));
     EXPECT_FALSE(f.core->get_interface_association(1).has_value());
 }
 

@@ -18,10 +18,9 @@ public:
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override { return CancelResult::NotFound; }
 
-    void receive_urb(const TransferRequest &,
-                     TransferHandle,
-                     UsbEndpoint ep,
-                     usbipdcpp::error_code &ec) override {}
+    usbipdcpp::error_code receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint) override {
+        return {};
+    }
 };
 
 TEST(TestProtocol, UsbIpHeaderBasic) {

@@ -159,8 +159,9 @@ public:
 
     void on_device_attached(const std::string &busid) override {
         attached_device_bound.store(server->has_bound_device(busid));
-        std::shared_lock lock(server->get_devices_mutex());
-        using_count_seen.store(server->get_using_devices().size());
+        server->with_devices([&](const auto &, const auto &using_devices) {
+            using_count_seen.store(using_devices.size());
+        });
     }
 };
 
@@ -849,8 +850,9 @@ TEST(TestServerObserver, DetachAvailableDeviceNotifiesReleasedWithDeviceRemoved)
     EXPECT_EQ(observer.count("attached"), 0u);
 
     {
-        std::shared_lock lock(server.get_devices_mutex());
-        EXPECT_TRUE(server.get_available_devices().empty());
+        server.with_devices([](const auto &available, const auto &) {
+            EXPECT_TRUE(available.empty());
+        });
     }
 
     // 摘除不存在的 busid：返回空、不发通知

@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         gadget = std::make_unique<raw_gadget::Gadget>(device, raw_gadget::GadgetOptions{.udc = udc});
-        gadget->start(ec);
+        ec = gadget->start();
         if (ec) {
             SPDLOG_ERROR("启动 raw-gadget 失败：{}", ec.message());
             return 1;

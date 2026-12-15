@@ -378,7 +378,7 @@ void deliver_urb(HandlerPtr handler, UsbIpCommand::UsbIpCmdSubmit cmd, UsbEndpoi
     }
     const auto payload = std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(cmd.data.data()), cmd.data.size());
-    handler->submit_urb(to_request(cmd), std::move(ep), {}, payload, false, iso, ec);
+    ec = handler->submit_urb(to_request(cmd), std::move(ep), {}, payload, false, iso);
 }
 
 }

@@ -49,8 +49,7 @@ TEST(TestDcdUvc, CameraIsoInUsesHardwarePacing) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     post_setup(backend, SetupPacket{

@@ -65,8 +65,7 @@ struct KeyboardUrbFixture {
     KeyboardUrbFixture() {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        bridge.start(responder, IsoPacing::Software, ec);
+        error_code ec = bridge.start(responder, IsoPacing::Software);
         EXPECT_FALSE(ec);
         SetupPacket set_config{
                 .request_type = 0x00,

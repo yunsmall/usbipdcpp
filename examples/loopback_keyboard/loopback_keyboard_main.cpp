@@ -53,8 +53,7 @@ int main() {
         completion_cv.notify_all();
     });
 
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     if (ec) {
         std::fprintf(stderr, "connection start failed: %s\n", ec.message().c_str());
         return 1;

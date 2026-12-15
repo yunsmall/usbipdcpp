@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
 #ifdef USBIPDCPP_EXAMPLE_HAVE_RAW_GADGET
         error_code ec;
         gadget = std::make_unique<raw_gadget::Gadget>(device, raw_gadget::GadgetOptions{.udc = *raw_udc});
-        gadget->start(ec);
+        ec = gadget->start();
         if (ec) {
             SPDLOG_ERROR("启动 raw-gadget 失败：{}", ec.message());
             return 1;

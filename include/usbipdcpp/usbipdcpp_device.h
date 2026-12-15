@@ -6,8 +6,6 @@
 #include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/DeviceHooks.h"
 #include "usbipdcpp/device/EndpointTypes.h"
-#include "usbipdcpp/device/EndpointTransferRouter.h"
-#include "usbipdcpp/device/SimpleDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/VirtualFunction.h"
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
@@ -15,8 +13,6 @@
 
 // MS OS 描述符
 #include "usbipdcpp/device/MsOsDescriptor.h"
-#include "usbipdcpp/device/MSOSSimpleDeviceHandler.h"
-#include "usbipdcpp/device/RndisMsOsDeviceHandler.h"
 
 // 功能（多接口协同）
 #include "usbipdcpp/device/functions/CdcAcmFunction.h"

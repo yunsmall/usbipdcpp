@@ -74,8 +74,7 @@ struct DcdMscFixture {
         handler = std::make_shared<MscBulkOnlyHandler>(device.interfaces[0], std::move(storage_owner));
         core.bind_interface(0, handler);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        backend.start(ec);
+        error_code ec = backend.start();
         EXPECT_FALSE(ec);
         ops.backend = &backend;
         post_setup(SetupPacket{

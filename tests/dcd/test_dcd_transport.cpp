@@ -209,7 +209,7 @@ struct IsoDcdFixture {
         (void) core->setup_interface_handlers();
         backend = std::make_unique<dcd::DcdBackend>(*core, ops);
         ops.backend = backend.get();
-        backend->start(ec);
+        ec = backend->start();
     }
 
     ~IsoDcdFixture() {
@@ -253,7 +253,7 @@ struct DcdFixture {
         ops.caps = caps;
         backend = std::make_unique<dcd::DcdBackend>(*core, ops, options);
         ops.backend = backend.get();
-        backend->start(ec);
+        ec = backend->start();
     }
 
     ~DcdFixture() {
@@ -390,7 +390,7 @@ struct PayloadProbeFixture {
         (void) core->setup_interface_handlers();
         backend = std::make_unique<dcd::DcdBackend>(*core, ops);
         ops.backend = backend.get();
-        backend->start(ec);
+        ec = backend->start();
     }
 
     ~PayloadProbeFixture() {
@@ -562,7 +562,7 @@ struct DeferredControlFixture {
         (void) core->setup_interface_handlers();
         backend = std::make_unique<dcd::DcdBackend>(*core, ops);
         ops.backend = backend.get();
-        backend->start(ec);
+        ec = backend->start();
     }
 
     ~DeferredControlFixture() {
@@ -616,14 +616,31 @@ TEST(DcdTransport, StartAndStopLifecycle) {
     EXPECT_EQ(fixture.ops.connect_calls, 2);
 }
 
+TEST(DcdTransport, DestructorStopsStartedBackend) {
+    auto device = make_pipe_device(false);
+    auto core = std::make_shared<DeviceHandler>(*device);
+    auto pipe = std::make_shared<PipeDevice>();
+    ASSERT_TRUE(core->bind_interface(0, pipe->add_interface(device->interfaces[0])));
+    ASSERT_FALSE(core->setup_interface_handlers());
+    MockDcd ops;
+    {
+        dcd::DcdBackend backend(*core, ops);
+        ops.backend = &backend;
+        usbipdcpp::error_code ec = backend.start();
+        ASSERT_FALSE(ec);
+        ASSERT_TRUE(backend.is_started());
+    }
+    EXPECT_EQ(ops.deinit_calls, 1);
+    EXPECT_FALSE(ops.connected);
+}
+
 TEST(DcdTransport, StartWithoutHandlerFails) {
     auto device = make_pipe_device(false);
     auto core = std::make_shared<DeviceHandler>(*device);
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(backend.is_started());
     EXPECT_FALSE(ops.init_called);
@@ -640,8 +657,7 @@ TEST(DcdTransport, InitFailureFailsStart) {
     ops.init_ok = false;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(backend.is_started());
     EXPECT_TRUE(ops.init_called);
@@ -703,8 +719,7 @@ TEST(DcdTransport, OutRequestUsesConfiguredLength) {
         MockDcd ops;
         dcd::DcdBackend backend(*core, ops, options);
         ops.backend = &backend;
-        usbipdcpp::error_code ec;
-        backend.start(ec);
+        usbipdcpp::error_code ec = backend.start();
         ASSERT_FALSE(ec);
 
         send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
@@ -728,8 +743,7 @@ TEST(DcdTransport, OutCanReceiveGatesRequest) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops, DcdOptions{.max_out_request_length = 64});
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
     send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
 
@@ -907,8 +921,7 @@ TEST(DcdTransport, InTransferMultipleOfPacketSizeSendsZlp) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
     send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
 
@@ -1081,8 +1094,7 @@ TEST(DcdTransport, EventsPostedBeforeStartAreIgnored) {
     const auto bytes = setup.to_bytes();
     backend.post_setup(bytes.data());
 
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
     backend.poll();
 
@@ -1094,8 +1106,7 @@ TEST(DcdTransport, StartTwiceIsIdempotent) {
     DcdFixture fixture;
     ASSERT_FALSE(fixture.ec);
 
-    usbipdcpp::error_code ec;
-    fixture.backend->start(ec);
+    auto ec = fixture.backend->start();
     EXPECT_FALSE(ec);
     EXPECT_TRUE(fixture.ops.init_called);
     EXPECT_EQ(fixture.ops.connect_calls, 1);
@@ -1431,8 +1442,7 @@ TEST(DcdTransport, IsoOutUsesEndpointPacketSize) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops, DcdOptions{.max_out_request_length = 192});
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
     send_standard_setup(backend, 0x00, static_cast<std::uint8_t>(StandardRequest::SetConfiguration), 1, 0);
     // 切到 alt1 才打开 ISO OUT 端点
@@ -1456,8 +1466,7 @@ TEST(DcdTransport, IsoEndpointOpenFailureStopsSession) {
     ops.open_ok = false;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     SetupPacket setup{
@@ -1519,8 +1528,7 @@ TEST(DcdTransport, DcdBufferBudgetClampsInRequestLength) {
     options.in_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes + 64);
     dcd::DcdBackend backend(*core, ops, options);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     send_set_configuration(backend);
@@ -1547,8 +1555,7 @@ TEST(DcdTransport, DcdBufferBudgetRejectsPacketLargerThanBudget) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     send_set_configuration(backend);
@@ -1570,8 +1577,7 @@ TEST(DcdTransport, DcdBufferBudgetAcceptsMatchingConfiguration) {
     options.max_out_request_length = static_cast<std::uint32_t>(config::dcd_endpoint_bytes);
     dcd::DcdBackend backend(*core, ops, options);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     send_set_configuration(backend);
@@ -1595,8 +1601,7 @@ TEST(DcdTransport, DcdBufferBudgetStallsOversizedControlOut) {
     MockDcd ops;
     dcd::DcdBackend backend(*core, ops);
     ops.backend = &backend;
-    usbipdcpp::error_code ec;
-    backend.start(ec);
+    usbipdcpp::error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     // 主机请求的 OUT 数据长度超过预算：协议层拒绝（STALL），不分配超预算缓冲

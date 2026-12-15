@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
     }
 
     raw_gadget::Gadget gadget(device, {.udc = udc});
-    gadget.start(ec);
+    ec = gadget.start();
     if (ec) {
         std::fprintf(stderr, "start raw-gadget failed: %s\n", ec.message().c_str());
         return 1;

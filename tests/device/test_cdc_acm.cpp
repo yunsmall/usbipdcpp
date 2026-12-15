@@ -407,7 +407,7 @@ TEST(CdcAcmFunction, BuilderBindsHandlersAndRegistersIad) {
     ASSERT_TRUE(iad.has_value());
     EXPECT_EQ(iad->bFirstInterface, 0);
     EXPECT_EQ(iad->bInterfaceCount, 2);
-    EXPECT_EQ(iad->iFunction, core->interface_handler(0)->get_string_interface_value());
+    EXPECT_EQ(iad->iFunction, core->interface_string_index(0));
 }
 
 TEST(CdcAcmFunction, IadIsEmittedBeforeFirstInterface) {

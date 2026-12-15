@@ -10,7 +10,6 @@
 
 #include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/device/DeviceHandler.h"
-#include "usbipdcpp/device/SimpleDeviceHandler.h"
 #include "usbipdcpp/device/VirtualInterfaceHandler.h"
 #include "usbipdcpp/device/devices/HidVirtualInterfaceHandler.h"
 
@@ -287,8 +286,6 @@ void bind_virtual_device(py::module_ &m) {
             .def("get_interface", &VirtualInterfaceHandler::get_interface,
                  py::return_value_policy::reference_internal)
             .def("interface_number", &VirtualInterfaceHandler::interface_number)
-            .def("interface_string_to_register", &VirtualInterfaceHandler::interface_string_to_register,
-                 "Python 子类可重写本方法自定义 iInterface 字符串")
             .def("on_connection", &VirtualInterfaceHandler::on_connection)
             .def("on_disconnection", &VirtualInterfaceHandler::on_disconnection)
             .def("on_configuration", &VirtualInterfaceHandler::on_configuration, py::arg("configuration"))
@@ -402,11 +399,4 @@ void bind_virtual_device(py::module_ &m) {
                                             bytes.size()));
                  },
                  py::arg("address"), py::arg("data"));
-
-    // 兼容旧版名称的薄子类
-    py::class_<SimpleDeviceHandler, DeviceHandler, std::shared_ptr<SimpleDeviceHandler>>(
-            m, "SimpleDeviceHandler", " 简单设备处理器（兼容旧版名称）")
-            .def(py::init<UsbDevice &, const usbipdcpp::Version &>(), py::arg("handle_device"),
-                 py::arg("usb_version") = usbipdcpp::Version(2, 0, 0),
-                 py::keep_alive<1, 2>());
 }

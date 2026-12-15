@@ -74,8 +74,7 @@ int main(int argc, char **argv) {
     dcd_options.max_events_per_poll = 32;
     dcd::DcdBackend backend(*core, mock, dcd_options);
     mock.backend = &backend;
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     if (ec) {
         std::fprintf(stderr, "start failed: %s\n", ec.message().c_str());
         return 1;

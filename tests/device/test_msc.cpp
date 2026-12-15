@@ -19,6 +19,7 @@
 #include "usbipdcpp/device/DeviceHandler.h"
 #include "usbipdcpp/device/VirtualDeviceUrbBridge.h"
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
+#include "usbipdcpp/device/devices/MscTransferOperator.h"
 
 #include "non_owning.h"
 
@@ -124,6 +125,39 @@ UsbDevice make_device() {
     return *device;
 }
 
+/// 记录 direct OUT complete 调用，用来验证回退路径恰好回调一次 NOT_CONSUMED
+class TrackingMscHandler final : public MscBulkOnlyHandler {
+public:
+    using MscBulkOnlyHandler::MscBulkOnlyHandler;
+
+    bool start_direct_out(std::uint8_t address, std::size_t length, DirectIoSink &sink) override {
+        if (!MscBulkOnlyHandler::start_direct_out(address, length, sink)) {
+            return false;
+        }
+        original_complete = sink.complete;
+        original_context = sink.context;
+        sink.complete = &TrackingMscHandler::track_complete;
+        sink.context = this;
+        return true;
+    }
+
+    int complete_calls = 0;
+    std::uint32_t last_status = 0;
+
+private:
+    static void track_complete(void *context, std::size_t actual, std::uint32_t status) noexcept {
+        auto *self = static_cast<TrackingMscHandler *>(context);
+        ++self->complete_calls;
+        self->last_status = status;
+        if (self->original_complete != nullptr) {
+            self->original_complete(self->original_context, actual, status);
+        }
+    }
+
+    void (*original_complete)(void *, std::size_t, std::uint32_t) noexcept = nullptr;
+    void *original_context = nullptr;
+};
+
 struct MscFixture {
     static constexpr std::uint8_t in_ep = 0x81;
     static constexpr std::uint8_t out_ep = 0x01;
@@ -131,7 +165,7 @@ struct MscFixture {
     UsbDevice device = make_device();
     std::unique_ptr<MemoryBackend> backend_owner;
     MemoryBackend *backend = nullptr;
-    MscBulkOnlyHandler handler;
+    TrackingMscHandler handler;
     std::vector<std::shared_ptr<VirtualInterfaceHandler>> handlers;
     DeviceHandler core{device};
 
@@ -398,6 +432,88 @@ TEST(MscBulkOnly, Write10DirectIo) {
     sink.complete(sink.context, 512, 0);
 
     EXPECT_EQ(f.read_csw().bCSWStatus, 0);
+}
+
+TEST(MscBulkOnly, DirectOutUnsupportedPlatformCallsNotConsumed) {
+    MscFixture f(true);
+    f.backend->direct_recv_ = false;
+    const auto cdb = rw10_cdb(ScsiCmd::Write10, 0, 1);
+    f.send_cbw(ScsiCmd::Write10, 512, false, cdb);
+
+    MscTransferOperator op(&f.handler);
+    TransferRequest request{};
+    request.endpoint = MscFixture::out_ep;
+    request.transfer_buffer_length = 512;
+    TransferHandle handle(op.alloc_transfer_handle(request), &op);
+    DirectTransferIo io{.handle = 1};
+    std::error_code ec;
+    EXPECT_FALSE(op.receive_direct(handle.get(), io, 512, ec));
+    EXPECT_FALSE(ec);
+    EXPECT_EQ(f.handler.complete_calls, 1);
+    EXPECT_EQ(f.handler.last_status, DIRECT_IO_NOT_CONSUMED);
+
+    // 状态未推进：随后仍能正常走直连或普通路径
+    DirectIoSink sink;
+    EXPECT_TRUE(f.core.start_direct_out(MscFixture::out_ep, 512, sink));
+    EXPECT_EQ(sink.capacity, 512u);
+}
+
+TEST(MscBulkOnly, DirectOutCapacityMismatchCallsNotConsumed) {
+    MscFixture f(true);
+    const auto cdb = rw10_cdb(ScsiCmd::Write10, 0, 1);
+    f.send_cbw(ScsiCmd::Write10, 512, false, cdb);
+
+    MscTransferOperator op(&f.handler);
+    TransferRequest request{};
+    request.endpoint = MscFixture::out_ep;
+    request.transfer_buffer_length = 1024;
+    TransferHandle handle(op.alloc_transfer_handle(request), &op);
+    DirectTransferIo io{.handle = 1};
+    std::error_code ec;
+    // 设备类只肯收 512，请求 1024 时操作器必须回 NOT_CONSUMED 再回退
+    EXPECT_FALSE(op.receive_direct(handle.get(), io, 1024, ec));
+    EXPECT_FALSE(ec);
+    EXPECT_EQ(f.handler.complete_calls, 1);
+    EXPECT_EQ(f.handler.last_status, DIRECT_IO_NOT_CONSUMED);
+    DirectIoSink sink;
+    EXPECT_TRUE(f.core.start_direct_out(MscFixture::out_ep, 512, sink));
+}
+
+TEST(MscBulkOnly, DirectInCompleteRunsOnTransferRelease) {
+    MscFixture f(true);
+    const auto cdb = rw10_cdb(ScsiCmd::Read10, 0, 1);
+    f.send_cbw(ScsiCmd::Read10, 512, true, cdb);
+
+    MscTransferOperator op(&f.handler);
+    TransferRequest request{};
+    request.endpoint = MscFixture::in_ep;
+    request.transfer_buffer_length = 512;
+    void *raw = op.alloc_transfer_handle(request, {});
+    ASSERT_NE(raw, nullptr);
+    TransferHandle handle(raw, &op);
+    std::array<std::uint8_t, 512> memory{};
+    ASSERT_TRUE(op.bind_direct_in(raw, std::span<const std::uint8_t>(memory.data(), memory.size()), 0, 512));
+
+    struct State {
+        int calls = 0;
+        std::size_t actual = 0;
+        std::uint32_t status = 1;
+    } state;
+    op.set_direct_in_complete(
+            raw, 512,
+            [](void *context, std::size_t actual, std::uint32_t status) noexcept {
+                auto *s = static_cast<State *>(context);
+                ++s->calls;
+                s->actual = actual;
+                s->status = status;
+            },
+            &state);
+    // 直连回调延迟到 transfer 释放（数据发送/处理完成）时才触发
+    EXPECT_EQ(state.calls, 0);
+    handle.reset();
+    EXPECT_EQ(state.calls, 1);
+    EXPECT_EQ(state.actual, 512u);
+    EXPECT_EQ(state.status, 0u);
 }
 
 TEST(MscBulkOnly, ChunkedCbwIsAccumulated) {
@@ -954,8 +1070,7 @@ struct BridgeMscFixture {
         bridge(device, test_support::non_owning(core)) {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        bridge.start(responder, IsoPacing::Software, ec);
+        error_code ec = bridge.start(responder, IsoPacing::Software);
         EXPECT_FALSE(ec);
         SetupPacket set_config{
                 .request_type = 0x00,
@@ -976,8 +1091,7 @@ struct BridgeMscFixture {
                 .transfer_flags = 0,
                 .transfer_buffer_length = length,
         };
-        auto *router = bridge.transfer_operator();
-        auto *leaf = router->get_operator_for_ep(address);
+        auto *leaf = bridge.operator_for_endpoint(address);
         void *raw = leaf->alloc_transfer_handle(request);
         ASSERT_NE(raw, nullptr);
         TransferHandle transfer(raw, leaf);
@@ -994,8 +1108,7 @@ struct BridgeMscFixture {
                 .max_packet_size = 512,
                 .interval = 0,
         };
-        error_code ec;
-        bridge.receive_urb(request, std::move(transfer), endpoint, ec);
+        const error_code ec = bridge.receive_urb(request, std::move(transfer), endpoint);
         EXPECT_FALSE(ec);
     }
 
@@ -1022,8 +1135,7 @@ struct BridgeMscFixture {
                 .transfer_flags = 0,
                 .transfer_buffer_length = length,
         };
-        auto *router = bridge.transfer_operator();
-        auto *leaf = router->get_operator_for_ep(out_ep);
+        auto *leaf = bridge.operator_for_endpoint(out_ep);
         void *raw = leaf->alloc_transfer_handle(request);
         ASSERT_NE(raw, nullptr);
         TransferHandle transfer(raw, leaf);
@@ -1038,8 +1150,7 @@ struct BridgeMscFixture {
                 .max_packet_size = 512,
                 .interval = 0,
         };
-        error_code urb_ec;
-        bridge.receive_urb(request, std::move(transfer), endpoint, urb_ec);
+        const error_code urb_ec = bridge.receive_urb(request, std::move(transfer), endpoint);
         EXPECT_FALSE(urb_ec);
     }
 };
@@ -1090,6 +1201,8 @@ TEST(MscBulkOnly, BridgeReadBindsDirectMmapSource) {
     ASSERT_EQ(f.backend->sent_data_.size(), 1024u);
     EXPECT_EQ(f.backend->sent_data_[0], 0);
     EXPECT_EQ(f.backend->sent_data_[511], 255);
+    // 响应发出后释放 transfer，直连 complete 才触发（真实传输层此时才会收下一笔）
+    completions.clear();
 
     // 数据阶段结束后桥再取 CSW
     f.submit_urb(3, BridgeMscFixture::in_ep, {}, 13);

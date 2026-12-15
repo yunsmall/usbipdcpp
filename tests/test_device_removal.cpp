@@ -75,9 +75,10 @@ std::shared_ptr<UsbDevice> make_removable_keyboard() {
 
 // 断言设备已被丢弃：可用与使用中两个列表都为空
 void expect_discarded(Server &server) {
-    std::shared_lock lock(server.get_devices_mutex());
-    EXPECT_TRUE(server.get_available_devices().empty());
-    EXPECT_TRUE(server.get_using_devices().empty());
+    server.with_devices([](const auto &available, const auto &using_devices) {
+        EXPECT_TRUE(available.empty());
+        EXPECT_TRUE(using_devices.empty());
+    });
 }
 
 // 跑一轮"导入 → 传输中设备被移除 → 客户端断开"，断言设备被丢弃。
@@ -93,9 +94,10 @@ void expect_removed_device_discarded(bool use_rst) {
     ASSERT_TRUE(connect_with_retry(client, server.endpoint()));
     ASSERT_EQ(import_device(client, "1-1"), 0u);
     {
-        std::shared_lock lock(server.get_devices_mutex());
-        EXPECT_TRUE(server.get_available_devices().empty());
-        EXPECT_EQ(server.get_using_devices().size(), 1u);
+        server.with_devices([](const auto &available, const auto &using_devices) {
+            EXPECT_TRUE(available.empty());
+            EXPECT_EQ(using_devices.size(), 1u);
+        });
     }
 
     mark_device_removed(device); // 传输期间设备被物理拔出
@@ -135,9 +137,10 @@ TEST(TestDeviceRemoval, AliveDeviceIsReturnedToAvailable) {
     ASSERT_TRUE(wait_sessions_gone(server));
 
     {
-        std::shared_lock lock(server.get_devices_mutex());
-        EXPECT_EQ(server.get_available_devices().size(), 1u);
-        EXPECT_TRUE(server.get_using_devices().empty());
+        server.with_devices([](const auto &available, const auto &using_devices) {
+            EXPECT_EQ(available.size(), 1u);
+            EXPECT_TRUE(using_devices.empty());
+        });
     }
     server.stop();
 }

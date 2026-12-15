@@ -44,8 +44,7 @@ struct LoopbackFixture {
             }
             completion_cv.notify_all();
         });
-        error_code ec;
-        connection.start(ec);
+        error_code ec = connection.start();
         EXPECT_FALSE(ec);
 
         // 主机枚举的 SET_CONFIGURATION：没有它数据端点不会启用
@@ -178,8 +177,7 @@ TEST(VirtualDeviceLoopback, IsochInThroughSoftwarePacer) {
         }
         cv.notify_all();
     });
-    error_code ec;
-    connection.start(ec);
+    error_code ec = connection.start();
     ASSERT_FALSE(ec);
 
     TransferRequest set_config{};

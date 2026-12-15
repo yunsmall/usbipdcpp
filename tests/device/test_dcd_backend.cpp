@@ -37,8 +37,7 @@ struct DcdFixture {
     DcdFixture() {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        backend.start(ec);
+        error_code ec = backend.start();
         EXPECT_FALSE(ec);
     }
 
@@ -123,8 +122,7 @@ struct DeferredDcdFixture {
     DeferredDcdFixture() {
         core.bind_interface(0, handlers[0]);
         EXPECT_FALSE(core.setup_interface_handlers());
-        error_code ec;
-        backend.start(ec);
+        error_code ec = backend.start();
         EXPECT_FALSE(ec);
     }
 
@@ -305,8 +303,7 @@ TEST(DcdBackend, StartAndStopLifecycle) {
 
 TEST(DcdBackend, StartTwiceIsIdempotent) {
     DcdFixture f;
-    error_code ec;
-    f.backend.start(ec);
+    error_code ec = f.backend.start();
     EXPECT_FALSE(ec);
     EXPECT_TRUE(f.backend.is_started());
     EXPECT_EQ(f.ops.connect_calls, 1);
@@ -319,8 +316,7 @@ TEST(DcdBackend, StartWithoutHandlerFails) {
     EXPECT_FALSE(core.valid());
     MockDcd ops;
     DcdBackend backend(core, ops);
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(backend.is_started());
     EXPECT_FALSE(ops.init_called);
@@ -337,8 +333,7 @@ TEST(DcdBackend, InitFailureFailsStart) {
     MockDcd ops;
     ops.init_ok = false;
     DcdBackend backend(core, ops);
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     EXPECT_TRUE(ec);
     EXPECT_FALSE(backend.is_started());
     EXPECT_TRUE(ops.init_called); // 已经尝试过初始化
@@ -393,8 +388,7 @@ TEST(DcdBackend, InMultipleOfPacketSizeSendsZlp) {
     ASSERT_FALSE(core.setup_interface_handlers());
     MockDcd ops;
     DcdBackend backend(core, ops);
-    error_code ec;
-    backend.start(ec);
+    error_code ec = backend.start();
     ASSERT_FALSE(ec);
 
     const SetupPacket set_config{

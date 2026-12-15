@@ -52,7 +52,7 @@ def main():
     mouse = usbipdcpp.AbsoluteMouseHandler(iface_in_device, 1920, 1080)
 
     # 设置设备 handler，并把接口 handler 绑到设备 handler 上
-    device_handler = usbipdcpp.SimpleDeviceHandler(device)
+    device_handler = usbipdcpp.DeviceHandler(device)
     device_handler.change_string_manufacturer("Usbipdcpp Python")
     device_handler.change_string_product("Absolute Mouse (Python)")
     device_handler.change_string_serial("python-abs-mouse-001")

@@ -29,7 +29,8 @@ class RemovableTestHandler final : public UrbExecutor {
 public:
     using UrbExecutor::UrbExecutor;
 
-    void receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint, usbipdcpp::error_code &) override {
+    usbipdcpp::error_code receive_urb(const TransferRequest &, TransferHandle, UsbEndpoint) override {
+        return {};
     }
 
     CancelResult cancel_transfer(std::uint32_t, std::uint32_t) override {
@@ -62,7 +63,7 @@ TEST(TestUsbredirRemoval, NotifyMarksHandlerStopsSessionAndNotifiesAppOnce) {
     ASSERT_NE(handler, nullptr);
 
     CountingResponder responder;
-    handler->register_responder(responder);
+    ASSERT_FALSE(handler->start(responder, IsoPacing::Software));
 
     usbredir::Server server;
     server.set_device(device);
