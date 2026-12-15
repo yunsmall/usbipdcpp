@@ -160,9 +160,10 @@ IAD 不再有固定上限：接口关联描述符只在设备装配阶段登记�
 
 ## 零拷贝路径
 
-URB 传输层自己创建 URB：先用设备 handler 的 `TransferOperator::alloc_transfer_handle(request,
-storage)` 分配传输，再把数据放进这笔传输，最后 `receive_urb(request, std::move(transfer),
-ep, ec)` 交给设备模型。设备模型只通过 operator 访问数据，不再从 `TransferSource` 读；
+URB 传输层自己创建 URB：先用执行器的 `operator_for_endpoint(ep)` 找到端点操作器，
+`alloc_transfer_handle(request, storage)` 分配传输，再把数据放进这笔传输，最后
+`receive_urb(request, std::move(transfer), ep)` 交给设备模型（返回 `std::error_code`，
+transfer 所有权已转移）。设备模型只通过 operator 访问数据，不再从 `TransferSource` 读；
 DCD 不经过 URB，直接调用端点回调：
 
 - **DCD**：每个端点常驻一块按 `DCD_ENDPOINT_BYTES`（或集成方的 OUT 请求上限）配好的
@@ -186,8 +187,9 @@ DCD 不经过 URB，直接调用端点回调：
   缓冲和 setup 数据。
 
 自定义传输执行器实现 `UrbExecutor::receive_urb(const TransferRequest &, TransferHandle,
-UsbEndpoint, error_code &)`，通过端点操作器的 `transfer_buffer`/`payload_offset`
-访问数据；需要零拷贝时实现操作器的 `send_direct`/`receive_direct`。设备类不接触
+UsbEndpoint)`（返回 `std::error_code`；transfer 按值接收并消费），通过端点操作器的
+`transfer_buffer`/`payload_offset` 访问数据；需要零拷贝时实现操作器的
+`send_direct`/`receive_direct`。设备类不接触
 这些对象：需要直连的端点实现 `start_direct_in`/`start_direct_out`，返回
 `DirectIoSource`/`DirectIoSink`（见 `docs/architecture/device-core.md` 第 6 节）。
 

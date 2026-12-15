@@ -542,7 +542,7 @@ handler 创建后（接口入 `device->interfaces`、地址稳定）用
 ### 🔤 自定义 USB 字符串
 
 在把设备导出给服务器**之前**（`setup_interface_handlers()` 之前）调用 `change_string_*`
-修改设备字符串；接口名没有 `change_string_*`，重写 `interface_string_to_register()` 即可：
+修改设备字符串：
 
 **设备级字符串**（通过 `DeviceHandler`）：
 ```cpp
@@ -552,15 +552,22 @@ device_handler->change_string_serial(L"1234567890");
 device_handler->change_string_configuration(L"我的配置");
 ```
 
-**接口字符串**（通过 `VirtualInterfaceHandler`）：
+**接口字符串**（iInterface）：保存在 `UsbInterface::interface_string` 里，由
+`setup_interface_handlers()` 登记进设备字符串池；同名的接口共用一个字符串索引
+（UVC 的 VC/VS 必须保持同名，不一致时装配返回 `INVALID_ARG`），空串表示没有接口名。
+内置 handler 的工厂会填好默认名字，不用继承 handler，直接改接口模型或在
+`VirtualDeviceBuilder` 上指定即可：
 ```cpp
-class MyHidHandler : public KeyboardHandler {
-public:
-    std::wstring interface_string_to_register() const override { return L"我的 HID 接口"; }
-};
-```
+interfaces[0].interface_string = L"我的 HID 接口";
 
-设备级的 `change_string_*` 方法最终调用设备内部的 `StringPool`，若字符串索引无效会抛异常。
+auto result = VirtualDeviceBuilder("1-1", 0x1234, 0x5678)
+                      .add<KeyboardHandler>(0x81)
+                      .set_interface_string(0, L"我的 HID 接口")
+                      .build();
+```
+接口自己的额外字符串（如 MAC 地址）在 `on_setup_interface_handlers()` 里用
+`get_string_pool()` 分配。设备级的 `change_string_*` 方法最终调用设备内部的
+`StringPool`，若字符串索引无效会抛异常。
 
 ---
 

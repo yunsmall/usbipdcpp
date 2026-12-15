@@ -177,10 +177,12 @@ that phase when needed.
 
 ## Zero-copy paths
 
-URB transports create the URB themselves: allocate a transfer with the device
-handler's `TransferOperator::alloc_transfer_handle(request, storage)`, fill it,
-then hand it to the device model via `receive_urb(request, std::move(transfer),
-ep, ec)`. Device models only touch the data through the operator — there is no
+URB transports create the URB themselves: obtain the endpoint operator with the
+executor's `operator_for_endpoint(ep)`, allocate a transfer with
+`alloc_transfer_handle(request, storage)`, fill it, then hand it to the device
+model via `receive_urb(request, std::move(transfer), ep)` (returns `std::error_code`;
+transfer ownership moves to the executor). Device models only touch the data
+through the operator — there is no
 `TransferSource`. DCD bypasses URBs and calls the endpoint callbacks directly:
 
 - **DCD**: every endpoint keeps a runtime buffer sized from `DCD_ENDPOINT_BYTES`
@@ -211,7 +213,8 @@ ep, ec)`. Device models only touch the data through the operator — there is no
   handlers access the transfer's internal buffer and setup data directly.
 
 A custom transport executor implements `UrbExecutor::receive_urb(const TransferRequest &,
-TransferHandle, UsbEndpoint, error_code &)` and accesses data through the endpoint
+TransferHandle, UsbEndpoint)` (returns `std::error_code`; transfer is consumed by value)
+and accesses data through the endpoint
 operator's `transfer_buffer`/`payload_offset`; for zero-copy, implement the operator's
 `send_direct`/`receive_direct`. Device classes never see these objects: an endpoint
 that wants direct I/O implements `start_direct_in`/`start_direct_out` and returns a

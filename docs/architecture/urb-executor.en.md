@@ -32,25 +32,24 @@ public:
     explicit UrbExecutor(UsbDevice &handle_device,
                          std::unique_ptr<TransferOperator> op = nullptr);
 
-    // Session start: registers the responder; libusb also opens/claims the
-    // device, the virtual executor notifies DeviceHandler.
-    virtual void start(TransferResponder &responder, IsoPacing pacing, error_code &ec);
+    // Non-virtual NVI entry: register responder then call do_start; failures
+    // automatically unregister the responder.
+    std::error_code start(TransferResponder &responder, IsoPacing pacing);
 
-    // Session end: subclasses finish in-flight work first, then drop the
-    // responder registration.
-    virtual void stop(error_code &ec);
+    // Non-virtual NVI entry: call do_stop then unregister the responder.
+    std::error_code stop();
 
-    // Submit a URB built by the upper layer.
-    virtual void receive_urb(const TransferRequest &request, TransferHandle transfer,
-                             UsbEndpoint ep, error_code &ec) = 0;
+    // Submit a URB built by the upper layer; transfer ownership moves to the
+    // executor, which consumes/releases it on both success and failure.
+    virtual std::error_code receive_urb(const TransferRequest &request, TransferHandle transfer,
+                                        UsbEndpoint ep) = 0;
 
     // Convenience entry: allocate a transfer, fill payload/iso descriptors,
     // then call receive_urb.
-    void submit_urb(const TransferRequest &request, UsbEndpoint ep,
-                    std::span<std::byte> storage,
-                    std::span<const std::byte> payload, bool payload_preplaced,
-                    std::span<const IsoPacketDescriptor> iso_descriptors,
-                    error_code &ec);
+    std::error_code submit_urb(const TransferRequest &request, UsbEndpoint ep,
+                               std::span<std::byte> storage,
+                               std::span<const std::byte> payload, bool payload_preplaced,
+                               std::span<const IsoPacketDescriptor> iso_descriptors);
 
     // Cancel; CancelResult semantics (NotFound / Cancelled / CancelPending).
     virtual CancelResult cancel_transfer(std::uint32_t id, std::uint32_t token) = 0;
@@ -61,31 +60,37 @@ public:
     // The device was physically removed: set the flag and stop the session.
     virtual void notify_device_removed();
 
-    // Endpoint operator: GenericTransferOperator by default, replaceable.
+    // Endpoint operator: GenericTransferOperator by default, replaceable;
+    // the virtual bridge queries DeviceHandler's endpoint bindings instead.
     TransferOperator *transfer_operator() const;
+    TransferOperator *operator_for_endpoint(std::uint8_t endpoint) const;
     void set_transfer_operator(std::unique_ptr<TransferOperator> op);
+protected:
+    virtual std::error_code do_start(TransferResponder &responder, IsoPacing pacing);
+    virtual std::error_code do_stop();
 };
 ```
 
-The base class provides the minimal `start`/`stop` implementation (register or
-drop the responder); subclasses add device opening, pacing and so on.
-`receive_urb`/`cancel_transfer` are implemented by each concrete executor. The
-interface knows only URBs and `TransferOperator`; it does not know
-`DeviceHandler`, endpoint callbacks, or any device class. `submit_urb` is a
-convenience for transport layers; a transport layer that needs control over
-allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
-`receive_urb` directly.
+`start`/`stop` are non-virtual NVI entry points: the base class owns responder
+registration and failure rollback, while subclasses implement only `do_start` /
+`do_stop` (device open/claim, pacing, parked-URB cleanup). `receive_urb` /
+`cancel_transfer` are implemented by each concrete executor. The interface knows
+only URBs and `TransferOperator`; it does not know `DeviceHandler`, endpoint
+callbacks, or any device class. `submit_urb` is a convenience for transport layers;
+a transport layer that needs control over allocation can call
+`transfer_operator()->alloc_transfer_handle(...)`, then `receive_urb`, and obtain
+the endpoint leaf operator via `operator_for_endpoint(ep)`.
 
 ## Lifecycle semantics
 
-- `start(responder, pacing, ec)` and `stop(ec)` must support repeated use of the
-  same device: a USB/IP client imports, disconnects, and imports again.
+- `start(responder, pacing)` and `stop()` return `std::error_code` and must support
+  repeated use of the same device: a USB/IP client imports, disconnects, and imports again.
   - Each session uses a new responder; `stop` unregisters the old one and
     `start` registers the new one.
   - The bridge clears `pending_control_`, `in_parked_`, and `out_parked_`, and
     stops the IsoPacer in `stop`; URBs parked by the previous session must not
     leak into the next one.
-- `stop(ec)` is synchronous and blocking; it must wait for in-flight work:
+- `stop()` is synchronous and blocking; it must wait for in-flight work:
   - libusb: cancel all transfers, wait for `pending_count_ == 0`, then release
     interfaces and close the device;
   - virtual device: stop the IsoPacer, clear parked URBs, then
@@ -93,11 +98,10 @@ allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
     `on_disconnection()` synchronously;
   - after it returns the transport must not call the responder, and the device
     may be destroyed safely.
-- If `start` fails it must roll back the partial state it created (responder
-  registration, threads, interfaces). After registering the responder, the
-  virtual-device bridge also checks whether the device is already removed and,
-  if so, unregisters and returns `NO_DEVICE`, so import fails the same way as
-  "device could not be opened".
+- On `start` failure the base class rolls back responder registration; subclasses
+  must clear their own partial state (threads, interfaces). The virtual-device
+  bridge returns `NO_DEVICE` from `do_start` if the device is already removed, so
+  import fails the same way as "device could not be opened".
 
 ## Device session notifications
 
@@ -114,10 +118,12 @@ allocation can call `transfer_operator()->alloc_transfer_handle(...)` and then
 ## Storage and zero-copy
 
 - USB/IP and usbredir obtain the endpoint operator through
-  `executor->transfer_operator()->get_operator_for_ep(ep)`. raw-gadget's native
-  interface is `EP_READ`/`EP_WRITE`: it wraps each transfer into an internal
-  `TransferRequest` and submits it through the bridge's `submit_urb`, which
-  allocates from the same operator.
+  `executor->operator_for_endpoint(ep)`; the default delegates to
+  `transfer_operator()->get_operator_for_ep(ep)`, and the virtual bridge queries
+  `DeviceHandler::endpoint_transfer_operator(ep)` directly to avoid a duplicate
+  routing table. raw-gadget's native interface is `EP_READ`/`EP_WRITE`: it wraps
+  each transfer into an internal `TransferRequest` and submits it through the
+  bridge's `submit_urb`, which allocates from the same operator.
 - `alloc_transfer_handle(request, storage?)` returns storage from the executor's
   own pool/buffer; `storage` is the caller's suggested location (for example
   raw-gadget's ioctl buffer), which the operator may accept or ignore.

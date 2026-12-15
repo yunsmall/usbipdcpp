@@ -569,8 +569,7 @@ only needs its interface handlers; there is no separate "simple handler" class.
 
 ### 🔤 Customizing USB Strings
 
-Call `change_string_*` on your device handler (for the interface name, override
-`interface_string_to_register()` instead) **before** exporting the device, i.e. before
+Call `change_string_*` on your device handler **before** exporting the device, i.e. before
 `setup_interface_handlers()`:
 
 **Device-level strings** (via `DeviceHandler`):
@@ -581,15 +580,23 @@ device_handler->change_string_serial(L"1234567890");
 device_handler->change_string_configuration(L"My Configuration");
 ```
 
-**Interface string** (via `VirtualInterfaceHandler`):
+**Interface string** (iInterface): stored in `UsbInterface::interface_string` and rendered into
+the device string pool during `setup_interface_handlers()`. Identical names share one string
+index (UVC VC/VS must stay identical; setup rejects mismatched names), and an empty string means
+no iInterface. Built-in handler factories fill in default names; customize without subclassing
+by changing the interface model before export or via `VirtualDeviceBuilder`:
 ```cpp
-class MyHidHandler : public KeyboardHandler {
-public:
-    std::wstring interface_string_to_register() const override { return L"My HID Interface"; }
-};
-```
+interfaces[0].interface_string = L"My HID Interface";
 
-Device-level `change_string_*` methods delegate to the device's internal `StringPool` and will throw if the string index is invalid.
+auto result = VirtualDeviceBuilder("1-1", 0x1234, 0x5678)
+                      .add<KeyboardHandler>(0x81)
+                      .set_interface_string(0, L"My HID Interface")
+                      .build();
+```
+Interface handlers can allocate extra class-specific strings (e.g. MAC address) in
+`on_setup_interface_handlers()` through `get_string_pool()`. Device-level `change_string_*`
+methods delegate to the device's internal `StringPool` and will throw if the string index is
+invalid.
 
 ---
 

@@ -27,8 +27,8 @@ ctest --test-dir build --output-on-failure -j12 2>&1 | tail -25
 ## 注释风格
 
 函数/方法/结构体的文档注释一律用 Doxygen 风格（`/** ... */`，@brief 简述 +
-@param 参数说明 + @return 返回值说明），格式对齐 InterfaceHandler.h 的
-AbstInterfaceHandler::on_new_connection：
+@param 参数说明 + @return 返回值说明），格式对齐 DeviceHandler.h 的
+标准请求处理函数：
 
 ```cpp
     /**

@@ -416,11 +416,12 @@ server.add_device(device);
 
 需要专用数据路径的端点（MSC 零拷贝）由接口 handler 重写
 `get_transfer_operator()` 返回自己的操作器；`setup_interface_handlers()` 会把
-它绑定到该接口所有 alt setting 的端点，接口没有提供时 DeviceHandler 分配一个
-`GenericTransferOperator`。桥内部用 `EndpointTransferRouter` 按端点地址路由，
-EP0 始终走通用缓冲操作器。调用方不需要也不允许手动注册端点操作器。适用场景、
-需要实现的方法和生命周期管理见 `docs/custom-device.md` 的“自定义端点的
-传输操作器（可选）”。
+它绑定到该接口所有 alt setting 的端点，接口没有提供时 DeviceHandler 在需要时分配一个
+`GenericTransferOperator`。DeviceHandler 的端点绑定表同时保存 handler 和操作器，
+桥通过 `endpoint_transfer_operator()` 直接查该表；只有 URB 桥会设置
+`DeviceHooks::needs_transfer_operators`，DCD 路径不分配操作器。EP0 始终走通用缓冲
+操作器。调用方不需要也不允许手动注册端点操作器。适用场景、需要实现的方法和生命周期
+管理见 `docs/custom-device.md` 的“自定义端点的传输操作器（可选）”。
 
 设备级 OS 特定描述符通过 `OsDescriptorProvider` 扩展：provider 声明自己占用的
 特殊字符串索引和要接管的 vendor 控制请求，`DeviceHandler::add_os_descriptor_provider`
@@ -464,20 +465,21 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 `DirectIoSource` 表示设备 → 主机的数据已经在某个地方：
 
 - `memory`：连续内存（mmap 文件、固定缓冲），传输层可以直接读；
-- `handle` + `offset`：平台文件/映射句柄，USB/IP 传输层可以用
-  sendfile/splice/TransmitFile；
+- `offset`：源在所属文件/存储中的起始偏移，USB/IP 操作器可用
+  sendfile/splice/TransmitFile 按偏移直接发送；
 - `length`：本次最多可发送的字节数；
-- `complete(context, actual, status)`：传输层在传输完成/失败/取消时调用一次，
-  设备类据此推进文件偏移、更新 MSC 状态机、构造 CSW；
+- `complete(context, actual, status)`：传输层不再引用 `memory` 时调用一次
+  （DCD 在硬件传输完成后，URB 桥在发送完成或 transfer 释放后），设备类据此
+  推进文件偏移、更新 MSC 状态机、构造 CSW；
 - 回调返回后，设备类不能假设 source 还有效；传输层也不能在 `complete` 之后
   再读写它。
 
 `DirectIoSink` 对称：
 
 - `memory`：连续可写内存；
-- `handle` + `offset`：可直接写入的文件/映射；
+- `offset`：目标在所属文件/存储中的起始偏移（`recv_direct` 用）；
 - `capacity`：本次最多可接收的字节数；
-- `complete(context, actual, status)`：接收完成/失败/取消时调用一次。
+- `complete(context, actual, status)`：传输结束/释放时调用一次。
 
 ### 6.2 传输层能力与回退
 
@@ -495,13 +497,14 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 
 - 桥在 IN 路径先问 `DeviceHandler::start_direct_in()`，拿到 `DirectIoSource`
   后调用 leaf 操作器的 `bind_direct_in()` 把 mmap 内存和绝对文件偏移挂到
-  transfer 上，并立即调用 `complete()` 推进设备类状态；USB/IP 发送线程
-  随后通过操作器的 `send_direct()` 做 sendfile/splice。
+  transfer 上，再通过 `set_direct_in_complete()` 把 `complete` 交给操作器
+  延迟触发（transfer 释放/发送完成时回调），不提前推进设备类状态；USB/IP
+  发送线程随后通过操作器的 `send_direct()` 做 sendfile/splice。
 - 桥在 OUT 路径先看 leaf 操作器的 `receive_direct()` 是否已经直接收下数据
   （操作器在 `direct_out_received()` 里标记）；已直接落位时不再调用
   `on_out()`，只回完成。
 - 桥不认识 socket fd，也不认识 USB/IP；零拷贝能力集中在
-  `EndpointTransferRouter` 和具体操作器（`MscTransferOperator`）里。
+  DeviceHandler 的端点绑定表和具体操作器（`MscTransferOperator`）里。
 
 规则：
 
@@ -509,7 +512,7 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
    `start_direct_*`；
 2. `start_direct_*` 返回 false 表示“这次不能直连”，传输层必须回退到
    `on_in`/`on_out`，不能报错；
-3. `handle` 不可用、内存不连续、长度超过能力时，同样回退；
+3. 内存为空、内存不连续、长度超过能力时，同样回退；
 4. 直接 I/O 的 `complete` 必须恰好调用一次；取消也要调用；
 5. 主机给出的长度始终是不可信输入，设备类必须按存储后端边界校验，
    传输层不得凭长度直接越界读写。
@@ -584,6 +587,13 @@ usbredir 协议不变。
 | `LibusbDeviceHandler` | `LibusbUrbExecutor`（主机侧 `UrbExecutor` 实现） |
 | `IsoPacer` / `IsoPacing` | 传输层驱动 `on_iso_*`，设备类不管理节拍 |
 | `TransferRequest` / `TransferCompletion` | 传输侧类型，设备类不再接收/返回 |
+| `AbstInterfaceHandler` / `InterfaceHandler.h` | 已删除；接口 handler 统一继承 `VirtualInterfaceHandler` |
+| `SimpleDeviceHandler` / `MSOSSimpleDeviceHandler` / `RndisMsOsDeviceHandler` | 已删除；直接使用 `DeviceHandler`，MS OS 描述符用 `set_ms_os_descriptor` 配置（RNDIS 功能装配时自动带预设） |
+| `VirtualInterfaceHandler::on_standard_request` | 已删除；改用类型化钩子 `request_get_status` / `request_set_feature` / `request_clear_feature` / `request_get_interface` / `request_set_interface` / `request_endpoint_*` 与 `copy_descriptor`，返回 `nullopt` 走默认处理 |
+| `UrbExecutor::start/stop/submit_urb(..., ec)`、`receive_urb(..., ec)` | 改为直接返回 `std::error_code`；`start/stop` 是非虚 NVI，派生类实现 `do_start/do_stop`；`receive_urb` 按值接收并消费 `TransferHandle` |
+| `DcdBackend::start(ec)` / `raw_gadget::Gadget::start(ec)` / `loopback::Connection::start(ec)` | 改为直接返回 `std::error_code` |
+| `Server::get_available_devices()` / `get_using_devices()` / `get_devices_mutex()` | 已删除；用持锁回调 `with_devices(fn)`（读锁）/ `with_devices_mut(fn)`（写锁）访问设备列表 |
+| `UsbInterface::current_endpoints()` 返回可变容器 | 返回 `std::span<const UsbEndpoint>`；`UsbInterface::operator==` 比较描述符配置字段（忽略当前 alt） |
 | CMake 组件/目标 `virtual_device`、选项 `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | 改名为 `device` / `USBIPDCPP_BUILD_DEVICE`；本版本保留旧名映射，升级后建议改用新名 |
 
 迁移步骤：

@@ -98,12 +98,13 @@ sequenceDiagram
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: 解析固定头，构造 TransferRequest
-    Session->>Bridge: transfer_operator()
+    Session->>Bridge: operator_for_endpoint(real_ep)
     Bridge-->>Session: 所属端点的 TransferOperator
     Session->>Op: alloc_transfer_handle(request, storage?)
     Note right of Op: 缓冲区由执行器决定<br/>Generic / libusb_transfer / 端点缓冲
     Session->>Op: OUT 读 socket 到 transfer_buffer / receive_direct
-    Session->>Bridge: receive_urb(request, std::move(transfer), ep, ec)
+    Session->>Bridge: receive_urb(request, std::move(transfer), ep)
+    Bridge-->>Session: error_code（transfer 已被消费）
     alt 数据可立即完成
         Bridge->>Core: control / on_in / on_out / on_iso_*
         Core->>Iface: 接口回调
@@ -124,10 +125,11 @@ sequenceDiagram
 
 - **请求只有一份表示**：`TransferRequest` 只包含 id、端点、方向、标志、长度、
   setup 和等时包数；`devid`、`busid` 等只属于 USB/IP 的字段留在传输层里。
-- **传输层自己创建 URB（USB/IP、usbredir、loopback）**：传输层先向执行器
-  （桥或主机执行器）的 `TransferOperator` 申请一笔传输，自己决定 payload
-  怎么进去（socket 直接读、memcpy、DMA/端点缓冲），准备好后再把
-  `TransferHandle` 交给 `receive_urb`。设备模型不再反向读传输层。
+- **传输层自己创建 URB（USB/IP、usbredir、loopback）**：传输层先通过
+  `operator_for_endpoint(ep)` 找到执行器（桥或主机执行器）的端点
+  `TransferOperator`，自己决定 payload 怎么进去（socket 直接读、memcpy、DMA/端点缓冲），
+  准备好后再把 `TransferHandle` 交给 `receive_urb`；`transfer` 所有权随之转移，
+  无论返回成功还是错误，执行器都已消费/释放它。设备模型不再反向读传输层。
   raw-gadget 原生没有 URB：它把每笔 `EP_READ`/`EP_WRITE` 包装成内部
   `TransferRequest`，按同样的操作器/分配契约走桥的 `submit_urb`。
 - **数据所有权在 `TransferOperator`**：`TransferCompletion` 除了
@@ -230,12 +232,13 @@ ioctl 缓冲等），operator 接受时 transfer 直接使用该内存，省掉�
 
 1. 实现 `TransferResponder`：把 `TransferCompletion` 翻译成自己的线上应答，
    把完成消息里的 `cancel_token` 翻译成自己的取消应答（USB/IP 是 RET_UNLINK）；
-2. 连接建立时调用 `handler->start(responder, pacing, ec)`，断开时调用
-   `handler->stop(ec)`；`start`/`stop` 必须能成对反复调用；
-3. 收到请求时构造 `TransferRequest`，用 `handler->transfer_operator()` 找到
+2. 连接建立时调用 `handler->start(responder, pacing)`，断开时调用
+   `handler->stop()`，都返回 `std::error_code`；`start`/`stop` 必须能成对反复调用；
+3. 收到请求时构造 `TransferRequest`，用 `handler->operator_for_endpoint(ep)` 找到
    端点对应的 operator，`alloc_transfer_handle(request, storage?)` 分配传输，
    自己把 payload 填进去（socket 读、memcpy 或直接绑定外部缓冲），再调用
-   `handler->receive_urb(request, std::move(transfer), ep, ec)`；
+   `handler->receive_urb(request, std::move(transfer), ep)`（返回 `std::error_code`，
+   transfer 的所有权已被消费）；
 4. 收到取消时调用 `handler->cancel_transfer(id, token)`，按返回值/令牌回
    自己的取消应答。
 

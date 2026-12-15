@@ -495,9 +495,12 @@ Endpoints that need a specialized data path (MSC zero-copy) get it from the
 interface handler's `get_transfer_operator()` override:
 `setup_interface_handlers()` binds the returned operator to every endpoint of
 all alt settings; interfaces that return `nullptr` get a DeviceHandler-allocated
-`GenericTransferOperator`. The bridge routes by endpoint address through
-`EndpointTransferRouter`, and EP0 always uses the generic buffered operator.
-Callers neither need nor are allowed to register endpoint operators manually.
+`GenericTransferOperator` when needed. DeviceHandler's endpoint binding table stores
+the handler and operator together; the bridge queries it through
+`endpoint_transfer_operator()`. Only the URB bridge sets
+`DeviceHooks::needs_transfer_operators`, so DCD never allocates operators. EP0 always
+uses the generic buffered operator. Callers neither need nor are allowed to register
+endpoint operators manually.
 
 OS-specific device descriptors are pluggable through `OsDescriptorProvider`:
 a provider declares the special string indexes it owns and the vendor control
@@ -545,21 +548,23 @@ bool start_direct_out(std::uint8_t address, std::size_t length,
 `DirectIoSource` means the device-to-host data is already somewhere:
 
 - `memory`: contiguous memory (mmap file, fixed buffer) the transport layer can read;
-- `handle` + `offset`: a platform file/mapping handle; the USB/IP transport layer may
-  use sendfile/splice/TransmitFile;
+- `offset`: start offset in the owning file/backend; the USB/IP operator may use
+  sendfile/splice/TransmitFile with it;
 - `length`: maximum bytes for this transfer;
-- `complete(context, actual, status)`: called exactly once on completion,
-  failure, or cancellation; the class advances the file offset, updates the
-  MSC state machine, and builds the CSW;
+- `complete(context, actual, status)`: called exactly once when the transport layer
+  stops referencing `memory` (DCD after the hardware transfer, URB bridge after the
+  send finishes or the transfer is released); the class advances the file offset,
+  updates the MSC state machine, and builds the CSW;
 - after `complete`, the class must not assume the source is still valid, and
   the transport layer must not touch it again.
 
 `DirectIoSink` is symmetric:
 
 - `memory`: contiguous writable memory;
-- `handle` + `offset`: a directly writable file/mapping;
+- `offset`: start offset in the owning file/backend (used by `recv_direct`);
 - `capacity`: maximum bytes for this transfer;
-- `complete(context, actual, status)`: called exactly once.
+- `complete(context, actual, status)`: called exactly once when the transfer finishes
+  or is released.
 
 ### 6.2 Transport layer Capabilities and Fallback
 
@@ -577,14 +582,15 @@ The actual wiring is:
 
 - On IN, the bridge first asks `DeviceHandler::start_direct_in()`. If it returns a
   `DirectIoSource`, the bridge calls the leaf operator's `bind_direct_in()` to
-  attach the mmap memory and absolute file offset to the transfer, then calls
-  `complete()` to advance the class state. The USB/IP sender later uses the
-  operator's `send_direct()` for sendfile/splice.
+  attach the mmap memory and absolute file offset to the transfer, then hands the
+  `complete` callback to the operator via `set_direct_in_complete()` so it fires
+  when the transfer is released/sent, without advancing class state early. The
+  USB/IP sender later uses the operator's `send_direct()` for sendfile/splice.
 - On OUT, the bridge checks whether the leaf operator's `receive_direct()`
   already consumed the data (marked by `direct_out_received()`). If so it does
   not call `on_out()` and only completes the URB.
 - The bridge never sees a socket fd or USB/IP; the zero-copy capability lives
-  in `EndpointTransferRouter` and the concrete operator
+  in DeviceHandler's endpoint binding table and the concrete operator
   (`MscTransferOperator`).
 
 Rules:
@@ -593,8 +599,8 @@ Rules:
    and the platform capability matches;
 2. `start_direct_*` returning false means "not direct this time"; the transport layer
    must fall back to `on_in`/`on_out` rather than fail;
-3. A missing `handle`, non-contiguous memory, or a length exceeding the
-   capability also falls back;
+3. Empty memory, non-contiguous memory, or a length exceeding the capability also
+   falls back;
 4. `complete` is called exactly once, including cancellation;
 5. Host-provided lengths are untrusted; the class validates them against the
    storage backend, and the transport layer must not read or write out of bounds based
@@ -680,6 +686,13 @@ Public API mapping:
 | `LibusbDeviceHandler` | `LibusbUrbExecutor` (host-side `UrbExecutor`) |
 | `IsoPacer` / `IsoPacing` | the transport layer drives `on_iso_*`; classes do not own pacing |
 | `TransferRequest` / `TransferCompletion` | transport-side types; classes no longer receive or return them |
+| `AbstInterfaceHandler` / `InterfaceHandler.h` | removed; interface handlers derive from `VirtualInterfaceHandler` |
+| `SimpleDeviceHandler` / `MSOSSimpleDeviceHandler` / `RndisMsOsDeviceHandler` | removed; use `DeviceHandler` directly and configure MS OS descriptors through `set_ms_os_descriptor` (RNDIS functions install the preset automatically) |
+| `VirtualInterfaceHandler::on_standard_request` | removed; use typed hooks `request_get_status` / `request_set_feature` / `request_clear_feature` / `request_get_interface` / `request_set_interface` / `request_endpoint_*` and `copy_descriptor`; return `nullopt` for default handling |
+| `UrbExecutor::start/stop/submit_urb(..., ec)` and `receive_urb(..., ec)` | return `std::error_code` directly; `start/stop` are non-virtual NVI entry points with derived `do_start/do_stop`; `receive_urb` takes and consumes `TransferHandle` by value |
+| `DcdBackend::start(ec)` / `raw_gadget::Gadget::start(ec)` / `loopback::Connection::start(ec)` | return `std::error_code` directly |
+| `Server::get_available_devices()` / `get_using_devices()` / `get_devices_mutex()` | removed; use locked callbacks `with_devices(fn)` (shared lock) / `with_devices_mut(fn)` (unique lock) |
+| `UsbInterface::current_endpoints()` returning a mutable container | returns `std::span<const UsbEndpoint>`; `UsbInterface::operator==` compares descriptor definition fields (ignoring current alt) |
 | CMake component/target `virtual_device`, option `USBIPDCPP_BUILD_VIRTUAL_DEVICE` | renamed to `device` / `USBIPDCPP_BUILD_DEVICE`; this release keeps aliases for the old names |
 
 Migration steps:

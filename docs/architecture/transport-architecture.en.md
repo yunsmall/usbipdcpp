@@ -101,12 +101,13 @@ sequenceDiagram
 
     Client->>Session: CMD_SUBMIT(seqnum, ep, direction, length, setup)
     Session->>Session: parse fixed header, build TransferRequest
-    Session->>Bridge: transfer_operator()
+    Session->>Bridge: operator_for_endpoint(real_ep)
     Bridge-->>Session: TransferOperator for the endpoint
     Session->>Op: alloc_transfer_handle(request, storage?)
     Note right of Op: buffer layout chosen by the executor<br/>Generic / libusb_transfer / endpoint buffer
     Session->>Op: OUT: read socket into transfer_buffer / receive_direct
-    Session->>Bridge: receive_urb(request, std::move(transfer), ep, ec)
+    Session->>Bridge: receive_urb(request, std::move(transfer), ep)
+    Bridge-->>Session: error_code (transfer already consumed)
     alt data available immediately
         Bridge->>Core: control / on_in / on_out / on_iso_*
         Core->>Iface: interface callbacks
@@ -129,13 +130,15 @@ Key points:
   direction, flags, length, setup and iso packet count. USB/IP-only fields such
   as `devid`/`busid` stay in the transport layer.
 - **The transport creates the URB (USB/IP, usbredir, loopback)**: the transport
-  layer first asks the executor (bridge or host executor) for a
-  `TransferOperator`, decides itself how payload is placed into it (socket read,
-  memcpy, DMA/endpoint buffer), then hands the prepared `TransferHandle` to
-  `receive_urb`. Device models no longer read back from the transport.
+  layer asks the executor (bridge or host executor) for the endpoint operator via
+  `operator_for_endpoint(ep)`, decides itself how payload is placed into it
+  (socket read, memcpy, DMA/endpoint buffer), then hands the prepared
+  `TransferHandle` to `receive_urb`. Ownership of `transfer` transfers with the
+  call; whether it returns success or an error, the executor has already consumed
+  or released it. Device models no longer read back from the transport.
   raw-gadget has no native URB; it wraps each `EP_READ`/`EP_WRITE` transfer into
-  an internal `TransferRequest` and uses the bridge's `submit_urb` under the
-  same operator/allocation contract.
+  an internal `TransferRequest` and uses the bridge's `submit_urb` under the same
+  operator/allocation contract.
 - **Buffer ownership stays in `TransferOperator`**: besides the
   `TransferHandle`, `TransferCompletion` carries the status, actual length and
   an optional next-OUT length hint; the transport layer writes it to the wire from
@@ -248,14 +251,15 @@ parked URBs and rejects new requests.
 1. Implement `TransferResponder`: translate a `TransferCompletion` into your
    own wire response, and the completion's `cancel_token` into your own
    cancellation response (RET_UNLINK for USB/IP).
-2. Call `handler->start(responder, pacing, ec)` when a connection is
-   established and `handler->stop(ec)` when it ends; `start`/`stop` must be
+2. Call `handler->start(responder, pacing)` when a connection is established
+   and `handler->stop()` when it ends; both return `std::error_code` and must be
    callable repeatedly as a pair.
 3. On a request, build a `TransferRequest`, find the endpoint operator with
-   `handler->transfer_operator()`, allocate with
+   `handler->operator_for_endpoint(ep)`, allocate with
    `alloc_transfer_handle(request, storage?)`, fill the payload yourself
    (socket read, memcpy, or binding an external buffer), then call
-   `handler->receive_urb(request, std::move(transfer), ep, ec)`.
+   `handler->receive_urb(request, std::move(transfer), ep)` (returns `std::error_code`;
+   ownership of transfer has been consumed).
 4. On cancellation, call `handler->cancel_transfer(id, token)` and answer
    according to the result/token.
 

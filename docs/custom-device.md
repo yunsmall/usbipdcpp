@@ -54,41 +54,40 @@ USB/IP 线格式；传输层由 `DeviceHandler` / 桥自动适配。
 > 下面的手写 `UsbInterface`/`UsbEndpoint` 仅用于理解底层结构。
 
 > 字符串描述符表（`StringPool`）由设备级 handler 自己持有，每台设备一张；
-> 接口 handler 在 `setup_interface_handlers()` 里通过 `register_strings(StringPool&)`
-> 把 iInterface 和接口自己的额外字符串（MAC、厂商自定义字符串等）登记进这张表，
-> 调用方不需要创建或传递它。重写 `register_strings` 时必须先调用基类实现；
-> iInterface 的内容由 `interface_string_to_register()` 决定，需要自定义接口名时重写它。
-
-自定义 handler 需要额外字符串（比如厂商自定义字符串、MAC 地址）时这样登记：
-
-```cpp
-#include "usbipdcpp/utils/StringPool.h"
-
-class MyInterfaceHandler : public VirtualInterfaceHandler {
-public:
-    using VirtualInterfaceHandler::VirtualInterfaceHandler;
-
-    std::error_code register_strings(StringPool &pool) override {
-        if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
-            return ec;                                   // 先登记 iInterface，池满向上传
-        }
-        if (vendor_string_index == 0) {                  // 幂等：重复 setup 不重复占索引
-            auto index = pool.try_new_string(L"Vendor String");
-            if (!index) {
-                return make_error_code(ErrorType::STRING_POOL_FULL);
-            }
-            vendor_string_index = *index;
-        }
-        return {};
-    }
-
-    std::uint8_t vendor_string_index = 0; // 厂家控制请求里用它回 iInterface 之外的字符串
-};
-```
-
-`register_strings` / `on_setup_interface_handlers` 都返回 `std::error_code`：
-返回非空时 `setup_interface_handlers()` 立即停止并原样返回该错误（不再抛
-`std::system_error`），调用方据此中止设备导出。
+> 接口名（iInterface）来自接口模型的 `UsbInterface::interface_string`，在
+> `setup_interface_handlers()` 时由设备级 handler 登记，同名接口复用同一个字符串
+> 索引（空串表示没有接口名）。内置 handler 的 `make_interface` 已经填好默认接口名；
+> 自定义接口名直接改 `interface_string` 或在 `VirtualDeviceBuilder` 上调
+> `set_interface_string(interface_number, name)`，不需要继承 handler。
+> 接口自己的额外字符串（MAC、厂商自定义字符串等）在
+> `on_setup_interface_handlers()` 里通过 `get_string_pool()` 登记：
+>
+> ```cpp
+> #include "usbipdcpp/utils/StringPool.h"
+>
+> class MyInterfaceHandler : public VirtualInterfaceHandler {
+> public:
+>     using VirtualInterfaceHandler::VirtualInterfaceHandler;
+>
+>     std::error_code on_setup_interface_handlers() override {
+>         if (vendor_string_index == 0) {                  // 幂等：重复 setup 不重复占索引
+>             auto index = get_string_pool().try_new_string(L"Vendor String");
+>             if (!index) {
+>                 return make_error_code(ErrorType::STRING_POOL_FULL);
+>             }
+>             vendor_string_index = *index;
+>         }
+>         return VirtualInterfaceHandler::on_setup_interface_handlers();
+>     }
+>
+>     std::uint8_t vendor_string_index = 0; // 厂家控制请求里用它回 iInterface 之外的字符串
+> };
+> ```
+>
+> `on_setup_interface_handlers()` 返回 `std::error_code`：返回非空时
+> `setup_interface_handlers()` 立即停止并原样返回该错误（不再抛
+> `std::system_error`），调用方据此中止设备导出；派生类重写时必须先/后调用
+> 基类实现并传递返回值（若需要基类行为，先调用基类实现）。
 
 字符串所在的 `StringPool` 由设备 handler 持有，主机按 `GET_DESCRIPTOR(STRING, index)`
 取回；索引 0 是 Language ID，1–255 可分配给任意自定义字符串。
@@ -110,19 +109,25 @@ if (auto ec = device_handler->setup_interface_handlers(); ec) {
 }
 ```
 
-**接口名（iInterface）**不是成员变量，要换名字就派生自己的 handler，重写
-`interface_string_to_register()`（在 `setup_interface_handlers()` 登记时读一次）：
+**接口名（iInterface）**来自 `UsbInterface::interface_string`，在
+`setup_interface_handlers()` 时登记进设备字符串池；同名接口共用同一个字符串
+索引（如 UVC 的 VC/VS 必须保持同名，否则装配会返回 `INVALID_ARG`），空串表示
+没有接口名。内置 handler 的 `make_interface` 带有默认名字，要自定义直接在导出
+前改接口模型，或用 builder：
 
 ```cpp
-class MyHidHandler : public KeyboardHandler {
-public:
-    using KeyboardHandler::KeyboardHandler;
+// 直接改接口模型（接口对象地址已稳定之后）
+interfaces[0].interface_string = L"我的 HID 接口";
 
-    std::wstring interface_string_to_register() const override {
-        return L"我的 HID 接口";
-    }
-};
+// 或使用 VirtualDeviceBuilder：按最终 bInterfaceNumber 指定，空串清除接口名；
+// 接口号不存在时 build() 返回 INVALID_ARG
+auto result = VirtualDeviceBuilder("1-1", 0x1234, 0x5678)
+                      .add<KeyboardHandler>(0x81)
+                      .set_interface_string(0, L"我的 HID 接口")
+                      .build();
 ```
+
+不需要为改接口名继承 handler。
 
 
 所有设备都从定义描述符结构开始：
@@ -396,7 +401,7 @@ SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...
        ├─ recipient = 设备   → 内部处理（描述符、地址、配置……全部自动）
        └─ recipient = 接口/端点 → 更新 DeviceHandler 状态（alt/halt/端点表）
                                  并通知 handler（on_alt_setting / on_endpoint_halt 等）；
-                                 处理器可选的 on_standard_request 可以先接管
+                                 typed 标准请求钩子（request_get_status 等）可先接管
 ```
 
 继承 `VirtualInterfaceHandler` 后**不需要实现任何端点函数**，基类默认行为是
@@ -409,18 +414,21 @@ SET_CONFIGURATION / GET_STATUS / GET_INTERFACE / SET_INTERFACE / SET_FEATURE ...
 | `can_receive` | 总是 true |
 | `on_iso_in` / `on_iso_out` | 返回 0 长度 / 返回成功状态 0 |
 | `on_control` | STALL（类/厂商请求必须自己实现） |
-| `on_standard_request` | 返回 `nullopt`，交给 DeviceHandler 默认处理 |
+| `request_get_status` / `request_set_feature` / `request_clear_feature` | 返回 `nullopt`，交给 DeviceHandler 默认处理 |
+| `request_get_interface` / `request_set_interface` | 返回 `nullopt`，交给 DeviceHandler 默认处理 |
+| `request_endpoint_get_status` / `request_endpoint_set_feature` / `request_endpoint_clear_feature` / `request_endpoint_sync_frame` | 返回 `nullopt`，交给 DeviceHandler 默认处理 |
 | `on_connection` / `on_disconnection` | 空；设备类在这里启动/停止自己的 worker |
 | `on_endpoint_enable` / `on_endpoint_disable` / `on_endpoint_halt` | 空；用于同步类状态 |
 
 DeviceHandler 已经接管配置/alt/halt/端点表：`SET_CONFIGURATION`、`SET_INTERFACE` 和
-端点 `SET/CLEAR_FEATURE(ENDPOINT_HALT)` 的应答由 `DeviceHandler` 负责，
+端点 `SET/CLEAR_FEATURE(ENDPOINT_HALT)` 的应答默认由 `DeviceHandler` 负责，
 设备类只通过 `on_configuration` / `on_alt_setting` / `on_endpoint_halt` 收到
-状态变化通知。`request_*` 钩子仍会用于接口 recipient 的 GET_STATUS /
-SET_FEATURE / CLEAR_FEATURE 和 GET_DESCRIPTOR；`request_get_interface`、
-`request_set_interface`、`request_endpoint_get_status`、
-`request_endpoint_set_feature`、`request_endpoint_clear_feature` DeviceHandler 不再调用，
-重写它们不会生效。需要接管接口/端点级标准请求时用 `on_standard_request`。
+状态变化通知。接口/端点 recipient 的标准请求按类型分派到上表的 typed hook
+（签名统一为 `(setup, out_data, in_buffer)`，返回 `std::optional<ControlResult>`）；
+返回 `nullopt` 时走 DeviceHandler 的默认处理（GET_STATUS 回 0、按 DeviceHandler
+维护的 alt/halt 状态应答等）。GET_DESCRIPTOR 的接口/端点类描述符走
+`copy_descriptor` / `class_specific_descriptor_*`，不再有通用的 `on_standard_request`
+逃生口。
 
 **只有非标准请求（CLASS/VENDOR 类型）才需要你自己解析**——回调是
 `on_control(setup, out_data, in_buffer)`，默认 STALL。例如 HID 的
@@ -455,9 +463,13 @@ USB 设备协议是**异步**的：主机发 IN 请求时设备可能没有数�
 - `on_out` 是**同步消费**：数据只在回调期间有效，需要异步处理必须自己拷贝。
   接收不过来时重写 `can_receive(address, length)` 返回 false（表示整笔放不下），
   传输层会按 USB 2.0 §8.5.1 NAK/挂起 URB，等 `notify_out_ready()` 后再投递。
-- `on_in` / `on_out` / `on_control` **禁止阻塞**：它们运行在传输层的服务
-  ——USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程。耗时逻辑放到
-  设备自己的 worker，数据准备好后调用 `notify_in_ready`。
+- `on_in` / `on_out` / `on_control` **禁止阻塞**：它们运行在传输层的数据路径
+  （USB/IP 收包线程或调用 `notify_*` 的线程、DCD USB 任务、raw-gadget 端点 worker）。
+  耗时逻辑放到设备自己的 worker，数据准备好后调用 `notify_in_ready`。
+- **不要在持有自己的锁时调用 `notify_*`**：URB 桥路径（USB/IP、usbredir、
+  raw-gadget、loopback）会在调用线程里同步重入 `on_in` / `on_out` / `on_control`
+  并完成挂起的 URB；如果此时还持着自己的非递归锁会自锁死（示例里都是先解锁再
+  notify）。DCD 后端只置位，回调随后在 USB 任务里执行。
 - 不需要 `InChannel`、`TransferHandle`、`Session`：缓冲由传输层提供，设备类
   只在回调期间读写；完成/取消由传输层负责。
 
@@ -543,10 +555,12 @@ private:
 ```
 
 > 注意：
-> - **回调必须快速返回**：`on_in` / `on_out` / `on_control` 在传输层服务线程
->   执行（USB/IP 收包线程、DCD USB 任务或 raw-gadget 事件线程），禁止 sleep、
->   等条件变量或做长块 I/O。需要异步的协议（UAC 音频、UVC 视频）在自己的
->   worker 里生成数据，然后调用 `notify_in_ready`。
+> - **回调必须快速返回**：`on_in` / `on_out` / `on_control` 在传输层数据路径
+>   执行（USB/IP 收包线程或调用 `notify_*` 的线程、DCD USB 任务或 raw-gadget
+>   端点 worker），禁止 sleep、等条件变量或做长块 I/O。需要异步的协议（UAC
+>   音频、UVC 视频）在自己的 worker 里生成数据，然后调用 `notify_in_ready`。
+> - **不要持锁调用 `notify_*`**：URB 桥路径会同步重入回调，持自己的锁通知会
+>   自锁死；先在锁内改完状态，解锁后再 notify。
 > - **缓冲只在回调期间有效**：`on_in` 的 `buffer` 和 `on_out` 的 `data` 都由
 >   传输层提供，回调返回后不能保存指针；异步处理必须自己拷贝。
 > - **断连后不得再通知**：`on_disconnection()` 返回后不能再调用
@@ -743,6 +757,51 @@ public:
 UVC 流协商等），管道模型就不够用——方法二的回调里可以精确控制每个端点的
 行为，标准请求仍由库消化。项目内所有类设备（HID / CDC ACM / UVC）都是
 方法二实现，`PipeDevice` 本身也是通过内部接口 handler 走同一套端点回调。
+
+## 用 DCD 后端跑（MCU / 无 URB 传输）
+
+设备模型本身与传输无关，同一套 handler 也可以直接交给 `dcd::DcdBackend`：
+
+```cpp
+#include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
+
+// 直接构造 DeviceHandler 即可：DCD 不用 URB 桥，不要走
+// UsbDevice::with_device_handler()（那会额外创建一个 VirtualDeviceUrbBridge）
+auto device = UsbDevice::make("1-1", 0x1234, 0x5678,
+                              {EchoInterfaceHandler::make_interface(0x81, 0x02)});
+auto core = std::make_shared<DeviceHandler>(*device);
+if (!core->bind_interface<EchoInterfaceHandler>(0) ||
+    core->setup_interface_handlers()) {
+    return 1;
+}
+
+MyDcdOps ops;            // 实现 dcd::DcdOps（init/ep_open/ep_xfer/...）
+// core、ops 的生命周期必须覆盖 DcdBackend
+usbipdcpp::dcd::DcdBackend backend(*core, ops, dcd_options);
+usbipdcpp::error_code ec = backend.start();
+if (ec) {
+    return 1;
+}
+// USB 任务：
+while (!backend.stop_requested()) {
+    if (!backend.has_pending_work()) {
+        wait_for_notify();   // DcdOptions::notify_from_isr / notify_task 唤醒
+    }
+    while (backend.poll()) {
+    }
+}
+backend.stop();          // 析构时也会自动 stop，但显式调用便于在自己的任务里清理
+```
+
+- `DcdBackend` 不拥有线程：`start()/poll()/stop()` 在同一个 USB 任务里串行调用；
+  中断里只调用 `post_*`。
+- `notify_in_ready()` 在 DCD 下只置位并调用 `DcdOptions::notify_task`，回调在
+  之后的 USB 任务 `poll()` 里执行，不会在调用线程重入（URB 桥路径会重入，见上文）。
+- 设备类通过 `DcdOps::supports_direct_memory()` 声明能否直接访问 `start_direct_*`
+  给出的内存；返回 false 时完整回退端点缓冲路径。自定义设备一般不需要实现直连。
+- `DcdBackend` 构造持有 `DeviceHandler` / `DcdOps` 的引用，两者必须比后端活得久。
 
 ## 验证
 
