@@ -26,7 +26,6 @@
 #include "usbipdcpp/device/IsoPacer.h"
 #include "usbipdcpp/device/TransferScheduler.h"
 #include "usbipdcpp/device/DeviceHandler.h"
-#include "usbipdcpp/device/EndpointTransferRouter.h"
 #include "usbipdcpp/utils/BuildConfig.h"
 #include "usbipdcpp/utils/FixedVector.h"
 
@@ -74,12 +73,11 @@ public:
     /**
      * @brief 处理一笔 URB
      * @param request URB 请求
-     * @param transfer 传输层已分配的 transfer
+     * @param transfer 传输层已分配的 transfer（所有权转移并消费）
      * @param ep 端点信息
-     * @param ec 错误码
+     * @return 会话级错误；成功提交/完成返回空
      */
-    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
-                     usbipdcpp::error_code &ec) override;
+    std::error_code receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep) override;
 
     /**
      * @brief 取消一笔挂起的 URB
@@ -90,18 +88,11 @@ public:
     CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
 
     /**
-     * @brief 建立会话
-     * @param responder 完成出口
-     * @param pacing 等时节拍来源
-     * @param ec 错误码
+     * @brief 从 DeviceHandler 的端点绑定表取操作器
+     * @param endpoint 端点地址
+     * @return 该端点绑定的操作器或内置通用操作器
      */
-    void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) override;
-
-    /**
-     * @brief 结束会话
-     * @param ec 错误码
-     */
-    void stop(error_code &ec) override;
+    TransferOperator *operator_for_endpoint(std::uint8_t endpoint) const override;
 
 private:
     /// 一笔等待设备数据的 URB
@@ -118,23 +109,21 @@ private:
         UsbEndpoint endpoint;
     };
 
+    std::error_code do_start(TransferResponder &responder, IsoPacing pacing) override;
+    std::error_code do_stop() override;
+
     static void in_ready_cb(void *context, std::uint8_t address) noexcept;
     static void out_ready_cb(void *context, std::uint8_t address) noexcept;
     static void control_ready_cb(void *context) noexcept;
-    static void endpoint_operator_cb(void *context, std::uint8_t address, TransferOperator *op) noexcept;
 
     void on_in_ready(std::uint8_t address);
     void on_out_ready(std::uint8_t address);
     void on_control_ready();
 
-    void handle_control(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep,
-                        usbipdcpp::error_code &ec);
-    void handle_in(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep,
-                   usbipdcpp::error_code &ec);
-    void handle_out(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep,
-                    usbipdcpp::error_code &ec);
-    void handle_iso(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep,
-                    usbipdcpp::error_code &ec);
+    void handle_control(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep);
+    void handle_in(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep);
+    void handle_out(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep);
+    void handle_iso(const TransferRequest &request, TransferHandle transfer, const UsbEndpoint &ep);
 
     /**
      * @brief 在节拍器服务时刻真正处理一笔等时 URB
@@ -170,12 +159,13 @@ private:
     void drain_out(std::uint8_t address);
 
     std::shared_ptr<DeviceHandler> core_;
-    EndpointTransferRouter *router_ = nullptr;
     TransferResponder *responder_ = nullptr;
     TransferScheduler iso_scheduler_;
     SoftwareIsoPacer software_iso_pacer_;
     HardwareIsoPacer hardware_iso_pacer_;
     IsoPacer *iso_pacer_ = &software_iso_pacer_;
+    /// 递归锁：设备类在 on_in/on_out 里调 notify_* / report_endpoint_stall 时
+    /// 会在同一线程重入本桥（见 VirtualInterfaceHandler 的线程约定）
     std::recursive_mutex mutex_;
     /// 每端点挂起 IN URB 的上限：零堆构建来自 config::in_requests_per_endpoint
     static constexpr std::size_t in_parked_capacity =

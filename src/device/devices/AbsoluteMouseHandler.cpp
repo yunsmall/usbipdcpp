@@ -32,6 +32,7 @@ UsbInterface AbsoluteMouseHandler::make_interface(std::uint8_t in_ep) {
                                 .max_packet_size = 8,
                                 .interval = 1},
             }},
+            .interface_string = L"Usbipdcpp Absolute Mouse",
     };
 }
 

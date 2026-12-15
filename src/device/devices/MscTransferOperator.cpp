@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "usbipdcpp/core/transfer/TransferTypes.h"
+#include "usbipdcpp/device/EndpointTypes.h"
 #include "usbipdcpp/device/storage_backends/StorageBackend.h"
 #include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 
@@ -36,7 +37,14 @@ void *MscTransferOperator::alloc_transfer_handle(const TransferRequest &request,
 
 void MscTransferOperator::free_transfer_handle(void *handle) {
     auto *trx = Transfer::from_handle(handle);
+    const auto complete = trx->direct_in_complete;
+    auto *context = trx->direct_in_complete_context;
+    const auto length = trx->direct_in_complete_length;
     trx->reset();
+    // 先通知设备类再回收槽位：回调里可能触发同一操作器的新传输分配
+    if (complete != nullptr) {
+        complete(context, length, 0);
+    }
     if (!pool_.free(trx)) {
         delete trx;
     }
@@ -99,15 +107,24 @@ bool MscTransferOperator::receive_direct(void *handle, DirectTransferIo io, std:
     if (!handler_->start_direct_out(trx->endpoint, length, sink)) {
         return false;
     }
+    // start_direct_out 成功即由本层负责 complete 恰好一次：不能用这块内存时
+    // 必须回 NOT_CONSUMED，设备类才能保持状态并回退普通路径
+    auto not_consumed = [&sink] {
+        if (sink.complete != nullptr) {
+            sink.complete(sink.context, 0, DIRECT_IO_NOT_CONSUMED);
+        }
+    };
     // 直接接收必须把本次 URB 声明的字节全部从 socket 读走。设备类只允许
     // 收它当前命令剩余的部分，容量不足时退回普通缓冲（由设备类报超长错误），
     // 否则剩下的字节会被当成下一份 CBW/数据，协议错位
     if (sink.capacity != length) {
+        not_consumed();
         return false;
     }
 
     auto *backend = handler_->get_backend();
     if (backend == nullptr) {
+        not_consumed();
         return false;
     }
 
@@ -131,6 +148,7 @@ bool MscTransferOperator::receive_direct(void *handle, DirectTransferIo io, std:
         return true;
     }
     // 平台不支持 splice：设备类状态未推进，回退普通读取 + on_out
+    not_consumed();
     return false;
 }
 
@@ -158,6 +176,15 @@ bool MscTransferOperator::bind_direct_in(void *handle, std::span<const std::uint
     trx->actual_length = length;
     trx->file_offset = file_offset;
     return true;
+}
+
+void MscTransferOperator::set_direct_in_complete(void *handle, std::size_t length,
+                                                 void (*complete)(void *, std::size_t, std::uint32_t) noexcept,
+                                                 void *context) {
+    auto *trx = Transfer::from_handle(handle);
+    trx->direct_in_complete = complete;
+    trx->direct_in_complete_context = context;
+    trx->direct_in_complete_length = length;
 }
 
 bool MscTransferOperator::direct_out_received(void *handle) const {

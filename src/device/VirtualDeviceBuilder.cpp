@@ -1,5 +1,6 @@
 #include "usbipdcpp/device/VirtualDeviceBuilder.h"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <system_error>
@@ -135,6 +136,12 @@ VirtualDeviceBuilder &VirtualDeviceBuilder::set_device_class(std::uint8_t class_
     return *this;
 }
 
+VirtualDeviceBuilder &VirtualDeviceBuilder::set_interface_string(std::uint8_t interface_number,
+                                                                 std::wstring name) {
+    interface_strings.emplace_back(interface_number, std::move(name));
+    return *this;
+}
+
 VirtualDeviceBuilder &VirtualDeviceBuilder::add(std::unique_ptr<VirtualFunction> function) {
     if (function) {
         functions.push_back(std::move(function));
@@ -172,6 +179,17 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
                                   configuration_value, num_configurations);
     device->assign_interface_numbers();
 
+    for (const auto &[interface_number, name]: interface_strings) {
+        auto it = std::find_if(device->interfaces.begin(), device->interfaces.end(),
+                               [interface_number](const UsbInterface &intf) {
+                                   return intf.interface_number == interface_number;
+                               });
+        if (it == device->interfaces.end()) {
+            return {nullptr, make_error_code(ErrorType::INVALID_ARG)};
+        }
+        it->interface_string = name;
+    }
+
     if (auto ec = check_endpoint_conflicts(*device)) {
         return {nullptr, ec};
     }
@@ -187,10 +205,7 @@ VirtualDeviceBuildResult VirtualDeviceBuilder::build() {
     else {
         core = device->with_device_handler<DeviceHandler>();
     }
-    auto handler = std::dynamic_pointer_cast<DeviceHandler>(core);
-    if (!handler) {
-        return {nullptr, make_error_code(ErrorType::INVALID_ARG)};
-    }
+    auto handler = core;
     if (auto ec = check_required_features(functions, *handler)) {
         return {nullptr, ec};
     }

@@ -67,7 +67,7 @@ std::size_t copy_prefix(std::span<const std::uint8_t> descriptor, std::span<std:
 // ==================== AudioControl ====================
 
 UacAudioControlHandler::UacAudioControlHandler(UsbInterface &handle_interface, UsbSpeed speed) :
-    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(handle_interface.endpoints.front().front().address),
+    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(interface_endpoint(handle_interface, 0, 0).address),
     interrupt_interval_(iso_interval(speed)) {
     build_class_descriptor();
 }
@@ -84,6 +84,7 @@ UsbInterface UacAudioControlHandler::make_interface(std::uint8_t interrupt_in_ep
                                 .max_packet_size = 2,
                                 .interval = iso_interval(speed)},
             }},
+            .interface_string = L"Usbipdcpp Audio Control",
     };
 }
 
@@ -338,7 +339,7 @@ UacAudioStreamingSourceHandler::UacAudioStreamingSourceHandler(UsbInterface &han
                                                                std::unique_ptr<AudioSource> source, UsbSpeed speed) :
     // alt 0 是零带宽设置，ISO 端点在 alt 1（UAC 1.0 §3.7.2）
     VirtualInterfaceHandler(handle_interface), source_(std::move(source)),
-    iso_in_ep_(handle_interface.endpoints[1].front().address), endpoint_interval_(iso_interval(speed)),
+    iso_in_ep_(interface_endpoint(handle_interface, 1, 0).address), endpoint_interval_(iso_interval(speed)),
     interval_us_(interval_us(speed, endpoint_interval_)) {
     // 按初始格式（采样率 × 包间隔）计算包调度参数；SET_CUR 改变采样率后
     // 由 update_packet_bytes() 重算
@@ -371,6 +372,7 @@ UsbInterface UacAudioStreamingSourceHandler::make_interface(std::uint8_t iso_in_
                                  .max_packet_size = max_packet_size,
                                  .interval = iso_interval(speed)}},
             },
+            .interface_string = L"Usbipdcpp Microphone",
     };
 }
 
@@ -659,7 +661,7 @@ UacAudioStreamingSinkHandler::UacAudioStreamingSinkHandler(UsbInterface &handle_
                                                            std::unique_ptr<AudioSink> sink, UsbSpeed speed) :
     // alt 0 是零带宽设置，ISO 端点在 alt 1（UAC 1.0 §3.7.2）
     VirtualInterfaceHandler(handle_interface), sink_(std::move(sink)),
-    iso_out_ep_(handle_interface.endpoints[1].front().address), endpoint_interval_(iso_interval(speed)) {
+    iso_out_ep_(interface_endpoint(handle_interface, 1, 0).address), endpoint_interval_(iso_interval(speed)) {
     update_format_cache();
     build_class_descriptor();
     endpoint_descriptor_.clear();
@@ -690,6 +692,7 @@ UsbInterface UacAudioStreamingSinkHandler::make_interface(std::uint8_t iso_out_e
                                  .max_packet_size = max_packet_size,
                                  .interval = iso_interval(speed)}},
             },
+            .interface_string = L"Usbipdcpp Speaker",
     };
 }
 

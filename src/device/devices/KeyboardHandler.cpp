@@ -26,6 +26,7 @@ UsbInterface KeyboardHandler::make_interface(std::uint8_t in_ep) {
                             .interval = 10,
                     },
             }},
+            .interface_string = L"Usbipdcpp Keyboard",
     };
 }
 

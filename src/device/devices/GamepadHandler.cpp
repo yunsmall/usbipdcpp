@@ -40,6 +40,7 @@ UsbInterface GamepadHandler::make_interface(std::uint8_t in_ep, std::uint8_t out
             .interface_protocol = 0x00,
             .interface_number = 0,
             .endpoints = {std::move(endpoints)},
+            .interface_string = L"Usbipdcpp Gamepad",
     };
 }
 

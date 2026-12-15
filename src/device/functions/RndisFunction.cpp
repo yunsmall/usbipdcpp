@@ -37,7 +37,7 @@ bool RndisFunction::requires_feature(DeviceFeature feature) const {
 
 std::error_code RndisFunction::configure_device_handler(DeviceHandler &handler) {
     // SubCompatibleID 为空时 rndismp 匹配失败、设备退回 usbser（见
-    // RndisMsOsDeviceHandler 注释）；这两个值必须与真实安卓 RNDIS 设备一致
+    // MsOsDescriptor 注释）；这两个值必须与真实安卓 RNDIS 设备一致
     handler.set_ms_os_descriptor(
             MsOsDescriptor{RndisCommunicationInterfaceHandler::MS_OS_COMPATIBLE_ID,
                            RndisCommunicationInterfaceHandler::MS_OS_SUB_COMPATIBLE_ID});

@@ -24,6 +24,7 @@ std::vector<UsbInterface> UvcCameraFunction::make_interfaces(UsbSpeed speed) con
                             .max_packet_size = config.vc_interrupt_max_packet,
                             .interval = config.vc_interrupt_interval,
                     }}},
+                    .interface_string = L"Usbipdcpp UVC Camera",
             },
             // VideoStreaming：alt 0 零带宽，alt 1 ISO IN 端点。
             // UVC 1.5 §3.10.1.1：同步类型必须为 Asynchronous
@@ -39,6 +40,7 @@ std::vector<UsbInterface> UvcCameraFunction::make_interfaces(UsbSpeed speed) con
                                           .max_packet_size = config.vs_max_packet,
                                           .interval = config.vs_interval,
                                   }}},
+                    .interface_string = L"Usbipdcpp UVC Camera",
             },
     };
 }

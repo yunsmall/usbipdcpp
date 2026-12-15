@@ -226,13 +226,13 @@ public:
 
     /**
      * @brief 设置发帧缓冲上限
-     * @param max_pending 条数（0 = 无限；超限丢最旧）
+     * @param max_pending 条数；0 在零堆构建恢复编译期槽数上限，普通构建不限制；超限丢最旧
      */
     void set_tx_max_pending(std::size_t max_pending);
     /**
      * @brief 设置收消息挂起上限
-     * @param max_pending 完整消息条数（0 = 无限；满了 can_receive 返回 false，
-     *        由传输层 NAK，极端竞态下丢最旧）
+     * @param max_pending 完整消息条数；0 在零堆构建恢复编译期槽数上限，普通构建不限制；
+     *        满了 can_receive 返回 false，由传输层 NAK，极端竞态下丢最旧
      */
     void set_rx_max_pending(std::size_t max_pending);
     /**

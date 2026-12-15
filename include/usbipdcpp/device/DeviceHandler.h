@@ -34,12 +34,16 @@ enum class DeviceFeature;
  *
  * 线程模型（传输层与设备类实现者都必须遵守）：
  * - bind_interface()/setup_interface_handlers() 只能在启动前单线程调用；
+ *   setup_interface_handlers() 之后不再接受绑定（端点路由表保存的是裸指针）
  * - read_in()/write_out()/read_iso_in()/write_iso_out()/control()/
  *   can_receive()/next_out_transfer_length()/start_direct_*() 由传输层的
  *   数据路径调用，本类不做内部串行化：控制/配置事务与端点启用必须由
  *   传输层串行；不同端点的数据回调可能来自不同线程（raw-gadget 每个
  *   端点一个 worker），设备类必须自己保护跨端点共享状态；
  * - DeviceHooks 的 notify_* 从这里进入传输层，传输层实现必须线程安全；
+ *   URB 桥（USB/IP、usbredir、raw-gadget、loopback）会在调用 notify_* 的
+ *   线程里同步重入设备类回调，设备类不得持自己的锁调用 notify_*；DCD 只
+ *   置位唤醒 USB 任务，回调在 USB 任务里执行
  * - bus_reset()/notify_connection() 由传输层在控制线程调用。
  */
 class USBIPDCPP_DEVICE_API DeviceHandler {
@@ -67,12 +71,12 @@ public:
      * @tparam Args 传给 T 构造函数的参数
      * @param index 接口在 handle_device.interfaces 中的下标
      * @param args 构造参数
-     * @return 创建的处理器；下标越界返回空指针
+     * @return 创建的处理器；下标越界或已调用 setup_interface_handlers() 后返回空指针
      */
     template<typename T, typename... Args>
         requires std::derived_from<T, VirtualInterfaceHandler>
     std::shared_ptr<T> bind_interface(std::size_t index, Args &&...args) {
-        if (index >= interface_handlers.size()) {
+        if (index >= interface_handlers.size() || interface_valid) {
             return {};
         }
         auto handler = std::make_shared<T>(handle_device.interfaces[index], std::forward<Args>(args)...);
@@ -103,27 +107,45 @@ public:
 
     /**
      * @brief 挂接一个已构造的接口处理器
+     *
+     * setup_interface_handlers() 之后接口路由表已建立且保存的是裸指针，
+     * 再替换 handler 会留下悬垂指针，因此拒绝；处理器携带的接口必须与
+     * handle_device.interfaces[index] 布局一致（允许同布局副本），否则描述符
+     * 与 handler 引用的对象不是同一份布局。
      * @param index 接口下标
      * @param handler 处理器（设备级 handler 持有）
+     * @return 绑定成功返回 true；下标越界、接口不匹配或已 setup 返回 false
      */
-    void bind_interface(std::size_t index, std::shared_ptr<VirtualInterfaceHandler> handler) {
-        if (index < interface_handlers.size() && handler) {
-            interface_handlers[index] = std::move(handler);
+    bool bind_interface(std::size_t index, std::shared_ptr<VirtualInterfaceHandler> handler) {
+        if (index >= interface_handlers.size() || !handler || interface_valid) {
+            return false;
         }
+        const auto &expected = handle_device.interfaces[index];
+        const auto &actual = handler->get_interface();
+        if (&actual != &expected &&
+            (actual.interface_class != expected.interface_class ||
+             actual.interface_subclass != expected.interface_subclass ||
+             actual.interface_protocol != expected.interface_protocol ||
+             actual.endpoints != expected.endpoints)) {
+            return false;
+        }
+        interface_handlers[index] = std::move(handler);
+        return true;
     }
 
     /**
      * @brief 按接口对象绑定处理器（接口必须属于本设备）
      * @param interface 接口
      * @param handler 处理器
+     * @return 绑定成功返回 true；接口不属于本设备或已 setup 返回 false
      */
-    void bind_interface(UsbInterface &interface, std::shared_ptr<VirtualInterfaceHandler> handler) {
+    bool bind_interface(UsbInterface &interface, std::shared_ptr<VirtualInterfaceHandler> handler) {
         for (std::size_t index = 0; index < handle_device.interfaces.size(); ++index) {
             if (&handle_device.interfaces[index] == &interface) {
-                bind_interface(index, std::move(handler));
-                return;
+                return bind_interface(index, std::move(handler));
             }
         }
+        return false;
     }
 
     /**
@@ -374,6 +396,29 @@ public:
     }
 
     /**
+     * @brief 取端点绑定的传输操作器
+     *
+     * EP0 或没有绑定操作器的端点使用内部通用操作器；URB 传输层按端点取
+     * leaf 操作器后直接 alloc/读写，不再维护第二张端点操作器路由表。
+     * @param address 端点地址
+     * @return 传输操作器；端点地址非法时返回通用操作器
+     */
+    [[nodiscard]] TransferOperator *endpoint_transfer_operator(std::uint8_t address) noexcept;
+
+    /**
+     * @brief 查询接口的 iInterface 字符串索引
+     *
+     * 索引在 setup_interface_handlers() 时按 UsbInterface::interface_string 分配；
+     * 同名接口复用同一个索引。
+     * @param interface_number bInterfaceNumber
+     * @return 字符串池索引（1..255）；没有接口名或接口不存在返回 0
+     */
+    [[nodiscard]] std::uint8_t interface_string_index(std::uint8_t interface_number) const noexcept {
+        const auto *handler = interface_number_handlers[interface_number];
+        return handler != nullptr ? handler->interface_string_index_ : std::uint8_t{0};
+    }
+
+    /**
      * @brief 声明设备是否支持远程唤醒（USB 2.0 §9.6.3 bmAttributes bit5）
      *
      * 配置描述符的 bmAttributes 与 DEVICE_REMOTE_WAKEUP 的 SET/CLEAR_FEATURE
@@ -398,14 +443,12 @@ public:
     /**
      * @brief 完成接口 handler 的绑定初始化
      *
-     * 对每个已绑定 handler 的接口依次：设置 device_handler、调用
-     * register_strings 把接口字符串登记进设备池、注册端点路由、调用
-     * on_setup_interface_handlers。应在设备级 handler 创建、接口 handler 通过
-     * bind_interface 绑定完成后、导出给服务器
-     * （Server::add_device）之前调用：register_strings 会写接口 handler 的 string_pool
-     * 指针，导出后再调用就与会话线程的读取构成数据竞争。复合设备的辅助函数（UAC/UVC）
-     * 会重复调用，字符串登记和端点注册都按幂等处理。
-     * 顺序是硬约束：register_strings 必须在 on_setup_interface_handlers 之前。
+     * 对每个已绑定 handler 的接口依次：设置 device_handler/字符串池、
+     * 按 UsbInterface::interface_string 登记设备字符串（同名复用索引、空串表示
+     * 无 iInterface）、注册端点路由、调用 on_setup_interface_handlers。应在设备级
+     * handler 创建、接口 handler 通过 bind_interface 绑定完成后、导出给服务器
+     * （Server::add_device）之前调用。setup 之后 bind_interface() 会被拒绝
+     * （端点路由表保存的是裸指针）；重复调用本身幂等，但只应在导出前完成。
      * 任一接口的字符串登记、端点路由注册或 on_setup_interface_handlers 失败时
      * 立即停止并原样返回该错误（不回滚已处理的接口，调用方据此中止设备导出）。
      * 接口号（bInterfaceNumber）必须唯一；重复时打 ERROR 并直接返回错误，
@@ -462,8 +505,8 @@ protected:
      * @return 处理器；端点不存在返回 nullptr
      */
     [[nodiscard]] VirtualInterfaceHandler *handler_for_endpoint(std::uint8_t ep_address) const {
-        const auto *slot = endpoint_handlers.at(ep_address);
-        return slot != nullptr ? *slot : nullptr;
+        const auto *slot = endpoint_bindings.at(ep_address);
+        return slot != nullptr ? slot->handler : nullptr;
     }
 
     /**
@@ -482,7 +525,7 @@ protected:
     virtual std::uint8_t request_get_configuration(std::uint32_t *p_status);
 
     virtual std::uint16_t request_get_status(std::uint32_t *p_status);
-    virtual void request_set_address(std::uint16_t address, std::uint32_t *status);
+    virtual void request_set_address(std::uint16_t new_address, std::uint32_t *status);
     virtual void request_set_configuration(std::uint16_t configuration_value, std::uint32_t *p_status);
     /**
      * @brief 处理 SET_DESCRIPTOR（USB 2.0 §9.4.8，可选请求）
@@ -532,17 +575,6 @@ public:
     std::size_t copy_descriptor(std::uint8_t type, std::uint8_t index, std::span<std::uint8_t> out,
                                 std::uint32_t *p_status) const;
 
-    /**
-     * @brief 按接口号（bInterfaceNumber，即控制请求的 wIndex）查找接口
-     *
-     * 复合设备的接口在 interfaces 里的排列顺序与 interface_number 不保证一致
-     * （见 UsbInterface::interface_number），wIndex 是接口号，不能拿来当数组下标，
-     * 否则接口级请求会路由到另一个接口的 handler。
-     * @param interface_number 接口号
-     * @return 对应接口；没有该编号的接口时返回 nullptr
-     */
-    UsbInterface *find_interface_by_number(std::uint16_t interface_number);
-
     std::uint8_t request_get_interface(std::uint16_t intf, std::uint32_t *p_status);
     void request_set_interface(std::uint16_t alternate_setting, std::uint16_t intf, std::uint32_t *p_status);
 
@@ -590,8 +622,6 @@ public:
      */
     [[nodiscard]] std::optional<std::size_t> copy_special_string_descriptor(
             std::uint8_t index, std::span<std::uint8_t> out) const;
-
-    virtual void set_descriptor(std::uint16_t configuration_value);
 
 public:
     /**
@@ -752,7 +782,43 @@ public:
     void notify_control_ready();
 
 private:
-    VirtualInterfaceHandler *find_interface_handler(std::uint8_t interface_number) const noexcept;
+    /// 校验接口号唯一且范围合法；装配阶段调用
+    [[nodiscard]] std::error_code validate_interface_numbers() const;
+    /// 把接口名字符串登记进设备字符串池，并写入 handler 的运行时索引
+    [[nodiscard]] std::error_code register_interface_strings(std::size_t index, const UsbInterface &intf,
+                                                             VirtualInterfaceHandler *handler);
+    /// 选择接口的传输操作器并登记接口下所有端点的路由
+    [[nodiscard]] std::error_code register_interface_endpoints(std::size_t index, const UsbInterface &intf,
+                                                               VirtualInterfaceHandler *handler);
+    /**
+     * @brief 处理标准请求
+     *
+     * 按 StandardRequest 和 recipient 路由到设备级 typed 方法或接口 handler
+     * 的类型化标准请求钩子；未支持的请求回 STALL。
+     */
+    ControlResult control_standard(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+                                   std::span<std::uint8_t> in_buffer);
+
+    /**
+     * @brief 处理类/厂商请求
+     *
+     * 接口/端点请求交给对应 handler；设备级厂商请求先询问 OS 描述符提供者，
+     * 再询问 on_device_request 钩子。
+     */
+    ControlResult control_class_or_vendor(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+                                          std::span<std::uint8_t> in_buffer, std::uint8_t type,
+                                          std::uint8_t recipient);
+
+    /**
+     * @brief 按接口号（bInterfaceNumber，即控制请求的 wIndex）查找接口
+     *
+     * 复合设备的接口在 interfaces 里的排列顺序与 interface_number 不保证一致
+     * （见 UsbInterface::interface_number），wIndex 是接口号，不能拿来当数组下标，
+     * 否则接口级请求会路由到另一个接口的 handler。
+     * @param interface_number 接口号
+     * @return 对应接口；没有该编号的接口时返回 nullptr
+     */
+    UsbInterface *find_interface_by_number(std::uint16_t interface_number);
     EndpointInfo *find_endpoint(std::uint8_t address) noexcept;
     /// 端点地址对应的接口处理器；地址未登记返回 nullptr。
     /// 端点表在 setup 阶段建好，热路径一次下标访问，不暴露给传输层
@@ -777,7 +843,7 @@ private:
         if (index == 0 || index > active_endpoint_count) {
             return nullptr;
         }
-        return endpoint_handlers.slots()[slot];
+        return endpoint_bindings.slots()[slot].handler;
     }
 
     /**
@@ -811,8 +877,15 @@ private:
     /// 接口 handler 没有提供操作器时，DeviceHandler 为每个接口创建的默认操作器。
     /// 按接口独立，避免所有端点共享一个传输池
     std::vector<std::unique_ptr<GenericTransferOperator>> default_interface_operators;
-    /// 端点地址 → 处理器（setup 阶段登记，端点热路径直接下标访问）
-    EndpointArray<VirtualInterfaceHandler *> endpoint_handlers;
+    /// 端点绑定：处理和操作器放在同一张表中，装配阶段一次写入
+    struct EndpointBinding {
+        VirtualInterfaceHandler *handler = nullptr;
+        TransferOperator *op = nullptr;
+    };
+    /// 端点地址 → 处理状态（setup 阶段登记，端点热路径直接下标访问）
+    EndpointArray<EndpointBinding> endpoint_bindings;
+    /// EP0 或未绑定端点的通用操作器
+    GenericTransferOperator control_operator;
     /// 接口号 → 处理器（标准请求按 wIndex 路由）
     std::array<VirtualInterfaceHandler *, 256> interface_number_handlers{};
 
@@ -827,8 +900,6 @@ private:
     std::array<std::uint8_t, EndpointArray<bool>::capacity> endpoint_index{};
     /// 端点 halt 状态，按 endpoint_slot 索引
     std::array<bool, EndpointArray<bool>::capacity> halted_state{};
-    /// 每个接口当前的 alt setting
-    std::array<std::uint8_t, 256> alt_setting{};
 
     std::uint8_t address = 0;
     bool interface_valid = false;

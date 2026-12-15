@@ -178,7 +178,7 @@ inline constexpr std::uint32_t DIRECT_IO_NOT_CONSUMED = 0xFFFFFFFFu;
  * @brief 端点的直接 IN 数据源
  *
  * 设备类通过 start_direct_in() 返回它，让传输层绕过中间 vector 直接发送。
- * memory 与 handle 至少有一个有效；两者都有效时传输层可自行选择更快的一条。
+ * memory 必须非空且覆盖 length 字节；传输层按连续内存发送。
  *
  * 生命周期：从 start_direct_in() 返回到 complete() 被调用期间，source 必须
  * 保持有效；complete() 恰好调用一次，成功、失败、取消都一样。
@@ -186,22 +186,20 @@ inline constexpr std::uint32_t DIRECT_IO_NOT_CONSUMED = 0xFFFFFFFFu;
 struct DirectIoSource {
     /// 连续内存源（mmap 文件或固定缓冲）
     std::span<const std::uint8_t> memory;
-    /// 平台文件/映射句柄：POSIX 是 fd，Windows 是 HANDLE；-1 表示没有
-    std::intptr_t handle = -1;
-    /// handle 内的起始偏移
+    /// 源在所属文件/存储中的起始偏移，供 sendfile/splice 直接定位；按内存指针发送的路径忽略
     std::uint64_t offset = 0;
     /// 本次最多可发送的字节数
     std::size_t length = 0;
     /**
-     * @brief 传输结束回调
+     * @brief 传输释放该内存源时的回调
      *
-     * 恰好调用一次，由数据面调用方的服务线程调用（USB/IP 等传输层是
-     * 会话线程，`DcdBackend` 是 USB 任务），不在中断上下文；回调里不得阻塞。线程可能与
-     * start_direct_in() 相同，也可能不同，设备类必须用原子量/锁保护
-     * 与业务线程共享的状态。
+     * 恰好调用一次，由传输层在不再引用 memory 时调用（`DcdBackend` 在硬件
+     * 传输完成后，URB 桥在发送完成或 transfer 释放后），不在中断上下文；回调里
+     * 不得阻塞。线程可能与 start_direct_in() 相同，也可能不同，设备类必须用
+     * 原子量/锁保护与业务线程共享的状态。
      * @param context 设备类上下文
      * @param actual 实际发送的字节数
-     * @param status 传输状态，0 表示成功
+     * @param status 传输状态，0 表示正常结束
      */
     void (*complete)(void *context, std::size_t actual, std::uint32_t status) noexcept = nullptr;
     void *context = nullptr;
@@ -210,22 +208,20 @@ struct DirectIoSource {
 /**
  * @brief 端点的直接 OUT 数据目标
  *
- * 与 DirectIoSource 对称：传输层可以把 socket/端点数据直接写进 memory 或
- * handle/offset 指向的位置，完成后调用 complete()。
+ * 与 DirectIoSource 对称：传输层把 socket/端点数据直接写进 memory，完成后
+ * 调用 complete()。offset 供 recv_direct 按文件偏移落盘使用，按内存写入的路径忽略。
  */
 struct DirectIoSink {
     /// 连续可写内存目标
     std::span<std::uint8_t> memory;
-    /// 平台文件/映射句柄：POSIX 是 fd，Windows 是 HANDLE；-1 表示没有
-    std::intptr_t handle = -1;
-    /// handle 内的起始偏移
+    /// 目标在所属文件/存储中的起始偏移，供 recv_direct 直接定位；按内存指针写入的路径忽略
     std::uint64_t offset = 0;
     /// 本次最多可接收的字节数
     std::size_t capacity = 0;
     /**
      * @brief 传输结束回调
      *
-     * 与 DirectIoSource::complete 相同：恰好一次，在数据面调用方的服务线程调用，
+     * 与 DirectIoSource::complete 相同：恰好一次，由传输层在传输结束/释放时调用，
      * 不在中断上下文，回调里不得阻塞。
      * @param context 设备类上下文
      * @param actual 实际接收的字节数

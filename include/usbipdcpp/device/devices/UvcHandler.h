@@ -54,7 +54,6 @@ public:
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
     [[nodiscard]] std::size_t copy_class_specific_endpoint_descriptor(
             const UsbEndpoint &endpoint, std::span<std::uint8_t> out) const override;
-    [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
 
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
@@ -123,7 +122,6 @@ public:
     }
 
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
-    [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
 
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                              std::span<std::uint8_t> in_buffer) override;

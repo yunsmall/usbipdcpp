@@ -17,8 +17,8 @@ usbipdcpp::UsbDevice::find_ep(std::uint8_t ep) {
     }
     else {
         for (auto &intf: interfaces) {
-            auto &cur_eps = intf.current_endpoints();
-            for (auto &endpoint: cur_eps) {
+            const auto cur_eps = intf.current_endpoints();
+            for (const auto &endpoint: cur_eps) {
                 if (endpoint.address == ep) {
                     return std::make_pair(endpoint, &intf);
                 }

@@ -43,6 +43,45 @@ TEST(TestUsbInterface, BasicInterface) {
     EXPECT_EQ(intf.current_endpoints().size(), 1);
 }
 
+TEST(TestUsbInterface, EmptyAndOutOfRangeAltFallback) {
+    UsbInterface empty{};
+    EXPECT_TRUE(empty.current_endpoints().empty());
+
+    UsbEndpoint ep{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0};
+    UsbInterface intf{};
+    intf.endpoints.push_back({ep});
+    intf.current_altsetting = 5; // 越界 alt 回退到 alt 0
+    ASSERT_EQ(intf.current_endpoints().size(), 1u);
+    EXPECT_EQ(intf.current_endpoints()[0].address, 0x81u);
+}
+
+TEST(TestUsbInterface, EqualityComparesDescriptorDefinition) {
+    UsbEndpoint ep{.address = 0x81, .attributes = 0x02, .max_packet_size = 64, .interval = 0};
+    UsbInterface base{
+            .interface_class = 0xFF,
+            .interface_subclass = 1,
+            .interface_protocol = 2,
+            .interface_number = 3,
+            .endpoints = {{ep}},
+            .interface_string = L"Name",
+    };
+    UsbInterface same = base;
+    same.current_altsetting = 1; // 运行期状态不参与比较
+    EXPECT_EQ(base, same);
+
+    UsbInterface different_number = base;
+    different_number.interface_number = 4;
+    EXPECT_NE(base, different_number);
+
+    UsbInterface different_endpoints = base;
+    different_endpoints.endpoints[0][0].max_packet_size = 512;
+    EXPECT_NE(base, different_endpoints);
+
+    UsbInterface different_string = base;
+    different_string.interface_string = L"Other";
+    EXPECT_NE(base, different_string);
+}
+
 TEST(TestUsbDevice, BasicDevice) {
 
     auto device = std::make_shared<UsbDevice>(UsbDevice{.path = "/test/device",

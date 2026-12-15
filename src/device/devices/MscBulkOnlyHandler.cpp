@@ -36,8 +36,8 @@ MscBulkOnlyHandler::MscBulkOnlyHandler(UsbInterface &handle_interface,
                                        std::unique_ptr<StorageBackend> backend, MscConfig config,
                                        bool read_only) :
     VirtualInterfaceHandler(handle_interface), backend_(std::move(backend)), transfer_operator_(this),
-    read_only_(read_only), config_(std::move(config)), in_ep_(handle_interface.endpoints.front()[0].address),
-    out_ep_(handle_interface.endpoints.front()[1].address) {
+    read_only_(read_only), config_(std::move(config)), in_ep_(interface_endpoint(handle_interface, 0, 0).address),
+    out_ep_(interface_endpoint(handle_interface, 0, 1).address) {
     if (config_.vendor.empty()) {
         // 默认设备字符串：USB 存储的 INQUIRY 厂商/型号是设备身份，
         // e2e 和已有工具按这两个值识别本库导出的 U 盘
@@ -83,6 +83,7 @@ UsbInterface MscBulkOnlyHandler::make_interface(std::uint8_t in_ep, std::uint8_t
                                 .max_packet_size = max_packet_size,
                                 .interval = 0},
             }},
+            .interface_string = L"Usbipdcpp Mass Storage",
     };
 }
 

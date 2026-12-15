@@ -39,7 +39,7 @@ public:
     /**
      * @brief 构造 ECM 通信接口
      * @param handle_interface 本处理器负责的接口（中断 IN 端点地址取自它）
-     * @param mac_address 设备 MAC 地址；register_strings 时转成 12 个大写
+     * @param mac_address 设备 MAC 地址；setup 时转成 12 个大写
      *        hex 字符的 iMACAddress（cdc_ether 主机驱动按此格式解析）
      */
     explicit EcmCommunicationInterfaceHandler(UsbInterface &handle_interface,
@@ -84,7 +84,6 @@ public:
     [[nodiscard]] std::optional<IadDesc> interface_association() const override;
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
     [[nodiscard]] std::error_code on_setup_interface_handlers() override;
-    [[nodiscard]] std::error_code register_strings(StringPool &pool) override;
 
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
@@ -124,7 +123,7 @@ private:
     std::uint8_t interrupt_in_ep_ = 0;
     std::array<std::uint8_t, 6> mac_address_{};
 
-    /// iMACAddress 的字符串索引，在 register_strings() 时从设备池分配
+    /// iMACAddress 的字符串索引，在 on_setup_interface_handlers() 时从设备池分配
     std::uint8_t mac_string_index_ = 0;
 
     EcmDataInterfaceHandler *data_handler_ = nullptr;
@@ -199,18 +198,12 @@ public:
 
     /**
      * @brief 非阻塞发一帧到主机
-     * @param data 帧数据
-     * @param size 帧长度
-     * @return 入队字节数（0 = 断连/空帧）
-     */
-    /**
-     * @brief 非阻塞发一帧到主机
      *
      * 缓冲超上限时丢最旧帧（网络数据可丢，由上层协议重传兜底），防止主机
      * 长期不读时内存无限增长。
      * @param data 帧数据
      * @param size 帧长度
-     * @return 入队字节数（0 = 断连/空帧）
+     * @return 入队字节数（0 = 断连/空帧/队列已满无法入队）
      */
     std::size_t send_frame(const std::uint8_t *data, std::size_t size);
     std::size_t send_frame(const std::vector<std::uint8_t> &frame);
@@ -235,13 +228,15 @@ public:
 
     /**
      * @brief 设置发帧缓冲上限
-     * @param max_pending 条数，0 = 不限制；超限丢最旧帧
+     * @param max_pending 条数；0 在零堆构建恢复编译期槽数上限，普通构建不限制；
+     *        超限丢最旧帧
      */
     void set_tx_max_pending(std::size_t max_pending);
 
     /**
      * @brief 设置收帧缓冲上限
-     * @param max_pending 完整帧条数，0 = 不限制；超限丢最旧帧
+     * @param max_pending 完整帧条数；0 在零堆构建恢复编译期槽数上限，普通构建不限制；
+     *        超限丢最旧帧
      */
     void set_rx_max_pending(std::size_t max_pending);
 

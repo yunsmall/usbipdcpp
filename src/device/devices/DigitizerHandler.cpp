@@ -25,6 +25,7 @@ UsbInterface DigitizerHandler::make_interface(std::uint8_t in_ep) {
                                 .max_packet_size = 6,
                                 .interval = 10},
             }},
+            .interface_string = L"Usbipdcpp Digitizer",
     };
 }
 

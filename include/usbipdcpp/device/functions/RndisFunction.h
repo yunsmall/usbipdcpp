@@ -25,8 +25,8 @@ struct RndisEndpointConfig {
 /**
  * @brief RNDIS 以太网功能（通信接口 + 数据接口，Windows 免驱）
  *
- * 要求设备级 handler 支持 MS OS 描述符（builder 默认的
- * MSOSSimpleDeviceHandler 满足），并在配置阶段写入 Windows rndismp
+ * 要求设备级 handler 支持 MS OS 描述符（builder 默认的 DeviceHandler
+ * 满足），并在配置阶段写入 Windows rndismp
  * 匹配所需的 Compatible ID "RNDIS" / "5162001"。
  * 网络后端由外部持有，生命周期必须覆盖 handler。
  */

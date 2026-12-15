@@ -78,6 +78,17 @@ public:
                                            std::uint8_t protocol = 0);
 
     /**
+     * @brief 覆盖指定接口的 iInterface 接口名
+     *
+     * 按最终 bInterfaceNumber（从 0 连续编号的接口号）匹配；空串表示没有
+     * 接口名。必须在 build() 前调用，接口号不存在时 build() 返回 INVALID_ARG。
+     * @param interface_number bInterfaceNumber
+     * @param name 接口名字符串
+     * @return 本 builder（链式调用）
+     */
+    VirtualDeviceBuilder &set_interface_string(std::uint8_t interface_number, std::wstring name);
+
+    /**
      * @brief 添加功能
      * @param function 功能对象
      * @return 本 builder（链式调用）
@@ -141,6 +152,7 @@ private:
     DeviceClassInfo device_class;
 
     std::vector<std::unique_ptr<VirtualFunction>> functions;
+    std::vector<std::pair<std::uint8_t, std::wstring>> interface_strings;
     std::function<std::shared_ptr<DeviceHandler>(UsbDevice &)> device_handler_factory;
 };
 

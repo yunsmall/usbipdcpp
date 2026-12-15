@@ -195,16 +195,6 @@ private:
     void on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                     std::span<std::uint8_t> in_buffer, ControlResult &result,
                     PipeInterfaceHandler *origin);
-    /**
-     * @brief 接口/端点标准请求
-     * @param setup Setup 包
-     * @param out_data OUT 数据阶段
-     * @param in_buffer IN 数据缓冲
-     * @return 处理结果；nullopt 表示交给 DeviceHandler 默认处理
-     */
-    [[nodiscard]] std::optional<ControlResult> on_standard_request(
-            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
-            std::span<std::uint8_t> in_buffer);
     bool can_receive(std::size_t length) const;
     void register_endpoint(std::uint8_t ep, PipeInterfaceHandler *handler);
     void unregister_endpoint(std::uint8_t ep);
@@ -281,7 +271,28 @@ public:
     [[nodiscard]] bool can_receive(std::uint8_t address, std::size_t length) const override;
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                              std::span<std::uint8_t> in_buffer) override;
-    [[nodiscard]] std::optional<ControlResult> on_standard_request(
+    [[nodiscard]] std::optional<ControlResult> request_get_status(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_set_feature(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_clear_feature(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_get_interface(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_set_interface(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_endpoint_get_status(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_endpoint_set_feature(
+            const SetupPacket &setup, std::span<const std::uint8_t> out_data,
+            std::span<std::uint8_t> in_buffer) override;
+    [[nodiscard]] std::optional<ControlResult> request_endpoint_clear_feature(
             const SetupPacket &setup, std::span<const std::uint8_t> out_data,
             std::span<std::uint8_t> in_buffer) override;
 

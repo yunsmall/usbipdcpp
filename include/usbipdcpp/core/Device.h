@@ -200,7 +200,9 @@ struct USBIPDCPP_CORE_API UsbDevice {
                device_protocol == other.device_protocol &&
                configuration_value == other.configuration_value &&
                num_configurations == other.num_configurations &&
-               interfaces == other.interfaces;
+               interfaces == other.interfaces &&
+               ep0_in == other.ep0_in &&
+               ep0_out == other.ep0_out;
     }
 };
 }

@@ -72,6 +72,8 @@ struct UsbEndpoint {
     /// USB 2.0 设备忽略该字段（USB 3.0 §9.6.7 Table 9-20）
     std::uint8_t max_burst = 0;
 
+    bool operator==(const UsbEndpoint &other) const = default;
+
 
     [[nodiscard]] Direction direction() const {
         // 高位为1则是输入

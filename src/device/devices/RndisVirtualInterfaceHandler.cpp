@@ -88,7 +88,7 @@ void write_packet_message(std::span<std::uint8_t> out, const std::uint8_t *data,
 
 RndisCommunicationInterfaceHandler::RndisCommunicationInterfaceHandler(UsbInterface &handle_interface,
                                                      std::array<std::uint8_t, 6> mac_address, UsbSpeed speed) :
-    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(handle_interface.endpoints.front().front().address),
+    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(interface_endpoint(handle_interface, 0, 0).address),
     mac_address_(mac_address) {
     switch (speed) {
         // OID_GEN_LINK_SPEED 单位 100bps；算法对齐内核 f_rndis.c 的
@@ -126,6 +126,7 @@ UsbInterface RndisCommunicationInterfaceHandler::make_interface(std::uint8_t int
                                 // 对齐内核 fs_control_intf_ep（Full speed）
                                 .interval = 32},
             }},
+            .interface_string = L"Usbipdcpp CDC RNDIS Control",
     };
 }
 
@@ -465,9 +466,9 @@ void RndisCommunicationInterfaceHandler::on_disconnection() {
 
 RndisDataInterfaceHandler::RndisDataInterfaceHandler(UsbInterface &handle_interface, NetworkBackend *backend,
                                    RndisCommunicationInterfaceHandler *comm) :
-    VirtualInterfaceHandler(handle_interface), in_ep_(handle_interface.endpoints.front()[0].address),
-    out_ep_(handle_interface.endpoints.front()[1].address),
-    max_packet_size_(handle_interface.endpoints.front()[0].max_packet_size), backend_(backend), comm_(comm) {
+    VirtualInterfaceHandler(handle_interface), in_ep_(interface_endpoint(handle_interface, 0, 0).address),
+    out_ep_(interface_endpoint(handle_interface, 0, 1).address),
+    max_packet_size_(interface_endpoint(handle_interface, 0, 0).max_packet_size), backend_(backend), comm_(comm) {
     if (backend_ != nullptr) {
         // 后端产生帧时包 RNDIS 头再经通道推给主机（通道线程安全，任意线程可调）
         backend_->set_send_to_host([this](const std::uint8_t *data, std::size_t size) {
@@ -502,6 +503,7 @@ UsbInterface RndisDataInterfaceHandler::make_interface(std::uint8_t in_ep, std::
                                 .max_packet_size = max_packet_size,
                                 .interval = 0},
             }},
+            .interface_string = L"Usbipdcpp CDC RNDIS Data",
     };
 }
 
@@ -701,7 +703,7 @@ void RndisDataInterfaceHandler::direct_in_complete(void *context, std::size_t,
 void RndisDataInterfaceHandler::direct_out_complete(void *context, std::size_t actual,
                                                     std::uint32_t status) noexcept {
     auto *self = static_cast<RndisDataInterfaceHandler *>(context);
-    if (status == DIRECT_IO_NOT_CONSUMED || status != 0) {
+    if (status != 0) {
         // 数据没有写进重组缓冲，保持原消息流状态等下一段
         return;
     }

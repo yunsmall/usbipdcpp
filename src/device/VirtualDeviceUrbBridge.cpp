@@ -26,16 +26,14 @@ namespace {
 } // namespace
 
 VirtualDeviceUrbBridge::VirtualDeviceUrbBridge(UsbDevice &device, std::shared_ptr<DeviceHandler> core) :
-    UrbExecutor(device, std::make_unique<EndpointTransferRouter>()), core_(core),
-    router_(static_cast<EndpointTransferRouter *>(transfer_operator())),
-    iso_scheduler_(static_cast<UsbSpeed>(device.speed)), software_iso_pacer_(iso_scheduler_),
-    iso_pacer_(&software_iso_pacer_) {
+    UrbExecutor(device), core_(core), iso_scheduler_(static_cast<UsbSpeed>(device.speed)),
+    software_iso_pacer_(iso_scheduler_), iso_pacer_(&software_iso_pacer_) {
     core_->set_hooks(DeviceHooks{
             .context = this,
             .in_ready = in_ready_cb,
             .out_ready = out_ready_cb,
             .control_ready = control_ready_cb,
-            .endpoint_operator = endpoint_operator_cb,
+            .needs_transfer_operators = true,
     });
 }
 
@@ -70,36 +68,31 @@ bool VirtualDeviceUrbBridge::submit_direct_in(const TransferRequest &request, Tr
     }
     // start_direct_in 成功即由传输层负责 complete：不能用这块内存时必须
     // 明确退回，设备类才能保持状态并允许普通 on_in 路径
-    if (source.memory.empty() || source.length == 0) {
+    const auto send_length = std::min({length, source.length, source.memory.size()});
+    if (send_length == 0) {
         if (source.complete != nullptr) {
             source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
         }
         return false;
     }
-    if (!op->bind_direct_in(transfer.get(), source.memory, source.offset, source.length)) {
+    if (!op->bind_direct_in(transfer.get(), source.memory, source.offset, send_length)) {
         if (source.complete != nullptr) {
             source.complete(source.context, 0, DIRECT_IO_NOT_CONSUMED);
         }
         return false;
     }
-    if (source.complete != nullptr) {
-        // 数据已经交给传输层，设备类的状态立即推进（发送失败由会话错误处理）
-        source.complete(source.context, source.length, 0);
-    }
-    op->set_actual_length(transfer.get(), source.length);
+    // complete 延迟到传输层真正不再引用 source.memory 时：由操作器在发送完成/
+    // transfer 释放后回调，避免设备类在数据还没发出时就释放缓冲或推进状态
+    op->set_direct_in_complete(transfer.get(), send_length, source.complete, source.context);
+    op->set_actual_length(transfer.get(), send_length);
     responder_->submit(
-            TransferCompletion::ok_with_transfer(request.id, static_cast<std::uint32_t>(source.length),
+            TransferCompletion::ok_with_transfer(request.id, static_cast<std::uint32_t>(send_length),
                                                  std::move(transfer)));
     return true;
 }
 
-void VirtualDeviceUrbBridge::endpoint_operator_cb(void *context, std::uint8_t address,
-                                                   TransferOperator *op) noexcept {
-    auto *self = static_cast<VirtualDeviceUrbBridge *>(context);
-    if (self->router_ != nullptr && op != nullptr) {
-        // 装配阶段调用；同一端点重复 setup 时注册同一个操作器，属于幂等操作
-        (void) self->router_->bind_endpoint_operator(address, op);
-    }
+TransferOperator *VirtualDeviceUrbBridge::operator_for_endpoint(std::uint8_t endpoint) const {
+    return core_->endpoint_transfer_operator(endpoint);
 }
 
 void VirtualDeviceUrbBridge::in_ready_cb(void *context, std::uint8_t address) noexcept {
@@ -121,8 +114,7 @@ void VirtualDeviceUrbBridge::on_control_ready() {
     }
     auto pending = std::move(*pending_control_);
     pending_control_.reset();
-    error_code ec;
-    handle_control(pending.request, std::move(pending.transfer), pending.endpoint, ec);
+    handle_control(pending.request, std::move(pending.transfer), pending.endpoint);
 }
 
 void VirtualDeviceUrbBridge::on_in_ready(std::uint8_t address) {
@@ -135,22 +127,16 @@ void VirtualDeviceUrbBridge::on_out_ready(std::uint8_t address) {
     drain_out(address);
 }
 
-void VirtualDeviceUrbBridge::start(TransferResponder &responder, IsoPacing pacing, error_code &ec) {
+std::error_code VirtualDeviceUrbBridge::do_start(TransferResponder &responder, IsoPacing pacing) {
     {
         std::lock_guard lock(mutex_);
         iso_pacer_ = pacing == IsoPacing::Software ? static_cast<IsoPacer *>(&software_iso_pacer_)
                                                    : static_cast<IsoPacer *>(&hardware_iso_pacer_);
     }
-    UrbExecutor::start(responder, pacing, ec);
-    if (ec) {
-        return;
-    }
     // 已物理移除的设备打不开：与真实后端的 open 失败保持一致，让导入按
     // “设备打不开”失败（USB/IP 回 NA），随后 release_device 会把它丢弃
     if (is_device_removed()) {
-        remove_responder();
-        ec = make_error_code(ErrorType::NO_DEVICE);
-        return;
+        return make_error_code(ErrorType::NO_DEVICE);
     }
     std::lock_guard lock(mutex_);
     responder_ = &responder;
@@ -158,53 +144,51 @@ void VirtualDeviceUrbBridge::start(TransferResponder &responder, IsoPacing pacin
     if (iso_pacer_->pacing() == IsoPacing::Software) {
         iso_pacer_->start();
     }
+    return {};
 }
 
-void VirtualDeviceUrbBridge::stop(error_code &ec) {
-    {
-        std::lock_guard lock(mutex_);
-        // 先停节拍器：它会丢弃尚未服务的 URB，之后 responder 才能安全清空
-        iso_pacer_->stop();
-        for (auto &list: in_parked_) {
-            list.clear();
-        }
-        for (auto &list: out_parked_) {
-            list.clear();
-        }
-        pending_control_.reset();
-        core_->notify_connection(false);
-        responder_ = nullptr;
+std::error_code VirtualDeviceUrbBridge::do_stop() {
+    std::lock_guard lock(mutex_);
+    // 先停节拍器：它会丢弃尚未服务的 URB，之后 responder 才能安全清空
+    iso_pacer_->stop();
+    for (auto &list: in_parked_) {
+        list.clear();
     }
-    UrbExecutor::stop(ec);
+    for (auto &list: out_parked_) {
+        list.clear();
+    }
+    pending_control_.reset();
+    core_->notify_connection(false);
+    responder_ = nullptr;
+    return {};
 }
 
-void VirtualDeviceUrbBridge::receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
-                                         usbipdcpp::error_code &ec) {
+std::error_code VirtualDeviceUrbBridge::receive_urb(const TransferRequest &request, TransferHandle transfer,
+                                                     UsbEndpoint ep) {
     std::lock_guard lock(mutex_);
     if (responder_ == nullptr) {
-        ec = std::make_error_code(std::errc::not_connected);
-        return;
+        return std::make_error_code(std::errc::not_connected);
     }
 
     if (request.is_control()) {
-        handle_control(request, std::move(transfer), ep, ec);
-        return;
+        handle_control(request, std::move(transfer), ep);
+        return {};
     }
     if (request.iso_packet_count() > 0) {
-        handle_iso(request, std::move(transfer), ep, ec);
-        return;
+        handle_iso(request, std::move(transfer), ep);
+        return {};
     }
     if (request.is_in()) {
-        handle_in(request, std::move(transfer), ep, ec);
+        handle_in(request, std::move(transfer), ep);
     }
     else {
-        handle_out(request, std::move(transfer), ep, ec);
+        handle_out(request, std::move(transfer), ep);
     }
+    return {};
 }
 
 void VirtualDeviceUrbBridge::handle_control(const TransferRequest &request, TransferHandle transfer,
-                                            const UsbEndpoint &ep, usbipdcpp::error_code &ec) {
-    (void) ec;
+                                       const UsbEndpoint &ep) {
     auto *op = transfer.get_operator();
     if (op == nullptr) {
         responder_->submit(TransferCompletion::stalled(request.id));
@@ -256,8 +240,7 @@ void VirtualDeviceUrbBridge::handle_control(const TransferRequest &request, Tran
 }
 
 void VirtualDeviceUrbBridge::handle_in(const TransferRequest &request, TransferHandle transfer,
-                                       const UsbEndpoint &ep, usbipdcpp::error_code &ec) {
-    (void) ec;
+                                       const UsbEndpoint &ep) {
     auto *op = transfer.get_operator();
     if (op == nullptr) {
         responder_->submit(TransferCompletion::stalled(request.id));
@@ -300,8 +283,7 @@ void VirtualDeviceUrbBridge::handle_in(const TransferRequest &request, TransferH
 }
 
 void VirtualDeviceUrbBridge::handle_out(const TransferRequest &request, TransferHandle transfer,
-                                        const UsbEndpoint &ep, usbipdcpp::error_code &ec) {
-    (void) ec;
+                                       const UsbEndpoint &ep) {
     auto *op = transfer.get_operator();
     if (op == nullptr) {
         responder_->submit(TransferCompletion::stalled(request.id));
@@ -353,8 +335,7 @@ void VirtualDeviceUrbBridge::handle_out(const TransferRequest &request, Transfer
 }
 
 void VirtualDeviceUrbBridge::handle_iso(const TransferRequest &request, TransferHandle transfer,
-                                        const UsbEndpoint &ep, usbipdcpp::error_code &ec) {
-    (void) ec;
+                                       const UsbEndpoint &ep) {
     auto *op = transfer.get_operator();
     if (op == nullptr) {
         responder_->submit(TransferCompletion::stalled(request.id));

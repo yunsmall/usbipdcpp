@@ -26,6 +26,7 @@ UsbInterface RelativeMouseHandler::make_interface(std::uint8_t in_ep) {
                                 .max_packet_size = 8,
                                 .interval = 10},
             }},
+            .interface_string = L"Usbipdcpp Relative Mouse",
     };
 }
 

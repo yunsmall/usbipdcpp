@@ -68,10 +68,6 @@ public:
     [[nodiscard]] std::optional<IadDesc> interface_association() const override;
     [[nodiscard]] std::size_t copy_class_specific_descriptor(std::span<std::uint8_t> out) const override;
 
-    [[nodiscard]] std::wstring interface_string_to_register() const override {
-        return L"Usbipdcpp Audio Control";
-    }
-
     InResult on_in(std::uint8_t address, std::span<std::uint8_t> buffer) override;
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
                              std::span<std::uint8_t> in_buffer) override;
@@ -184,9 +180,6 @@ public:
 
     [[nodiscard]] bool class_specific_descriptor_in_all_alts() const override {
         return true;
-    }
-    [[nodiscard]] std::wstring interface_string_to_register() const override {
-        return L"Usbipdcpp Microphone";
     }
 
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,
@@ -311,9 +304,6 @@ public:
 
     [[nodiscard]] bool class_specific_descriptor_in_all_alts() const override {
         return true;
-    }
-    [[nodiscard]] std::wstring interface_string_to_register() const override {
-        return L"Usbipdcpp Speaker";
     }
 
     ControlResult on_control(const SetupPacket &setup, std::span<const std::uint8_t> out_data,

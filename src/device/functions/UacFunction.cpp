@@ -10,19 +10,6 @@ namespace usbipdcpp::device {
 
 namespace {
 
-bool uses_high_speed_intervals(UsbSpeed speed) {
-    return speed == UsbSpeed::High || speed == UsbSpeed::Super || speed == UsbSpeed::SuperPlus;
-}
-
-/// 高速等时端点 bInterval=4 → 每 1ms 一包；全速用 1（1ms）保持同样的包节奏
-std::uint8_t iso_interval(UsbSpeed speed) {
-    return uses_high_speed_intervals(speed) ? 4 : 1;
-}
-
-std::uint8_t interrupt_interval(UsbSpeed speed) {
-    return uses_high_speed_intervals(speed) ? 4 : 1;
-}
-
 /// 按最高采样率帧向上取整预留等时包长。
 ///
 /// 包调度（对齐内核 gadget u_audio.c）为“基准包长 + 残差溢出补一帧”：溢出包
@@ -43,43 +30,6 @@ std::uint16_t iso_packet_size(const std::vector<AudioFormatInfo> &formats, std::
     const auto frames_per_ms = (static_cast<std::uint32_t>(fastest->sample_rate) + 999) / 1000;
     const auto packet = static_cast<std::size_t>(frames_per_ms) * bytes_per_sample * channels;
     return static_cast<std::uint16_t>(std::min<std::size_t>(packet, 0xFFFF));
-}
-
-std::vector<UsbInterface> make_uac_interfaces(UsbSpeed speed, std::uint16_t packet_size,
-                                              const std::uint8_t ac_interrupt_in,
-                                              const std::uint8_t as_iso_address,
-                                              const std::uint8_t as_sync_type) {
-    return {
-            // AudioControl：中断 IN 端点用于状态通知。wMaxPacketSize=2 容纳
-            // UAC1 状态字（bStatusType + bOriginator），bInterval 对齐内核
-            // gadget f_uac1.c 的 ac_int_ep_desc（高速 4 → 1ms）
-            UsbInterface{
-                    .interface_class = CC_AUDIO,
-                    .interface_subclass = SC_AUDIOCONTROL,
-                    .interface_protocol = 0x00,
-                    .endpoints = {{UsbEndpoint{
-                            .address = ac_interrupt_in,
-                            .attributes = static_cast<std::uint8_t>(EndpointAttributes::Interrupt),
-                            .max_packet_size = 2,
-                            .interval = interrupt_interval(speed),
-                    }}},
-            },
-            // AudioStreaming：alt 0 零带宽，alt 1 ISO 端点
-            UsbInterface{
-                    .interface_class = CC_AUDIO,
-                    .interface_subclass = SC_AUDIOSTREAMING,
-                    .interface_protocol = 0x00,
-                    .endpoints = {{},
-                                  {UsbEndpoint{
-                                          .address = as_iso_address,
-                                          .attributes = static_cast<std::uint8_t>(
-                                                  static_cast<std::uint8_t>(EndpointAttributes::Isochronous) |
-                                                  as_sync_type),
-                                          .max_packet_size = packet_size,
-                                          .interval = iso_interval(speed),
-                                  }}},
-            },
-    };
 }
 
 std::optional<IadDesc> uac_interface_association() {
@@ -115,8 +65,11 @@ std::vector<UsbInterface> UacMicrophoneFunction::make_interfaces(UsbSpeed speed)
     // 样本数里（USB 2.0 §5.12.4.1），不需要 feedback endpoint。feedback
     // 只用于 asynchronous sink（OUT，主机→设备）或 adaptive source（IN）；
     // 内核 f_uac1.c 同样是 Async IN + Adaptive OUT、无 feedback
-    return make_uac_interfaces(speed, iso_packet_size(formats, channels), endpoints.ac_interrupt_in,
-                               endpoints.as_iso, static_cast<std::uint8_t>(IsoSyncType::Async));
+    return {
+            UacAudioControlHandler::make_interface(endpoints.ac_interrupt_in, speed),
+            UacAudioStreamingSourceHandler::make_interface(
+                    endpoints.as_iso, iso_packet_size(formats, channels), speed),
+    };
 }
 
 std::optional<IadDesc> UacMicrophoneFunction::interface_association() const {
@@ -180,8 +133,11 @@ std::vector<UsbInterface> UacSpeakerFunction::make_interfaces(UsbSpeed speed) co
     // 与麦克风 IN 的 Async 不同（对齐 examples/mock_speaker 与内核 f_uac1.c）。
     // Adaptive sink 的速率反馈隐含在数据流里（USB 2.0 §5.12.4.1），同样
     // 不需要 feedback endpoint
-    return make_uac_interfaces(speed, iso_packet_size(formats, channels), endpoints.ac_interrupt_in,
-                               endpoints.as_iso, static_cast<std::uint8_t>(IsoSyncType::Adaptive));
+    return {
+            UacAudioControlHandler::make_interface(endpoints.ac_interrupt_in, speed),
+            UacAudioStreamingSinkHandler::make_interface(endpoints.as_iso, iso_packet_size(formats, channels),
+                                                        speed),
+    };
 }
 
 std::optional<IadDesc> UacSpeakerFunction::interface_association() const {

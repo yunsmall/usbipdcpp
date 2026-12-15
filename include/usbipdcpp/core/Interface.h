@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "usbipdcpp/core/Endpoint.h"
@@ -26,23 +28,35 @@ struct USBIPDCPP_CORE_API UsbInterface {
     /// 所有 alternate setting 的端点列表，[altsetting] = 该 alt 的端点
     std::vector<std::vector<UsbEndpoint>> endpoints;
 
-    [[nodiscard]] const std::vector<UsbEndpoint> &current_endpoints() const {
-        // 无端点接口（如纯控制接口）返回空列表，防止 endpoints[0] 越界
-        static const std::vector<UsbEndpoint> no_endpoints;
-        return endpoints.empty()
-                       ? no_endpoints
-                       : endpoints[current_altsetting < endpoints.size() ? current_altsetting : 0];
-    }
-    std::vector<UsbEndpoint> &current_endpoints() {
-        static std::vector<UsbEndpoint> no_endpoints;
-        return endpoints.empty()
-                       ? no_endpoints
-                       : endpoints[current_altsetting < endpoints.size() ? current_altsetting : 0];
+    /**
+     * @brief iInterface 字符串（接口名）
+     *
+     * 空表示没有接口名（iInterface=0）。DeviceHandler 在
+     * setup_interface_handlers() 时登记进设备字符串池；同名接口复用同一个
+     * 字符串索引（UVC VC/VS 靠相同 iInterface 归组）。必须在导出前设置。
+     */
+    std::wstring interface_string;
+
+    [[nodiscard]] std::span<const UsbEndpoint> current_endpoints() const noexcept {
+        // 无端点接口（如纯控制接口）返回空 span，防止 endpoints[0] 越界
+        if (endpoints.empty()) {
+            return {};
+        }
+        const auto index = current_altsetting < endpoints.size() ? current_altsetting : std::size_t{0};
+        return endpoints[index];
     }
 
+    /**
+     * @brief 比较设备的描述符配置（不含运行期 alt 状态）
+     *
+     * current_altsetting 是运行期状态，不参与相等比较；接口号、端点布局和
+     * iInterface 字符串都属于设备定义，必须比较。
+     */
     bool operator==(const UsbInterface &other) const {
         return interface_class == other.interface_class && interface_subclass == other.interface_subclass &&
-               interface_protocol == other.interface_protocol;
-    };
+               interface_protocol == other.interface_protocol &&
+               interface_number == other.interface_number && endpoints == other.endpoints &&
+               interface_string == other.interface_string;
+    }
 };
 } // namespace usbipdcpp

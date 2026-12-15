@@ -7,6 +7,7 @@
 #include <iterator>
 #include <type_traits>
 
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 #include "usbipdcpp/device/UsbClassConstants.h"
 
@@ -33,7 +34,7 @@ bool assign_frame(Container &container, std::span<const std::uint8_t> data) {
 EcmCommunicationInterfaceHandler::EcmCommunicationInterfaceHandler(UsbInterface &handle_interface,
                                                  std::array<std::uint8_t, 6> mac_address) :
     VirtualInterfaceHandler(handle_interface),
-    interrupt_in_ep_(handle_interface.endpoints.front().front().address), mac_address_(mac_address) {
+    interrupt_in_ep_(interface_endpoint(handle_interface, 0, 0).address), mac_address_(mac_address) {
     notifications_.set_capacity(max_pending_notifications);
 }
 
@@ -68,6 +69,26 @@ std::size_t EcmCommunicationInterfaceHandler::copy_class_specific_descriptor(std
 }
 
 std::error_code EcmCommunicationInterfaceHandler::on_setup_interface_handlers() {
+    if (mac_string_index_ == 0) {
+        char hex[13];
+        // iMACAddress 是 12 个大写 hex 字符的 Unicode 字符串，cdc_ether 主机驱动
+        // 按这个格式解析 MAC；长度和大小写都不能变
+        std::snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X", mac_address_[0], mac_address_[1],
+                      mac_address_[2], mac_address_[3], mac_address_[4], mac_address_[5]);
+        std::wstring text;
+        text.reserve(12);
+        for (char c: hex) {
+            if (c == '\0') {
+                break;
+            }
+            text.push_back(static_cast<wchar_t>(c));
+        }
+        auto index = get_string_pool().try_new_string(text);
+        if (!index) {
+            return make_error_code(ErrorType::STRING_POOL_FULL);
+        }
+        mac_string_index_ = *index;
+    }
     {
         std::lock_guard lock(mutex_);
         rebuild_class_descriptor_locked();
@@ -89,6 +110,7 @@ UsbInterface EcmCommunicationInterfaceHandler::make_interface(std::uint8_t inter
                                 // 对齐内核 ECM_STATUS_INTERVAL_MS=32ms（Full Speed）
                                 .interval = 32},
             }},
+            .interface_string = L"Usbipdcpp CDC ECM Control",
     };
 }
 
@@ -97,34 +119,6 @@ std::optional<IadDesc> EcmCommunicationInterfaceHandler::interface_association()
     // 归并成一个功能，Windows usbccgp 才能把两个接口交给同一个 cdc_ether
     // 实例；IAD 本身由 EcmFunction 装配时登记，bFirstInterface 由 DeviceHandler 回填
     return IadDesc::make(2, static_cast<std::uint8_t>(ClassCode::CDC), 0x06, 0x00);
-}
-
-std::error_code EcmCommunicationInterfaceHandler::register_strings(StringPool &pool) {
-    if (auto ec = VirtualInterfaceHandler::register_strings(pool)) {
-        return ec;
-    }
-    if (mac_string_index_ != 0) {
-        return {};
-    }
-    char hex[13];
-    // iMACAddress 是 12 个大写 hex 字符的 Unicode 字符串，cdc_ether 主机驱动
-    // 按这个格式解析 MAC；长度和大小写都不能变
-    std::snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X", mac_address_[0], mac_address_[1], mac_address_[2],
-                  mac_address_[3], mac_address_[4], mac_address_[5]);
-    std::wstring text;
-    text.reserve(12);
-    for (char c: hex) {
-        if (c == '\0') {
-            break;
-        }
-        text.push_back(static_cast<wchar_t>(c));
-    }
-    auto index = pool.try_new_string(text);
-    if (!index) {
-        return std::make_error_code(std::errc::no_buffer_space);
-    }
-    mac_string_index_ = *index;
-    return {};
 }
 
 InResult EcmCommunicationInterfaceHandler::on_in(std::uint8_t address, std::span<std::uint8_t> buffer) {
@@ -218,9 +212,9 @@ void EcmCommunicationInterfaceHandler::on_disconnection() {
 
 EcmDataInterfaceHandler::EcmDataInterfaceHandler(UsbInterface &handle_interface, NetworkBackend *backend) :
     // alt 0 是零带宽设置，bulk 端点在 alt 1
-    VirtualInterfaceHandler(handle_interface), in_ep_(handle_interface.endpoints[1][0].address),
-    out_ep_(handle_interface.endpoints[1][1].address),
-    max_packet_size_(handle_interface.endpoints[1][0].max_packet_size), backend_(backend) {
+    VirtualInterfaceHandler(handle_interface), in_ep_(interface_endpoint(handle_interface, 1, 0).address),
+    out_ep_(interface_endpoint(handle_interface, 1, 1).address),
+    max_packet_size_(interface_endpoint(handle_interface, 1, 0).max_packet_size), backend_(backend) {
     if (backend_ != nullptr) {
         backend_->set_send_to_host([this](const std::uint8_t *data, std::size_t size) {
             send_frame(data, size);
@@ -252,6 +246,7 @@ UsbInterface EcmDataInterfaceHandler::make_interface(std::uint8_t in_ep, std::ui
                                  .max_packet_size = max_packet_size,
                                  .interval = 0}},
             },
+            .interface_string = L"Usbipdcpp CDC ECM Data",
     };
 }
 
@@ -434,7 +429,7 @@ void EcmDataInterfaceHandler::direct_in_complete(void *context, std::size_t,
 void EcmDataInterfaceHandler::direct_out_complete(void *context, std::size_t actual,
                                                   std::uint32_t status) noexcept {
     auto *self = static_cast<EcmDataInterfaceHandler *>(context);
-    if (status == DIRECT_IO_NOT_CONSUMED || status != 0) {
+    if (status != 0) {
         // 数据没有写进重组缓冲，保持原有半帧状态等下一段
         return;
     }

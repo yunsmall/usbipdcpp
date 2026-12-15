@@ -8,7 +8,7 @@
 namespace usbipdcpp::device {
 
 CdcAcmCommunicationInterfaceHandler::CdcAcmCommunicationInterfaceHandler(UsbInterface &interface) :
-    VirtualInterfaceHandler(interface), interrupt_in_ep_(interface.endpoints.front().front().address) {
+    VirtualInterfaceHandler(interface), interrupt_in_ep_(interface_endpoint(interface, 0, 0).address) {
 }
 
 UsbInterface CdcAcmCommunicationInterfaceHandler::make_interface(std::uint8_t interrupt_in_ep) {
@@ -23,6 +23,7 @@ UsbInterface CdcAcmCommunicationInterfaceHandler::make_interface(std::uint8_t in
                                 .max_packet_size = 64,
                                 .interval = 16},
             }},
+            .interface_string = L"Usbipdcpp CDC ACM Control",
     };
 }
 
@@ -187,8 +188,8 @@ void CdcAcmCommunicationInterfaceHandler::send_serial_state_notification(std::ui
 }
 
 CdcAcmDataInterfaceHandler::CdcAcmDataInterfaceHandler(UsbInterface &interface) :
-    VirtualInterfaceHandler(interface), in_ep_(interface.endpoints.front()[0].address),
-    out_ep_(interface.endpoints.front()[1].address) {
+    VirtualInterfaceHandler(interface), in_ep_(interface_endpoint(interface, 0, 0).address),
+    out_ep_(interface_endpoint(interface, 0, 1).address) {
     // 动态构建在这里按初始容量分配；零堆构建容量由编译期预算决定
     tx_.set_capacity(tx_capacity_);
 }
@@ -210,6 +211,7 @@ UsbInterface CdcAcmDataInterfaceHandler::make_interface(std::uint8_t in_ep, std:
                                 .max_packet_size = max_packet_size,
                                 .interval = 0},
             }},
+            .interface_string = L"Usbipdcpp CDC ACM Data",
     };
 }
 

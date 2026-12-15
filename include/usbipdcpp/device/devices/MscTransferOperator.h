@@ -54,6 +54,9 @@ public:
                      std::error_code &ec) override;
     bool bind_direct_in(void *handle, std::span<const std::uint8_t> memory, std::uint64_t file_offset,
                         std::size_t length) override;
+    void set_direct_in_complete(void *handle, std::size_t length,
+                                void (*complete)(void *, std::size_t, std::uint32_t) noexcept,
+                                void *context) override;
     [[nodiscard]] bool direct_out_received(void *handle) const override;
     /// MSC 的 IN transfer 才能绑定外部源；OUT 走 receive_direct 的 file_offset
     [[nodiscard]] bool supports_direct_memory(void *handle) const override {
@@ -70,6 +73,10 @@ private:
         std::uint8_t endpoint = 0;
         bool is_in = false;
         bool direct_out = false;
+        /// 直连 IN 源在 transfer 释放时才通知设备类（数据由 sender 线程发送）
+        void (*direct_in_complete)(void *, std::size_t, std::uint32_t) noexcept = nullptr;
+        void *direct_in_complete_context = nullptr;
+        std::size_t direct_in_complete_length = 0;
         /// 普通路径的传输缓冲：零堆构建固定为单笔传输预算，普通构建按需增长
         ByteAccumulator<config::transfer_payload_bytes> buffer;
 
@@ -81,6 +88,9 @@ private:
             endpoint = 0;
             is_in = false;
             direct_out = false;
+            direct_in_complete = nullptr;
+            direct_in_complete_context = nullptr;
+            direct_in_complete_length = 0;
             buffer.clear();
         }
 

@@ -5,6 +5,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "usbipdcpp/core/error.h"
 #include "usbipdcpp/core/transfer/TransferTypes.h"
 
 namespace usbipdcpp::device {
@@ -32,7 +33,7 @@ void write_u16(std::span<std::uint8_t> out, std::int16_t value) {
 // ==================== VideoControl ====================
 
 UvcVideoControlHandler::UvcVideoControlHandler(UsbInterface &handle_interface) :
-    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(handle_interface.endpoints.front().front().address) {
+    VirtualInterfaceHandler(handle_interface), interrupt_in_ep_(interface_endpoint(handle_interface, 0, 0).address) {
     build_class_descriptor();
     // UVC 1.5 §3.8.2.2 Table 3-12：VC 接口的中断端点后面必须跟
     // class-specific endpoint 描述符（bLength=5、bDescriptorType=CS_ENDPOINT、
@@ -53,14 +54,16 @@ UsbInterface UvcVideoControlHandler::make_interface(std::uint8_t interrupt_in_ep
                                 .max_packet_size = max_packet_size,
                                 .interval = interval},
             }},
+            .interface_string = L"Usbipdcpp UVC Camera",
     };
 }
 
 std::optional<IadDesc> UvcVideoControlHandler::interface_association() const {
     // VC+VS 两个接口属于同一个视频功能（bInterfaceCount=2）。Windows 的
     // USBCCGP 会把 IAD 从复合设备的子 PDO 配置描述符里移除，usbvideo.sys
-    // 靠两个接口相同的 iInterface 字符串重新关联它们，因此 register_strings
-    // 时 VC/VS 必须共用同一个字符串索引
+    // 靠两个接口相同的 iInterface 字符串重新关联它们，因此 VC/VS 的
+    // UsbInterface::interface_string 默认相同，DeviceHandler 登记时会复用
+    // 同一个字符串索引
     return IadDesc::make(2, CC_VIDEO, SC_VIDEO_INTERFACE_COLLECTION);
 }
 
@@ -121,18 +124,6 @@ std::size_t UvcVideoControlHandler::copy_class_specific_endpoint_descriptor(
         return endpoint_descriptor_.size();
     }
     return 0;
-}
-
-std::error_code UvcVideoControlHandler::register_strings(StringPool &pool) {
-    // VC/VS 共用 iInterface：Windows 的 USBCCGP 移除 IAD 后，usbvideo.sys
-    // 靠相同的 iInterface 把 VC/VS 识别为同一功能。两个接口注册顺序不定，
-    // 所以两边都在登记前尝试复制对方的索引：先登记的一方分到索引，后登记的
-    // 一方复制。派生类自定义接口名时 VC/VS 必须返回相同的名字，否则先登记
-    // 的一方生效
-    if (vs_handler_ != nullptr) {
-        sync_string_interface_from(*vs_handler_);
-    }
-    return VirtualInterfaceHandler::register_strings(pool);
 }
 
 InResult UvcVideoControlHandler::on_in(std::uint8_t address, std::span<std::uint8_t> buffer) {
@@ -292,6 +283,13 @@ ControlResult UvcVideoControlHandler::on_control(const SetupPacket &setup, std::
 }
 
 std::error_code UvcVideoControlHandler::on_setup_interface_handlers() {
+    // Windows USBCCGP 移除 IAD 后靠相同的 iInterface 把 VC/VS 归成同一功能，
+    // 两侧名字不一致会导致设备管理器无法启动 usbvideo.sys
+    if (vs_handler_ != nullptr && get_interface().interface_string !=
+                                          vs_handler_->get_interface().interface_string) {
+        SPDLOG_ERROR("UVC VC/VS 接口名字符串必须一致");
+        return make_error_code(ErrorType::INVALID_ARG);
+    }
     std::lock_guard lock(mutex_);
     build_class_descriptor();
     return {};
@@ -314,7 +312,7 @@ UvcVideoStreamingHandler::UvcVideoStreamingHandler(UsbInterface &handle_interfac
     // alt 0 是零带宽设置，ISO 端点在 alt 1（UVC 1.5 §3.9.2.2）；端点地址
     // 从 streaming alt 取，不能从接口 endpoints[0] 取（那里是空的）
     VirtualInterfaceHandler(handle_interface), source_(std::move(source)),
-    iso_in_ep_(handle_interface.endpoints[1].front().address) {
+    iso_in_ep_(interface_endpoint(handle_interface, 1, 0).address) {
     // 初始 PROBE 状态：帧长取源端上限；dwMaxPayloadTransferSize 默认取 ISO
     // 端点的 wMaxPacketSize（512），不是整帧长度
     probe_data_.dwMaxVideoFrameSize = static_cast<std::uint32_t>(source_->max_frame_size());
@@ -344,6 +342,7 @@ UsbInterface UvcVideoStreamingHandler::make_interface(std::uint8_t iso_in_ep, st
                                  .max_packet_size = max_packet_size,
                                  .interval = interval}},
             },
+            .interface_string = L"Usbipdcpp UVC Camera",
     };
 }
 
@@ -521,15 +520,6 @@ std::size_t UvcVideoStreamingHandler::copy_class_specific_descriptor(std::span<s
     std::lock_guard lock(stream_mutex_);
     (void) copy_prefix(class_descriptor_, out);
     return class_descriptor_.size();
-}
-
-std::error_code UvcVideoStreamingHandler::register_strings(StringPool &pool) {
-    // 与 VC 共用 iInterface：同 UvcVideoControlHandler::register_strings 的
-    // 双向复制，自定义接口名时两边必须返回相同的名字
-    if (vc_handler_ != nullptr) {
-        sync_string_interface_from(*vc_handler_);
-    }
-    return VirtualInterfaceHandler::register_strings(pool);
 }
 
 ControlResult UvcVideoStreamingHandler::on_control(const SetupPacket &setup,
@@ -809,6 +799,11 @@ void UvcVideoStreamingHandler::notify_stop_streaming() {
 }
 
 std::error_code UvcVideoStreamingHandler::on_setup_interface_handlers() {
+    if (vc_handler_ != nullptr && get_interface().interface_string !=
+                                          vc_handler_->get_interface().interface_string) {
+        SPDLOG_ERROR("UVC VC/VS 接口名字符串必须一致");
+        return make_error_code(ErrorType::INVALID_ARG);
+    }
     std::lock_guard lock(stream_mutex_);
     build_class_descriptor();
     return {};

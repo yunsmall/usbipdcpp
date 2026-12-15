@@ -15,14 +15,21 @@ void bind_interface(py::module_ &m) {
             // bInterfaceNumber 路由，必须可写
             .def_readwrite("interface_number", &usbipdcpp::UsbInterface::interface_number)
             .def_readwrite("current_altsetting", &usbipdcpp::UsbInterface::current_altsetting)
+            .def_readwrite("interface_string", &usbipdcpp::UsbInterface::interface_string)
             .def_property_readonly("endpoints",
-                                   [](const usbipdcpp::UsbInterface &self) { return self.current_endpoints(); })
+                                   [](const usbipdcpp::UsbInterface &self) {
+                                       const auto span = self.current_endpoints();
+                                       return std::vector<usbipdcpp::UsbEndpoint>(span.begin(), span.end());
+                                   })
             .def(
                     "add_endpoint",
                     [](usbipdcpp::UsbInterface &self, const usbipdcpp::UsbEndpoint &ep) {
                         if (self.endpoints.empty())
                             self.endpoints.resize(1);
-                        self.current_endpoints().push_back(ep);
+                        const auto alt = self.current_altsetting < self.endpoints.size()
+                                                 ? static_cast<std::size_t>(self.current_altsetting)
+                                                 : std::size_t{0};
+                        self.endpoints[alt].push_back(ep);
                     },
                     py::arg("endpoint"));
 }
