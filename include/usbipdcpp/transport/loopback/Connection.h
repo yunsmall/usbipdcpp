@@ -53,9 +53,9 @@ public:
 
     /**
      * @brief 建立设备会话：调用设备 handler 的 start
-     * @param ec 设备返回的错误；失败时不进入 started 状态
+     * @return 设备返回的错误；失败时不进入 started 状态
      */
-    void start(usbipdcpp::error_code &ec);
+    usbipdcpp::error_code start();
 
     /**
      * @brief 断开设备会话并等待设备侧清理完成

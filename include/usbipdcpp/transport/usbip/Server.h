@@ -138,8 +138,7 @@ public:
  *   - 构造 / start / stop / ~Server：生命周期方法，必须在同一线程串行调用
  *   - add_device / detach_available_device / has_bound_device / get_session_count /
  *     print_bound_devices / add_observer / remove_observer：内部加锁，任意线程安全
- *   - get_available_devices / get_using_devices：不锁，调用方必须自行持有 get_devices_mutex()
- *   - get_devices_mutex：始终安全，仅返回 mutex 引用
+ *   - with_devices / with_devices_mut：内部持读/写锁后调用回调，回调不得重入 Server 加锁接口
  *   - set_before_thread_create_callback / set_after_thread_create_callback / set_connection_filter：
  *     必须在 start() 之前调用
  */
@@ -208,7 +207,7 @@ public:
 
     /**
      * @brief 判断 busid 是否已被占用（available 或用中任一存在）。内部不持锁，
-     *        供已持有 get_devices_mutex() 的调用方查重，避免反复进出锁
+     *        供已持有设备表锁的调用方（如 with_devices 回调内）查重，避免反复进出锁
      *
      * 新代码添加设备请直接用 add_device()：它在同一把锁内完成查重与添加，
      * 并在锁外负责发通知。本函数只用于调用方本就需要持锁遍历设备列表、
@@ -220,7 +219,7 @@ public:
      * @param busid 待查询的 busid
      * @return true 已被占用
      *
-     * @thread_safety 调用方必须持有 get_devices_mutex() 的读锁或写锁。
+     * @thread_safety 调用方必须持有设备表锁（如 with_devices 回调内）。
      */
     bool has_bound_device_locked(const std::string &busid) const;
 
@@ -229,8 +228,8 @@ public:
      * @param busid 待查询的 busid
      * @return true 已被占用
      *
-     * @thread_safety 内部加锁，任意线程安全。若调用方已持有
-     *                 get_devices_mutex()，改用 has_bound_device_locked
+     * @thread_safety 内部加锁，任意线程安全。若调用方已持有设备表锁
+     *                 （如 in with_devices 回调内），改用 has_bound_device_locked
      *                 （本函数会再次加锁，持锁时调用会死锁）。
      */
     bool has_bound_device(const std::string &busid);
@@ -246,33 +245,32 @@ public:
     void print_bound_devices();
 
     /**
-     * @brief 毫无线程安全性，请自行调用get_devices_mutex来获取锁
-     * @return
+     * @brief 在持锁状态下访问设备列表
      *
-     * @thread_safety 调用方必须持有 get_devices_mutex() 的读锁或写锁。
+     * 内部获取 devices_mutex 的共享锁后调用 fn(available_devices, using_devices)，
+     * 两个参数都是只读容器引用。调用方需要返回值时通过 lambda 捕获收集。
+     * @param fn 回调；在执行期间设备列表锁被持有
+     * @note devices_mutex 是非递归的；回调内不得调用会再次加锁的 Server 方法
+     *       （如 add_device / has_bound_device）；需要查重时用 has_bound_device_locked。
      */
-    [[nodiscard]] std::vector<std::shared_ptr<UsbDevice>> &get_available_devices() {
-        return available_devices;
+    template<typename F>
+    void with_devices(F &&fn) const {
+        std::shared_lock lock(devices_mutex);
+        fn(available_devices, using_devices);
     }
 
     /**
-     * @brief 毫无线程安全性，请自行调用get_devices_mutex来获取锁
-     * @return
+     * @brief 在持有写锁的状态下修改设备列表
      *
-     * @thread_safety 调用方必须持有 get_devices_mutex() 的读锁或写锁。
+     * 内部获取 devices_mutex 的独占锁后调用 fn(available_devices, using_devices)，
+     * 两个参数都是可变容器引用。应只做容器操作，不要在回调里阻塞或发通知。
+     * @param fn 回调；在执行期间设备列表锁被独占持有
+     * @note 同 with_devices，回调内不得再调用会获取 devices_mutex 的 Server 方法。
      */
-    [[nodiscard]] std::map<std::string, std::shared_ptr<UsbDevice>> &get_using_devices() {
-        return using_devices;
-    }
-
-    /**
-     * @brief 操作设备数据请调用这个函数获取锁后使用
-     * @return
-     *
-     * @thread_safety 始终安全（仅返回引用）。
-     */
-    [[nodiscard]] std::shared_mutex &get_devices_mutex() const {
-        return devices_mutex;
+    template<typename F>
+    void with_devices_mut(F &&fn) {
+        std::unique_lock lock(devices_mutex);
+        fn(available_devices, using_devices);
     }
 
     /**

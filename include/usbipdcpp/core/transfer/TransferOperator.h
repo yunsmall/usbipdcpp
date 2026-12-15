@@ -250,6 +250,27 @@ public:
     }
 
     /**
+     * @brief 安装直连 IN 数据源的完成回调（可选能力）
+     *
+     * 桥在 bind_direct_in 成功后调用。实现必须在 transfer 不再引用 source
+     * memory 时（发送完成或 transfer 被释放）调用 complete(context, length, 0)
+     * 恰好一次。默认实现立即回调（同步传输层）；会异步发送的实现（如
+     * MscTransferOperator 由 sender 线程 send_direct）应覆盖并延迟到 transfer 释放。
+     * @param handle 传输句柄
+     * @param length 本次绑定的字节数
+     * @param complete 完成回调；可能为空
+     * @param context 回调上下文
+     */
+    virtual void set_direct_in_complete(void *handle, std::size_t length,
+                                        void (*complete)(void *, std::size_t, std::uint32_t) noexcept,
+                                        void *context) {
+        (void) handle;
+        if (complete != nullptr) {
+            complete(context, length, 0);
+        }
+    }
+
+    /**
      * @brief 查询 OUT payload 是否已经由 receive_direct() 直接落位
      *
      * 直接接收不会把数据写进 transfer_buffer()，设备传输层据此跳过

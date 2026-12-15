@@ -15,25 +15,23 @@ using namespace usbipdcpp::libusb;
 
 namespace {
 void log_device_state(Server &server) {
-    std::lock_guard lock(server.get_devices_mutex());
-    auto &available = server.get_available_devices();
-    auto &using_devices = server.get_using_devices();
+    server.with_devices([](const auto &available, const auto &using_devices) {
+        std::string avail_busids;
+        for (const auto &d: available) {
+            if (!avail_busids.empty())
+                avail_busids += ", ";
+            avail_busids += d->busid;
+        }
+        std::string using_busids;
+        for (const auto &[busid, d]: using_devices) {
+            if (!using_busids.empty())
+                using_busids += ", ";
+            using_busids += busid;
+        }
 
-    std::string avail_busids;
-    for (auto &d: available) {
-        if (!avail_busids.empty())
-            avail_busids += ", ";
-        avail_busids += d->busid;
-    }
-    std::string using_busids;
-    for (auto &[busid, d]: using_devices) {
-        if (!using_busids.empty())
-            using_busids += ", ";
-        using_busids += busid;
-    }
-
-    SPDLOG_INFO("设备状态: 可用 {} 个 [{}] | 使用中 {} 个 [{}]", available.size(), avail_busids, using_devices.size(),
-                using_busids);
+        SPDLOG_INFO("设备状态: 可用 {} 个 [{}] | 使用中 {} 个 [{}]", available.size(), avail_busids,
+                    using_devices.size(), using_busids);
+    });
 }
 
 } // namespace
@@ -64,19 +62,16 @@ void LibusbServer::print_device(libusb_device *dev, bool skip_name) {
     auto busid = get_device_busid(dev);
     bool is_used = false;
     bool is_available = false;
-    {
-        std::shared_lock lock(server.get_devices_mutex());
-        auto &server_using_devices = server.get_using_devices();
-        auto &server_available_devices = server.get_available_devices();
+    server.with_devices([&](const auto &server_available_devices, const auto &server_using_devices) {
         if (server_using_devices.contains(busid)) {
             is_used = true;
         }
-        for (auto & server_available_device : server_available_devices) {
+        for (const auto &server_available_device: server_available_devices) {
             if (server_available_device->busid == busid) {
                 is_available = true;
             }
         }
-    }
+    });
     std::cout << std::format("Device name: {} ({})", device_name,
                              is_used ? "exported" : (is_available ? "available" : "unbinded"))
               << std::endl;
@@ -259,13 +254,12 @@ DeviceOperationResult LibusbServer::unbind_host_device(libusb_device *device) {
 
     // 不在可用列表：区分"正在使用"与"找不到"
     auto result = DeviceOperationResult::DeviceNotFound;
-    {
-        std::shared_lock lock(server.get_devices_mutex());
-        if (server.get_using_devices().contains(target_busid)) {
+    server.with_devices([&](const auto &, const auto &using_devices) {
+        if (using_devices.contains(target_busid)) {
             SPDLOG_WARN("正在使用的设备不支持解绑");
             result = DeviceOperationResult::DeviceInUse;
         }
-    }
+    });
     if (result == DeviceOperationResult::DeviceNotFound) {
         SPDLOG_WARN("可使用的设备中无目标设备");
     }
@@ -284,9 +278,8 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     // 先查该 fd 对应可用列表里的哪个 busid（detach_available_device 按 busid
     // 操作）。查询与摘除是两次加锁：解绑是低频操作，中间的状态变化无碍
     std::string target_busid;
-    {
-        std::shared_lock lock(server.get_devices_mutex());
-        for (const auto &dev: server.get_available_devices()) {
+    server.with_devices([&](const auto &available_devices, const auto &) {
+        for (const auto &dev: available_devices) {
             if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(dev->handler)) {
                 if (handler->wrapped_fd_ == fd) {
                     target_busid = dev->busid;
@@ -294,7 +287,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
                 }
             }
         }
-    }
+    });
 
     // 从可用列表摘除：锁内摘除 + 锁外发 on_device_released(DeviceRemoved)
     if (!target_busid.empty()) {
@@ -313,16 +306,20 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     }
 
     // 没在可用列表里找到：看是否正在使用中
-    {
-        std::shared_lock lock(server.get_devices_mutex());
-        for (const auto &entry: server.get_using_devices()) {
+    auto result = DeviceOperationResult::DeviceNotFound;
+    server.with_devices([&](const auto &, const auto &using_devices) {
+        for (const auto &entry: using_devices) {
             if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(entry.second->handler)) {
                 if (handler->wrapped_fd_ == fd) {
                     SPDLOG_WARN("设备正在使用中，不支持解绑 (fd={})", fd);
-                    return DeviceOperationResult::DeviceInUse;
+                    result = DeviceOperationResult::DeviceInUse;
+                    return;
                 }
             }
         }
+    });
+    if (result == DeviceOperationResult::DeviceInUse) {
+        return result;
     }
     SPDLOG_WARN("未找到 fd={} 的设备", fd);
     return DeviceOperationResult::DeviceNotFound;
@@ -353,13 +350,11 @@ DeviceOperationResult LibusbServer::try_remove_dead_device(const std::string &bu
     // 取 handler 与通知分两步（理由见 handle_device_left：lock 外调用
     // trigger_session_stop 的 socket 操作）
     std::shared_ptr<UrbExecutor> handler;
-    {
-        std::lock_guard lock(server.get_devices_mutex());
-        auto &server_using_devices = server.get_using_devices();
-        if (auto device = server_using_devices.find(busid); device != server_using_devices.end()) {
+    server.with_devices([&](const auto &, const auto &using_devices) {
+        if (auto device = using_devices.find(busid); device != using_devices.end()) {
             handler = device->second->handler;
         }
-    }
+    });
     if (handler && std::dynamic_pointer_cast<LibusbUrbExecutor>(handler)) {
         // 设备正在使用中：不能直接 close handle / unref device——挂起的
         // libusb 传输回调持有 handler 裸指针，erase 后 handler 引用计数归零
@@ -401,13 +396,11 @@ DeviceOperationResult LibusbServer::notify_device_removed(const std::string &bus
     // 2. 不在可用列表：若正在使用中则触发断连（通知由会话收尾的 release_device 发）。
     // 取 handler 与通知分两步（理由见 handle_device_left）
     std::shared_ptr<UrbExecutor> handler;
-    {
-        std::lock_guard lock(server.get_devices_mutex());
-        auto &using_devices = server.get_using_devices();
+    server.with_devices([&](const auto &, const auto &using_devices) {
         if (auto it = using_devices.find(busid); it != using_devices.end()) {
             handler = it->second->handler;
         }
-    }
+    });
     if (handler) {
         SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", busid);
         handler->notify_device_removed();
@@ -477,15 +470,20 @@ void LibusbServer::handle_device_arrived(libusb_device *device) {
 
     // 检查是否已绑定
     {
-        std::shared_lock lock(server.get_devices_mutex());
-        for (const auto &dev: server.get_available_devices()) {
-            if (dev->busid == busid) {
-                SPDLOG_DEBUG("设备 {} 已在已绑定列表中", busid);
-                return;
+        bool already_known = false;
+        server.with_devices([&](const auto &available_devices, const auto &using_devices) {
+            for (const auto &dev: available_devices) {
+                if (dev->busid == busid) {
+                    already_known = true;
+                    break;
+                }
             }
-        }
-        if (server.get_using_devices().contains(busid)) {
-            SPDLOG_DEBUG("设备 {} 正在使用中", busid);
+            if (!already_known && using_devices.contains(busid)) {
+                already_known = true;
+            }
+        });
+        if (already_known) {
+            SPDLOG_DEBUG("设备 {} 已在已绑定或使用中列表中", busid);
             return;
         }
     }
@@ -548,13 +546,11 @@ void LibusbServer::handle_device_left(const std::string &busid) {
     // 锁，不应与设备列表锁嵌套（同 Server 的「回调在锁外发出」约定）；shared_ptr
     // 副本保证锁外调用期间 handler 不会被释放
     std::shared_ptr<UrbExecutor> handler;
-    {
-        std::lock_guard lock(server.get_devices_mutex());
-        auto &using_devices = server.get_using_devices();
+    server.with_devices([&](const auto &, const auto &using_devices) {
         if (auto it = using_devices.find(busid); it != using_devices.end()) {
             handler = it->second->handler;
         }
-    }
+    });
     if (handler) {
         // 通过 UrbExecutor 接口通知（后端无关），同时停止会话
         SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", busid);
@@ -574,13 +570,18 @@ void LibusbServer::bind_existing_devices() {
         auto busid = get_device_busid(devs[i]);
         // 跳过已绑定或在用的设备
         {
-            std::shared_lock lock(server.get_devices_mutex());
-            bool already_known = server.get_using_devices().contains(busid);
-            if (!already_known) {
-                for (const auto &d : server.get_available_devices()) {
-                    if (d->busid == busid) { already_known = true; break; }
+            bool already_known = false;
+            server.with_devices([&](const auto &available_devices, const auto &using_devices) {
+                already_known = using_devices.contains(busid);
+                if (!already_known) {
+                    for (const auto &d: available_devices) {
+                        if (d->busid == busid) {
+                            already_known = true;
+                            break;
+                        }
+                    }
                 }
-            }
+            });
             if (already_known) continue;
         }
         libusb_ref_device(devs[i]); // bind_host_device 接管引用
@@ -673,36 +674,35 @@ void LibusbServer::stop() {
     SPDLOG_INFO("usbip服务器关闭");
 
     auto release_all_devices = [this] {
-        std::lock_guard lock(server.get_devices_mutex());
-        auto &server_using_devices = server.get_using_devices();
-        auto &server_available_devices = server.get_available_devices();
-        for (auto i = server_available_devices.begin(); i != server_available_devices.end(); ++i) {
-            if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>((*i)->handler)) {
-                if (libusb_device_handler->interfaces_claimed_) {
-                    libusb_device_handler->release_and_close_device();
-                }
-                if (libusb_device_handler->native_device_) {
-                    libusb_unref_device(libusb_device_handler->native_device_);
-                    libusb_device_handler->native_device_ = nullptr;
+        server.with_devices_mut([](auto &server_available_devices, auto &server_using_devices) {
+            for (auto i = server_available_devices.begin(); i != server_available_devices.end(); ++i) {
+                if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>((*i)->handler)) {
+                    if (libusb_device_handler->interfaces_claimed_) {
+                        libusb_device_handler->release_and_close_device();
+                    }
+                    if (libusb_device_handler->native_device_) {
+                        libusb_unref_device(libusb_device_handler->native_device_);
+                        libusb_device_handler->native_device_ = nullptr;
+                    }
                 }
             }
-        }
-        server_available_devices.clear();
+            server_available_devices.clear();
 
-        for (auto using_dev_i = server_using_devices.begin(); using_dev_i != server_using_devices.end();
-             ++using_dev_i) {
-            if (auto libusb_device_handler =
-                        std::dynamic_pointer_cast<LibusbUrbExecutor>(using_dev_i->second->handler)) {
-                if (libusb_device_handler->interfaces_claimed_) {
-                    libusb_device_handler->release_and_close_device();
-                }
-                if (libusb_device_handler->native_device_) {
-                    libusb_unref_device(libusb_device_handler->native_device_);
-                    libusb_device_handler->native_device_ = nullptr;
+            for (auto using_dev_i = server_using_devices.begin(); using_dev_i != server_using_devices.end();
+                 ++using_dev_i) {
+                if (auto libusb_device_handler =
+                            std::dynamic_pointer_cast<LibusbUrbExecutor>(using_dev_i->second->handler)) {
+                    if (libusb_device_handler->interfaces_claimed_) {
+                        libusb_device_handler->release_and_close_device();
+                    }
+                    if (libusb_device_handler->native_device_) {
+                        libusb_unref_device(libusb_device_handler->native_device_);
+                        libusb_device_handler->native_device_ = nullptr;
+                    }
                 }
             }
-        }
-        server_using_devices.clear();
+            server_using_devices.clear();
+        });
     };
     release_all_devices();
 

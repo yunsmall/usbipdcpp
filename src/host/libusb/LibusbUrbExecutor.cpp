@@ -72,39 +72,28 @@ usbipdcpp::libusb::LibusbUrbExecutor::~LibusbUrbExecutor() {
     }
 }
 
-void usbipdcpp::libusb::LibusbUrbExecutor::start(TransferResponder &current_session, IsoPacing pacing, error_code &ec) {
-    UrbExecutor::start(current_session, pacing, ec);
-
+std::error_code LibusbUrbExecutor::do_start(TransferResponder &, IsoPacing) {
     if (native_device_) {
         // 普通模式：需要打开设备
         if (!open_and_claim_device()) {
             SPDLOG_ERROR("打开设备失败");
-            // 基类的 start 已注册本 Session，失败后必须撤销注册：
-            // 残留的 session 指针指向即将析构的 Session。设备随后回 available，
-            // 下次导入时 try_moving_device_to_using 先把设备移入 using，在
-            // start 重新注册之前的窗口内若设备拔出，handle_device_left
-            // 走 using 分支调 trigger_session_stop，会通过残留指针访问已析构的
-            // Session（use-after-free）。remove_responder 使指针为 null 安全跳过
-            remove_responder();
-            ec = make_error_code(ErrorType::NO_DEVICE);
-            return;
+            return make_error_code(ErrorType::NO_DEVICE);
         }
     }
     else if (wrapped_fd_ >= 0) {
         // Android 模式：wrap fd 并声明接口
         if (!wrap_fd_and_claim_interfaces()) {
             SPDLOG_ERROR("wrap fd 失败");
-            remove_responder();
-            ec = make_error_code(ErrorType::NO_DEVICE);
-            return;
+            return make_error_code(ErrorType::NO_DEVICE);
         }
     }
 
     // 标记客户端连接
     client_disconnection = false;
+    return {};
 }
 
-void usbipdcpp::libusb::LibusbUrbExecutor::stop(error_code &ec) {
+std::error_code LibusbUrbExecutor::do_stop() {
     client_disconnection = true;
     // 不检查 is_device_removed()，因为 libusb 会在设备拔出时正确触发回调（LIBUSB_TRANSFER_NO_DEVICE）
 
@@ -146,7 +135,7 @@ void usbipdcpp::libusb::LibusbUrbExecutor::stop(error_code &ec) {
         release_and_close_device();
     }
 
-    UrbExecutor::stop(ec);
+    return {};
 }
 
 void usbipdcpp::libusb::LibusbUrbExecutor::reject_unsubmitted_transfer(std::uint32_t seqnum,
@@ -175,15 +164,15 @@ bool usbipdcpp::libusb::LibusbUrbExecutor::track_transfer_or_reject(std::uint32_
     return false;
 }
 
-void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &request, TransferHandle transfer,
-                                                        UsbEndpoint ep, usbipdcpp::error_code &ec) {
+usbipdcpp::error_code usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &request,
+                                                                                   TransferHandle transfer,
+                                                                                   UsbEndpoint ep) {
 
     if (is_device_removed()) [[unlikely]] {
         // 设备已被物理移除，之后的提交没有意义：返回 NO_DEVICE 让会话停止。
         // 这里只结束会话，设备已经从可用列表摘除（由 Server::release_device
         // 按 is_device_removed() 丢弃）
-        ec = make_error_code(ErrorType::NO_DEVICE);
-        return;
+        return make_error_code(ErrorType::NO_DEVICE);
     }
 
     auto seqnum = request.id;
@@ -219,7 +208,7 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
                              setup_packet.length, transfer_buffer_length);
                 // cmd 析构时 transfer 自动释放（TransferHandle RAII）
                 responder->submit(TransferCompletion::stalled(seqnum));
-                return;
+                return {};
             }
 
             auto *trx = static_cast<libusb_transfer *>(transfer.get());
@@ -243,7 +232,7 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
             masking_bogus_flags(setup_packet.is_out(), trx);
 
             if (!track_transfer_or_reject(seqnum, callback_args)) {
-                return;
+                return {};
             }
 
             LATENCY_TRACK(*responder->latency_tracker(), seqnum, "LibusbUrbExecutor::receive_urb libusb_submit_transfer");
@@ -285,7 +274,7 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
                     if (err == LIBUSB_ERROR_NO_DEVICE) {
                         notify_device_removed();
                     }
-                    ec = make_error_code(ErrorType::NO_DEVICE);
+                    return make_error_code(ErrorType::NO_DEVICE);
                 }
                 else {
                     // 非致命策略下会话继续，必须回 EPIPE，否则这个 URB
@@ -352,14 +341,14 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
         else [[unlikely]] {
             SPDLOG_DEBUG("端口{:02x}的未知传输类型：{}", ep.address, ep.attributes);
             reject_unsubmitted_transfer(seqnum, callback_args);
-            return;
+            return {};
         }
 
         trx->flags = get_libusb_transfer_flags(transfer_flags);
         masking_bogus_flags(is_out, trx);
 
         if (!track_transfer_or_reject(seqnum, callback_args)) {
-            return;
+            return {};
         }
 
         auto err = libusb_submit_transfer(trx);
@@ -385,13 +374,14 @@ void usbipdcpp::libusb::LibusbUrbExecutor::receive_urb(const TransferRequest &re
                 if (err == LIBUSB_ERROR_NO_DEVICE) {
                     notify_device_removed();
                 }
-                ec = make_error_code(ErrorType::NO_DEVICE);
+                return make_error_code(ErrorType::NO_DEVICE);
             }
             else {
                 responder->submit(TransferCompletion::stalled(seqnum));
             }
         }
     }
+    return {};
 }
 
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <atomic>
-#include <unordered_map>
+#include <memory>
 #include <shared_mutex>
 
 #include <chrono>
@@ -24,6 +24,11 @@ class UrbExecutor;
 
 namespace usbipdcpp::usbip {
 class Server;
+
+namespace detail {
+class ResponseQueue;
+class ImportedDeviceState;
+}
 
 /**
  * @brief 一个连接创建一个 Session，生命周期自管：session 线程持有 shared_ptr
@@ -140,14 +145,6 @@ private:
      */
     void run();
 
-    // 双缓冲队列：生产者写入 write_buffer，消费者读取 read_buffer
-    // 交换时短暂加锁，大幅减少锁竞争
-    std::deque<UsbIpResponse::RetVariant> write_buffer;
-    std::deque<UsbIpResponse::RetVariant> read_buffer;
-    mutable std::mutex swap_mutex;
-    std::condition_variable data_available_cv;
-    std::atomic_bool has_data{false};
-
     void parse_op();
 
     /**
@@ -157,21 +154,14 @@ private:
     void transfer_loop(usbipdcpp::error_code &transferring_ec);
     void receiver(usbipdcpp::error_code &receiver_ec);
     void sender(usbipdcpp::error_code &ec);
-    std::optional<UsbIpResponse::RetVariant> sender_get_data(usbipdcpp::error_code &ec);
 
-    std::atomic_bool should_immediately_stop = false;
+    // 应答队列（入队/发送双缓冲与停止唤醒）
+    std::unique_ptr<detail::ResponseQueue> response_queue_;
+    // 当前导入设备与 handler（导入阶段加锁，传输阶段单线程读取）
+    std::unique_ptr<detail::ImportedDeviceState> imported_device_;
 
     //是否在传输ret_submit的阶段
     std::atomic_bool cmd_transferring = false;
-
-    //传输过程中不允许为空，传输过程中禁止任何写入。不允许在非网络线程读，除非加锁
-    std::optional<std::string> current_import_device_id = std::nullopt;
-    //传输过程中不允许为空，传输过程中禁止任何写入。不允许在非网络线程读，除非加锁
-    std::shared_ptr<UsbDevice> current_import_device = nullptr;
-    //直接持有 handler，避免通过 device 中转
-    std::shared_ptr<UrbExecutor> current_handler = nullptr;
-    //上面变量的值的锁
-    std::shared_mutex current_import_device_data_mutex;
 
     Server &server;
     // 会话 id：由 Server 分配（原子递增，永不重复），收尾时用它从 Server

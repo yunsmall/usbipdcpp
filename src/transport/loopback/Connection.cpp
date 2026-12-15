@@ -1,5 +1,6 @@
 #include "usbipdcpp/transport/loopback/Connection.h"
 
+#include <spdlog/spdlog.h>
 #include <utility>
 
 #include "usbipdcpp/core/handler/UrbExecutor.h"
@@ -35,23 +36,20 @@ void Connection::set_completion_handler(CompletionHandler handler) {
     completion_handler_ = std::move(handler);
 }
 
-void Connection::start(usbipdcpp::error_code &ec) {
+usbipdcpp::error_code Connection::start() {
     if (started_.load(std::memory_order_acquire)) {
-        return;
+        return {};
     }
     if (!device_ || !device_->handler) {
-        ec = make_error_code(ErrorType::INVALID_ARG);
-        return;
+        return make_error_code(ErrorType::INVALID_ARG);
     }
     stop_requested_.store(false, std::memory_order_release);
-    usbipdcpp::error_code connect_ec;
     // 回环没有总线帧时钟，等时传输需要软件模拟帧节奏
-    device_->handler->start(*responder_, IsoPacing::Software, connect_ec);
-    if (connect_ec) {
-        ec = connect_ec;
-        return;
+    if (auto connect_ec = device_->handler->start(*responder_, IsoPacing::Software); connect_ec) {
+        return connect_ec;
     }
     started_.store(true, std::memory_order_release);
+    return {};
 }
 
 void Connection::stop() {
@@ -59,9 +57,10 @@ void Connection::stop() {
         return;
     }
     if (device_ && device_->handler) {
-        usbipdcpp::error_code ec;
         // stop 返回后设备保证不再提交完成（TransferResponder 契约）
-        device_->handler->stop(ec);
+        if (auto stop_ec = device_->handler->stop(); stop_ec) {
+            SPDLOG_WARN("loopback: 停止设备 handler 失败: {}", stop_ec.message());
+        }
     }
 }
 
@@ -80,11 +79,9 @@ usbipdcpp::error_code Connection::submit_urb(const TransferRequest &request,
         return {};
     }
 
-    usbipdcpp::error_code ec;
     // 回环没有硬件端点缓冲，不提供 storage；submit_urb 会把 payload 拷进
     // operator 自己的 transfer
-    device_->handler->submit_urb(request, found->first, {}, payload, false, iso_descriptors, ec);
-    return ec;
+    return device_->handler->submit_urb(request, found->first, {}, payload, false, iso_descriptors);
 }
 
 CancelResult Connection::cancel(std::uint32_t transfer_id, std::uint32_t cancel_token) {

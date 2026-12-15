@@ -600,7 +600,7 @@ usbipdcpp::usbip::UsbIpCommand::CmdVariant usbipdcpp::usbip::UsbIpCommand::get_c
             // 桥不能把它当成“描述符缺失”去按 max_packet_size 顶替
             request.iso_descriptors_provided = num_iso > 0;
 
-            auto *leaf_op = handler->transfer_operator()->get_operator_for_ep(real_ep);
+            auto *leaf_op = handler->operator_for_endpoint(real_ep);
             void *raw = leaf_op->alloc_transfer_handle(request);
             if (!raw) [[unlikely]] {
                 ec = std::make_error_code(std::errc::no_buffer_space);

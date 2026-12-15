@@ -75,10 +75,10 @@ public:
      * @brief 打开 raw-gadget、绑定 UDC、校验端点并开始服务
      *
      * 失败时撤销已建立的状态（解绑会话、关闭 fd），不留半开状态。
-     * @param ec 错误码：打开/ioctl 失败为系统错误；端点与 UDC 不匹配为
-     *        std::errc::operation_not_supported（含错误日志说明是哪个端点）
+     * @return 打开/ioctl 失败为系统错误；端点与 UDC 不匹配为
+     *         std::errc::operation_not_supported（含错误日志说明是哪个端点）
      */
-    void start(usbipdcpp::error_code &ec);
+    usbipdcpp::error_code start();
 
     /**
      * @brief 停止服务并解绑 UDC（等价拔出设备）

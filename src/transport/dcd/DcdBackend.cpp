@@ -134,7 +134,7 @@ public:
         stop();
     }
 
-    void start(usbipdcpp::error_code &ec);
+    usbipdcpp::error_code start();
     void stop();
     bool poll();
     [[nodiscard]] bool has_pending_work() const;
@@ -234,7 +234,9 @@ DcdBackend::DcdBackend(device::DeviceHandler &core, DcdOps &ops, DcdOptions opti
     impl_(std::make_unique<Impl>(core, ops, std::move(options))) {
 }
 
-DcdBackend::~DcdBackend() = default;
+DcdBackend::~DcdBackend() {
+    stop();
+}
 
 bool DcdBackend::is_started() const noexcept {
     return impl_->is_started();
@@ -256,8 +258,8 @@ bool DcdBackend::overflowed() const noexcept {
     return impl_->overflowed();
 }
 
-void DcdBackend::start(usbipdcpp::error_code &ec) {
-    impl_->start(ec);
+usbipdcpp::error_code DcdBackend::start() {
+    return impl_->start();
 }
 
 void DcdBackend::stop() {
@@ -288,16 +290,14 @@ void DcdBackend::post_unplug() {
     impl_->post_unplug();
 }
 
-void DcdBackend::Impl::start(usbipdcpp::error_code &ec) {
-    ec.clear();
+usbipdcpp::error_code DcdBackend::Impl::start() {
     if (started_.load(std::memory_order_acquire)) {
-        return;
+        return {};
     }
     // 接口没有绑定 handler 时 DeviceHandler 无效：启动直接失败，
     // 不能进入软连接后再让所有控制请求 STALL
     if (!core_.valid()) {
-        ec = std::make_error_code(std::errc::invalid_argument);
-        return;
+        return std::make_error_code(std::errc::invalid_argument);
     }
     queue_.reset();
     control_phase_ = ControlPhase::Idle;
@@ -330,12 +330,12 @@ void DcdBackend::Impl::start(usbipdcpp::error_code &ec) {
     });
 
     if (!ops_.init(static_cast<UsbSpeed>(core_.device().speed))) {
-        ec = std::make_error_code(std::errc::resource_unavailable_try_again);
-        return;
+        return std::make_error_code(std::errc::resource_unavailable_try_again);
     }
     started_.store(true, std::memory_order_release);
     core_.notify_connection(true);
     ops_.connect(true);
+    return {};
 }
 
 void DcdBackend::Impl::stop() {

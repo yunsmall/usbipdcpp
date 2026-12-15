@@ -64,13 +64,13 @@ public:
                                  const LibusbUrbExecutorConfig &config = {});
 
     ~LibusbUrbExecutor() override;
-    void start(TransferResponder &responder, IsoPacing pacing, error_code &ec) override;
-    void stop(error_code &ec) override;
     CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
 
 public:
-    void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
-                     usbipdcpp::error_code &ec) override;
+    std::error_code do_start(TransferResponder &responder, IsoPacing pacing) override;
+    std::error_code do_stop() override;
+    usbipdcpp::error_code receive_urb(const TransferRequest &request, TransferHandle transfer,
+                                      UsbEndpoint ep) override;
 
     int tweak_clear_halt_cmd(const SetupPacket &setup_packet);
     int tweak_set_interface_cmd(const SetupPacket &setup_packet);

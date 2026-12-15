@@ -44,14 +44,17 @@ public:
 
     /**
      * @brief 处理 URB 请求的统一入口
+     *
+     * transfer 的所有权随调用转移给执行器；无论成功还是返回错误，执行器都
+     * 已消费（完成、排队或释放）这笔 transfer，调用方不得再访问它。
      * @param request 传输无关的请求描述（id/端点/长度/setup/等时包数）
      * @param transfer 传输层已经分配好的 transfer；OUT 的 payload 已由传输层
      *                 写入（或通过 storage 直接落位），IN 为空等设备填充
      * @param ep 端点信息
-     * @param ec 错误码
+     * @return 会话级致命错误（如设备已移除）；成功提交/完成返回空
      */
-    virtual void receive_urb(const TransferRequest &request, TransferHandle transfer, UsbEndpoint ep,
-                             usbipdcpp::error_code &ec) = 0;
+    virtual std::error_code receive_urb(const TransferRequest &request, TransferHandle transfer,
+                                        UsbEndpoint ep) = 0;
 
     /**
      * @brief 传输层构造并提交一笔 URB
@@ -69,35 +72,65 @@ public:
      * @param payload OUT payload（IN 为空）
      * @param payload_preplaced payload 是否已经位于 storage
      * @param iso_descriptors 等时包描述符
-     * @param ec 错误码
+     * @return 提交错误；失败时 transfer 已由内部释放，调用方不再持有
      */
-    void submit_urb(const TransferRequest &request, UsbEndpoint ep, std::span<std::byte> storage,
-                    std::span<const std::byte> payload, bool payload_preplaced,
-                    std::span<const IsoPacketDescriptor> iso_descriptors, usbipdcpp::error_code &ec);
+    std::error_code submit_urb(const TransferRequest &request, UsbEndpoint ep, std::span<std::byte> storage,
+                               std::span<const std::byte> payload, bool payload_preplaced,
+                               std::span<const IsoPacketDescriptor> iso_descriptors);
 
     /**
      * @brief 建立会话
+     *
+     * 非虚入口统一负责 responder 注册与失败撤销：先注册 responder，再调用
+     * do_start()；任何失败都会自动 remove_responder()。
      * @param current_responder 本次会话的完成出口
      * @param pacing 等时节拍来源：libusb/raw-gadget 用硬件帧时钟，USB/IP/usbredir
      *               等没有帧时钟的传输用软件模拟
-     * @param ec 错误码；它是输出参数，成功时必须为空，进入时先清空调用方
-     *           可能残留的旧值
-     *
-     * 子类实现时请在函数开头调用基类版本（注册 responder）。失败回滚由
-     * 实现自行负责：返回错误前必须撤销本次调用已建立的状态（包括 responder
-     * 注册、已启动的线程/调度器、已打开的接口）。
+     * @return 错误码
      */
-    virtual void start(TransferResponder &current_responder, IsoPacing pacing, error_code &ec) {
-        (void) pacing;
-        ec.clear();
+    std::error_code start(TransferResponder &current_responder, IsoPacing pacing) {
         register_responder(current_responder);
+        if (auto ec = do_start(current_responder, pacing)) {
+            remove_responder();
+            return ec;
+        }
+        return {};
     }
 
     /**
-     * @brief 注册当前通信的应答接口（记录 responder 指针）。
+     * @brief 结束会话
      *
-     * 内部基础设施：由基类的 start() 调用；子类在 start() 后半段失败（如打开
-     * 设备失败）时必须手动调用 remove_responder() 撤销注册。
+     * 非虚入口保证无论 do_stop() 返回什么都会撤销 responder 注册。
+     * @return 错误码
+     */
+    std::error_code stop() {
+        auto ec = do_stop();
+        remove_responder();
+        return ec;
+    }
+
+protected:
+    /**
+     * @brief 子类实现会话启动
+     *
+     * 调用时 responder 已经注册；失败返回错误码，基类会自动撤销注册。
+     */
+    virtual std::error_code do_start(TransferResponder &, IsoPacing) {
+        return {};
+    }
+
+    /**
+     * @brief 子类实现会话停止
+     *
+     * 返回后基类会撤销 responder 注册，之后不得再提交完成。
+     */
+    virtual std::error_code do_stop() {
+        return {};
+    }
+
+private:
+    /**
+     * @brief 注册当前通信的应答接口（记录 responder 指针）。
      */
     void register_responder(TransferResponder &current_responder) {
         std::lock_guard lock(session_mutex_);
@@ -106,28 +139,13 @@ public:
 
     /**
      * @brief 移除已注册的 Session（清空 session 指针）。
-     *
-     * 内部基础设施：由基类的 stop() 调用，也供子类在连接建立失败时手动调用。
      */
     void remove_responder() {
         std::lock_guard lock(session_mutex_);
         responder = nullptr;
     }
 
-    /**
-     * @brief 结束会话
-     * @param ec 错误码；它是输出参数，成功时必须为空，调用方可能复用带旧值
-     *           的 ec，因此基类在这里清空
-     *
-     * 子类实现时请在函数末尾调用基类版本（撤销 responder 注册）。返回后
-     * 禁止再调用 responder。
-     */
-    virtual void stop(error_code &ec) {
-        // 子类若在停止过程中遇到非致命问题只记录日志、不设置 ec，所以在这里
-        // 清空即代表“本次停止成功”，不会覆盖子类设置的错误
-        ec.clear();
-        remove_responder();
-    }
+public:
 
     /**
      * @brief 检查设备是否已被移除
@@ -180,6 +198,18 @@ public:
      */
     TransferOperator *transfer_operator() const {
         return transfer_op_.get();
+    }
+
+    /**
+     * @brief 取端点使用的传输操作器
+     *
+     * 默认把请求交给 transfer_operator() 的路由接口；虚拟设备桥重写为直接
+     * 查询 DeviceHandler 的端点绑定表，避免维护两份端点路由状态。
+     * @param endpoint 端点地址
+     * @return 该端点对应的传输操作器
+     */
+    virtual TransferOperator *operator_for_endpoint(std::uint8_t endpoint) const {
+        return transfer_op_->get_operator_for_ep(endpoint);
     }
 
     /**

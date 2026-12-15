@@ -10,7 +10,6 @@
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/transfer/TransferResponder.h"
 #include "usbipdcpp/core/type.h"
-#include "usbipdcpp/core/handler/InterfaceHandler.h"
 
 using namespace usbipdcpp;
 
@@ -21,18 +20,16 @@ void UrbExecutor::trigger_session_stop() {
     }
 }
 
-void UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep, std::span<std::byte> storage,
-                                   std::span<const std::byte> payload, bool payload_preplaced,
-                                   std::span<const IsoPacketDescriptor> iso_descriptors,
-                                   usbipdcpp::error_code &ec) {
+std::error_code UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep,
+                                        std::span<std::byte> storage, std::span<const std::byte> payload,
+                                        bool payload_preplaced,
+                                        std::span<const IsoPacketDescriptor> iso_descriptors) {
     // 必须用端点对应的 leaf operator 分配：路由层 op 只负责把请求转到 leaf，
     // 后续的 transfer_buffer / payload_offset 等数据接口也必须在同一个 leaf 上调用
-    auto *routing_op = transfer_operator();
-    auto *op = routing_op->get_operator_for_ep(request.endpoint);
+    auto *op = operator_for_endpoint(request.endpoint);
     void *raw = op->alloc_transfer_handle(request, storage);
     if (!raw) {
-        ec = std::make_error_code(std::errc::no_buffer_space);
-        return;
+        return std::make_error_code(std::errc::no_buffer_space);
     }
     TransferHandle transfer(raw, op);
 
@@ -40,8 +37,7 @@ void UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep, std
         auto buffer = op->transfer_buffer(raw);
         const auto offset = op->payload_offset(raw, payload.size());
         if (buffer.size() < offset + payload.size()) [[unlikely]] {
-            ec = std::make_error_code(std::errc::no_buffer_space);
-            return;
+            return std::make_error_code(std::errc::no_buffer_space);
         }
         auto *dst = buffer.data() + offset;
         // 调用方（如 raw-gadget）可能已经把 payload 收进 storage 指向的端点缓冲，
@@ -59,8 +55,7 @@ void UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep, std
     // 描述符非法时整笔请求拒绝，避免传输层按错误的 offset/length 越界读写
     for (std::size_t i = 0; i < iso_descriptors.size(); ++i) {
         if (!op->set_iso_descriptor(raw, static_cast<int>(i), iso_descriptors[i])) {
-            ec = std::make_error_code(std::errc::invalid_argument);
-            return;
+            return std::make_error_code(std::errc::invalid_argument);
         }
     }
 
@@ -68,5 +63,5 @@ void UrbExecutor::submit_urb(const TransferRequest &request, UsbEndpoint ep, std
     // 桥要据此决定是否按端点最大包长推导包布局
     TransferRequest effective_request = request;
     effective_request.iso_descriptors_provided = !iso_descriptors.empty();
-    receive_urb(effective_request, std::move(transfer), ep, ec);
+    return receive_urb(effective_request, std::move(transfer), ep);
 }

@@ -6,6 +6,8 @@
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_INFO
 
 #include "usbipdcpp/transport/usbip/Session.h"
+#include "ImportedDeviceState.h"
+#include "ResponseQueue.h"
 
 #include <asio.hpp>
 #include <optional>
@@ -50,22 +52,21 @@ void usbipdcpp::usbip::Session::submit_completion(TransferCompletion &&completio
 }
 
 usbipdcpp::usbip::Session::Session(Server &server, std::uint64_t id) :
+    response_queue_(std::make_unique<detail::ResponseQueue>()),
+    imported_device_(std::make_unique<detail::ImportedDeviceState>()),
     server(server), id(id) {
 }
 
 void usbipdcpp::usbip::Session::enqueue_ret_submit(UsbIpResponse::UsbIpRetSubmit &&submit) {
-    std::lock_guard lock(swap_mutex);
-    write_buffer.emplace_back(std::move(submit));
+    response_queue_->enqueue_ret_submit(std::move(submit));
 }
 
 void usbipdcpp::usbip::Session::enqueue_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
-    std::lock_guard lock(swap_mutex);
-    write_buffer.emplace_back(std::move(unlink));
+    response_queue_->enqueue_ret_unlink(std::move(unlink));
 }
 
 void usbipdcpp::usbip::Session::wakeup_sender() {
-    has_data.store(true, std::memory_order_release);
-    data_available_cv.notify_all();
+    response_queue_->wakeup_sender();
 }
 
 void usbipdcpp::usbip::Session::submit_ret_unlink(UsbIpResponse::UsbIpRetUnlink &&unlink) {
@@ -84,11 +85,7 @@ usbipdcpp::usbip::Session::~Session() {
     // 的应答（handler 违反"断连后禁止提交"契约的异步提交、或收尾路径漏清），
     // 等到成员析构阶段才释放就会调用已析构 handler 的 free_transfer_handle。
     // 在析构体里先清空，保证释放时 handler 仍存活
-    {
-        std::lock_guard lock(swap_mutex);
-        write_buffer.clear();
-        read_buffer.clear();
-    }
+    response_queue_->clear();
     // 主线程句柄已在 run() 就地 detach 不存成员，子线程（sender）已在
     // transfer_loop 内 join 完毕，此处无需线程句柄收尾
     // 注意：不能在析构中打日志。若进程正在退出（如测试 main 返回），spdlog 的
@@ -197,38 +194,30 @@ void usbipdcpp::usbip::Session::parse_op() {
                     }
                     else {
                         if (auto using_device = server.try_moving_device_to_using(wanted_busid)) {
-                            std::lock_guard lock(current_import_device_data_mutex);
                             spdlog::info("成功将设备放入正在使用的设备中");
-                            current_import_device_id = wanted_busid;
-                            // 将当前使用的设备指向这个设备
-                            current_import_device = using_device;
-                            current_handler = using_device->handler;
+                            imported_device_->assign(wanted_busid, using_device, using_device->handler);
                             spdlog::info("成功缓存正在使用的设备");
 
                             // 在发送 OpRepImport 之前尝试打开设备。
                             // USB/IP 客户端不提供总线帧时钟，等时传输需要
                             // 设备栈按数据时长模拟帧节奏
-                            usbipdcpp::error_code open_ec;
-                            current_handler->start(*this->responder(), IsoPacing::Software, open_ec);
+                            auto open_ec = imported_device_->handler()->start(*this->responder(), IsoPacing::Software);
                             if (open_ec) {
                                 SPDLOG_ERROR("打开设备失败: {}", open_ec.message());
                                 open_device_failed = true;
                                 // 释放设备（已被物理移除的由 Server 直接丢弃）
                                 server.release_device(wanted_busid);
-                                current_import_device.reset();
-                                current_handler.reset();
-                                current_import_device_id.reset();
+                                imported_device_->reset_all();
                             }
                         }
                     }
 
                     if (!target_device_is_using && !open_device_failed) {
                         bool imported = false;
-                        {
-                            std::shared_lock lock(current_import_device_data_mutex);
-                            if (current_import_device) {
+                        imported_device_->with_shared([&](const auto &, const auto &device, const auto &) {
+                            if (device) {
                                 spdlog::info("找到目标设备，可以导入");
-                                op_rep_import = UsbIpResponse::OpRepImport::create_on_success(current_import_device);
+                                op_rep_import = UsbIpResponse::OpRepImport::create_on_success(device);
                                 cmd_transferring = true;
                                 imported = true;
                             }
@@ -237,7 +226,7 @@ void usbipdcpp::usbip::Session::parse_op() {
                                 op_rep_import = UsbIpResponse::OpRepImport::create_on_failure_with_status(
                                         static_cast<std::uint32_t>(OperationStatuType::NoDev));
                             }
-                        }
+                        });
                         if (imported) {
                             // 通知在锁外发出：回调里可以安全调用 Server 的查询接口
                             // （见 ServerObserver 注释）；当前导入的 busid 必然是
@@ -289,12 +278,12 @@ void usbipdcpp::usbip::Session::parse_op() {
                         // transfer_loop——receiver 会再次清理（current_handler
                         // 已 reset），二次清理是空指针访问
                         SPDLOG_ERROR("发送 OpRepImport 失败，断开本次连接: {}", ec.message());
-                        usbipdcpp::error_code disconnect_ec;
-                        current_handler->stop(disconnect_ec);
+                        if (auto stop_ec = imported_device_->handler()->stop(); stop_ec) {
+                            SPDLOG_WARN("USB/IP: 停止设备 handler 失败: {}", stop_ec.message());
+                        }
                         // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
-                        server.release_device(*current_import_device_id);
-                        current_import_device_id.reset();
-                        current_import_device.reset();
+                        server.release_device(*imported_device_->id());
+                        imported_device_->reset_connection();
                     }
                 }
                 else {
@@ -323,19 +312,13 @@ close_socket:
 }
 
 void usbipdcpp::usbip::Session::immediately_stop() {
-    {
-        // 置位须持 swap_mutex（理由同 receiver 收尾处注释）：sender 的
-        // 455 wait 谓词在锁内检查 should_immediately_stop，无锁置位会
-        // 造成丢失唤醒（lost wakeup）
-        std::lock_guard lock(swap_mutex);
-        if (should_immediately_stop.exchange(true)) {
-            // 幂等：只处理一次。置位即保证 socket 已由本函数处理（shutdown+cancel
-            // 打断阻塞读），无需重复操作。注意置位路径不只有本函数——receiver /
-            // sender 退出时也会置位（它们只是退出标志，不操作 socket）；真正操作
-            // socket 的只有本函数与收尾的 close_socket（socket_mutex 互斥），
-            // 不存在"置位但无人操作 socket"的路径
-            return;
-        }
+    if (!response_queue_->begin_immediate_stop()) {
+        // 幂等：只处理一次。置位即保证 socket 已由本函数处理（shutdown+cancel
+        // 打断阻塞读），无需重复操作。注意置位路径不只有本函数——receiver /
+        // sender 退出时也会置位（它们只是退出标志，不操作 socket）；真正操作
+        // socket 的只有本函数与收尾的 close_socket（socket_mutex 互斥），
+        // 不存在"置位但无人操作 socket"的路径
+        return;
     }
 
     std::error_code ignore_ec;
@@ -360,8 +343,8 @@ void usbipdcpp::usbip::Session::immediately_stop() {
         socket.shutdown(asio::ip::tcp::socket::shutdown_both, ignore_ec);
         socket.cancel(ignore_ec);
     }
-    // 唤醒 sender 线程，否则它卡在 data_available_cv.wait() 上直到 receiver 退出。
-    data_available_cv.notify_all();
+    // 唤醒 sender 线程，否则它卡在应答队列的等待上直到 receiver 退出。
+    response_queue_->notify_waiters();
     SPDLOG_INFO("成功调用shutdown");
 }
 
@@ -401,16 +384,16 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
             // 线程退出标记：唤醒 transfer_loop 的限时等待（sender 函数
             // 正常路径末尾已置位，此处为异常路径兜底，重复置位无害）
             sender_done.store(true);
-            data_available_cv.notify_all();
+            response_queue_->notify_waiters();
         });
     } catch (...) {
         SPDLOG_ERROR("sender 线程创建失败，断开本次连接");
-        usbipdcpp::error_code disconnect_ec;
-        current_handler->stop(disconnect_ec);
+        if (auto stop_ec = imported_device_->handler()->stop(); stop_ec) {
+            SPDLOG_WARN("USB/IP: 停止设备 handler 失败: {}", stop_ec.message());
+        }
         // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
-        server.release_device(*current_import_device_id);
-        current_import_device_id.reset();
-        current_import_device.reset();
+        server.release_device(*imported_device_->id());
+        imported_device_->reset_connection();
         // after 回调仍要调用（传 nullptr 表示创建失败），保证 before/after 成对
         if (server.after_thread_create_callback) {
             server.after_thread_create_callback(ThreadPurpose::SessionSender, nullptr);
@@ -438,24 +421,21 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
         // 这里补齐，否则设备滞留 using 列表（清理逻辑与 receiver 末尾
         // 一致）。不能让它逃出 transfer_loop：sender_thread 尚未 join，
         // std::thread 析构会 std::terminate 崩溃整个进程
-        usbipdcpp::error_code disconnect_ec;
         try {
-            current_handler->stop(disconnect_ec);
+            if (auto stop_ec = imported_device_->handler()->stop(); stop_ec) {
+                SPDLOG_WARN("USB/IP: 停止设备 handler 失败: {}", stop_ec.message());
+            }
         } catch (...) {
             SPDLOG_ERROR("stop 异常");
         }
-        // 补齐置位与唤醒：receiver 异常退出时正常收尾的置位+notify（572-573）
-        // 未执行，sender 还卡在 data_available_cv.wait 上，不置位不 notify
-        // 会让 transfer_loop 的限时等待超时后 join 永久卡死
-        {
-            std::lock_guard lock(swap_mutex);
-            should_immediately_stop = true;
-        }
-        data_available_cv.notify_all();
+        // 补齐置位与唤醒：receiver 异常退出时正常收尾的置位+notify未执行，
+        // sender 还卡在应答队列等待上，不置位不 notify 会让 transfer_loop
+        // 的限时等待超时后 join 永久卡死
+        response_queue_->set_stopped();
+        response_queue_->notify_waiters();
         // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
-        server.release_device(*current_import_device_id);
-        current_import_device_id.reset();
-        current_import_device.reset();
+        server.release_device(*imported_device_->id());
+        imported_device_->reset_connection();
     }
     SPDLOG_INFO("receiver退出");
 
@@ -474,12 +454,7 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
     //    post_deferred_completions 同步投递，阻塞中的写被唤醒返回。
     // 文档"Shared objects: Unsafe"是语言层面的保守表述，close 取消挂起
     // 操作是文档明确推荐的例外场景。
-    {
-        std::unique_lock lock(swap_mutex);
-        data_available_cv.wait_for(lock, std::chrono::milliseconds(100),
-                                   [this] { return sender_done.load(); });
-    }
-    if (!sender_done.load()) {
+    if (!response_queue_->wait_sender_done(sender_done, std::chrono::milliseconds(100))) {
         std::error_code ignore_ec;
         {
             std::lock_guard lock(socket_mutex);
@@ -491,8 +466,7 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
     SPDLOG_INFO("sender thread退出");
 
     // 在 handler 存活时清空队列，确保 TransferHandle 析构时 handler 仍有效
-    write_buffer.clear();
-    read_buffer.clear();
+    response_queue_->clear();
 
     if (sender_ec) {
         SPDLOG_ERROR("An error occur during sending: {}", sender_ec.message());
@@ -516,33 +490,12 @@ void usbipdcpp::usbip::Session::transfer_loop(usbipdcpp::error_code &transferrin
     cmd_transferring = false;
 }
 
-std::optional<usbipdcpp::usbip::UsbIpResponse::RetVariant> usbipdcpp::usbip::Session::sender_get_data(usbipdcpp::error_code &ec) {
-    // 如果 read_buffer 为空，尝试交换
-    if (read_buffer.empty()) [[likely]] {
-        std::unique_lock lock(swap_mutex);
-        data_available_cv.wait(
-                lock, [this]() { return has_data.load(std::memory_order_acquire) || should_immediately_stop; });
-        if (!write_buffer.empty()) {
-            read_buffer.swap(write_buffer);
-            has_data.store(false, std::memory_order_release);
-        }
-    }
-    if (!read_buffer.empty()) [[likely]] {
-        usbipdcpp::usbip::UsbIpResponse::RetVariant ret_v = std::move(read_buffer.front());
-        read_buffer.pop_front();
-        return ret_v;
-    }
-    else {
-        return std::nullopt;
-    }
-}
-
 void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     // spdlog::info("should_immediately_stop:{}", should_immediately_stop.load());
-    while (!should_immediately_stop) {
+    while (!response_queue_->is_stopped()) {
         usbipdcpp::error_code ec;
 
-        auto command = UsbIpCommand::get_cmd_from_socket(socket, current_handler.get(), ec);
+        auto command = UsbIpCommand::get_cmd_from_socket(socket, imported_device_->handler().get(), ec);
         if (ec) [[unlikely]] {
             if (ec.value() == static_cast<int>(ErrorType::SOCKET_EOF)) {
                 SPDLOG_DEBUG("连接关闭");
@@ -558,7 +511,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
             receiver_ec = ec;
             break;
         }
-        if (should_immediately_stop) [[unlikely]]
+        if (response_queue_->is_stopped()) [[unlikely]]
             break;
         std::visit(
                 [&, this](auto &&cmd) {
@@ -590,21 +543,20 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         request.iso_descriptors_provided =
                                 cmd2.number_of_packets != 0 && cmd2.number_of_packets != 0xFFFFFFFF;
 
-                        auto ep_find_ret = current_import_device->find_ep(real_ep);
+                        auto ep_find_ret = imported_device_->device()->find_ep(real_ep);
                         if (ep_find_ret.has_value()) [[likely]] {
                             auto &ep = ep_find_ret->first;
                             SPDLOG_TRACE("->端口{0:02x}", ep.address);
                             SPDLOG_TRACE("->setup数据{}", get_every_byte(cmd2.setup.to_bytes()));
 
-                            usbipdcpp::error_code ec_during_handling_urb;
                             LATENCY_TRACK(latency_tracker, cmd2.header.seqnum, "准备传入设备receive_urb");
-                            current_handler->receive_urb(request, std::move(cmd2.transfer), ep,
-                                                         ec_during_handling_urb);
-                            if (ec_during_handling_urb) [[unlikely]] {
-                                SPDLOG_ERROR("Error during handling urb : {}", ec_during_handling_urb.message());
+                            const auto handling_ec = imported_device_->handler()->receive_urb(
+                                    request, std::move(cmd2.transfer), ep);
+                            if (handling_ec) [[unlikely]] {
+                                SPDLOG_ERROR("Error during handling urb : {}", handling_ec.message());
                                 // 发生错误代表已经不能继续通信了，连接即将关闭
-                                receiver_ec = ec_during_handling_urb;
-                                should_immediately_stop = true;
+                                receiver_ec = handling_ec;
+                                response_queue_->set_stopped();
                                 return;
                             }
                         }
@@ -633,7 +585,7 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
                         //   是 RET_SUBMIT 在前。
                         // 设备/执行器只回答"能不能同步取消"；上面的应答配对和
                         // 时机全部由本传输层负责。
-                        auto cancel_result = current_handler->cancel_transfer(
+                        auto cancel_result = imported_device_->handler()->cancel_transfer(
                                 cmd2.unlink_seqnum, cmd2.header.seqnum);
                         if (cancel_result == CancelResult::Cancelled) {
                             // 同步取消成功：不会再产生完成，直接回取消应答
@@ -674,17 +626,14 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
     // "毫无预兆地断连"。libusb 主机侧的 stop 会阻塞等待全部
     // 传输回调完成（cancel 后回调必触发），期间 sender 仍可能消费队列
     // 并向已失效的 socket 发送（失败即退出），这是设计允许的
-    current_handler->stop(receiver_ec);
+    imported_device_->handler()->stop();
     // 然后再关闭发送线程，防止先关闭了但设备因还未被通知到关闭而报错。
     // 置位必须在 swap_mutex 锁内：sender 的 455 wait 谓词在锁内检查
     // should_immediately_stop，无锁置位会让 notify 落在 sender 检查谓词
     // 与挂入 cond_wait 队列之间的窗口里，唤醒丢失（lost wakeup），sender
     // 无限 wait 永久挂起
-    {
-        std::lock_guard lock(swap_mutex);
-        should_immediately_stop = true;
-    }
-    data_available_cv.notify_all();
+    response_queue_->set_stopped();
+    response_queue_->notify_waiters();
 
     /* 这里先标记为可用是可行的
      * 一是设备stop需要阻塞，把自身断连需要做的事全处理掉
@@ -692,9 +641,8 @@ void usbipdcpp::usbip::Session::receiver(usbipdcpp::error_code &receiver_ec) {
      * 因此先标记为可用再清除这两个变量的状态
      */
     // 释放设备：已被物理移除的由 Server 在锁内直接丢弃（不移回可用列表）
-    server.release_device(*current_import_device_id);
-    current_import_device_id.reset();
-    current_import_device.reset();
+    server.release_device(*imported_device_->id());
+    imported_device_->reset_connection();
     SPDLOG_TRACE("将当前导入设备的busid设为空");
 }
 
@@ -713,15 +661,15 @@ void usbipdcpp::usbip::Session::sender(usbipdcpp::error_code &ec) {
     // （Linux vhci/usbip）没有"半关闭后仍等响应"的协议流程，要么正常通信
     // 要么整体关闭连接，客户端不会因丢失响应而挂起；与内核 stub 连接错误
     // 时停止发送、丢弃未发数据的行为一致
-    while (!should_immediately_stop) {
-        auto send_data_opt = sender_get_data(ec);
-        if (ec || should_immediately_stop) [[unlikely]] {
+    while (!response_queue_->is_stopped()) {
+        auto send_data_opt = response_queue_->take_response();
+        if (response_queue_->is_stopped()) [[unlikely]] {
             break;
         }
         if (!send_data_opt.has_value()) [[unlikely]] {
             // 虚假唤醒（入队与唤醒分离后，has_data 为 true 但数据已被前一轮消费）。
             // 仅当 should_immediately_stop 时才退出，否则回去继续等。
-            if (should_immediately_stop)
+            if (response_queue_->is_stopped())
                 break;
             continue;
         }
@@ -757,7 +705,7 @@ void usbipdcpp::usbip::Session::sender(usbipdcpp::error_code &ec) {
             // Linux 一直挂着，Windows 要等约 240 秒的连接超时）。
             // shutdown + cancel 跨平台打断 receiver 的挂起同步读（见
             // immediately_stop 注释）；与收尾的 close 互斥（socket_mutex）
-            should_immediately_stop = true;
+            response_queue_->set_stopped();
             std::error_code ignore_ec;
             {
                 std::lock_guard lock(socket_mutex);
@@ -775,5 +723,5 @@ void usbipdcpp::usbip::Session::sender(usbipdcpp::error_code &ec) {
     }
     // 线程退出标记：唤醒 transfer_loop 的限时等待（见 transfer_loop 注释）
     sender_done.store(true);
-    data_available_cv.notify_all();
+    response_queue_->notify_waiters();
 }

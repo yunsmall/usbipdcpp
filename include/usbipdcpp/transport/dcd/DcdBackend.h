@@ -2,8 +2,6 @@
 
 // DCD 直连后端：端点事件直接进入 DeviceHandler，不经过 URB 桥。
 //
-// DCD 直连后端：端点事件直接进入 DeviceHandler，不经过 URB 桥。
-//
 // DcdBackend 负责控制器、控制传输状态机和端点缓冲；DcdOps 负责厂商硬件。
 // 数据面直接使用端点语义，不合成 URB、不分配 transfer。
 
@@ -27,11 +25,12 @@ namespace usbipdcpp::dcd {
 class USBIPDCPP_DCD_API DcdBackend {
 public:
     /**
-     * @param core 设备级处理器
-     * @param ops 厂商 DCD 适配层
+     * @param core 设备级处理器（生命周期必须覆盖 DcdBackend）
+     * @param ops 厂商 DCD 适配层（生命周期必须覆盖 DcdBackend）
      * @param options 缓冲长度与唤醒钩子
      */
     DcdBackend(device::DeviceHandler &core, DcdOps &ops, DcdOptions options = {});
+    /// 析构时如果仍处于 started 状态会自动 stop()（在调用线程里执行清理）
     ~DcdBackend();
 
     DcdBackend(const DcdBackend &) = delete;
@@ -41,9 +40,9 @@ public:
 
     /**
      * @brief 初始化控制器并软连接
-     * @param ec 失败原因
+     * @return 失败原因；成功返回空
      */
-    void start(usbipdcpp::error_code &ec);
+    usbipdcpp::error_code start();
 
     /**
      * @brief 关闭端点、断开会话并反初始化控制器（可重复调用）
