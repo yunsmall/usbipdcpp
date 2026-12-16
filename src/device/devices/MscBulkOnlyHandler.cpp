@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
+#include <string_view>
 
 #include <spdlog/spdlog.h>
 
@@ -24,10 +26,13 @@ constexpr std::uint8_t to_byte(ScsiAsc asc) noexcept {
     return static_cast<std::uint8_t>(asc);
 }
 
-/// INQUIRY 字符串按固定宽度补空格，超长截断
-std::string pad_ascii(std::string value, std::size_t width) {
-    value.resize(width, ' ');
-    return value;
+/// INQUIRY 字符串按固定宽度写入：不足补空格，超长截断，不构造临时字符串
+void copy_padded_ascii(std::span<std::uint8_t> out, std::string_view value) {
+    const auto length = std::min(out.size(), value.size());
+    if (length > 0) {
+        std::memcpy(out.data(), value.data(), length);
+    }
+    std::memset(out.data() + length, ' ', out.size() - length);
 }
 
 } // namespace
@@ -595,9 +600,13 @@ void MscBulkOnlyHandler::handle_cbw_locked() {
                 inquiry.hisup_format = 0x02;
                 inquiry.additional_length = sizeof(InquiryData) - 5;
                 inquiry.cmdque = 0x02; // CmdQue=1（byte 7 bit1）
-                std::memcpy(inquiry.vendor_id, pad_ascii(config_.vendor, 8).data(), 8);
-                std::memcpy(inquiry.product_id, pad_ascii(config_.product, 16).data(), 16);
-                std::memcpy(inquiry.product_revision, pad_ascii(config_.revision, 4).data(), 4);
+                copy_padded_ascii(std::span<std::uint8_t>(inquiry.vendor_id, sizeof(inquiry.vendor_id)),
+                                  config_.vendor);
+                copy_padded_ascii(std::span<std::uint8_t>(inquiry.product_id, sizeof(inquiry.product_id)),
+                                  config_.product);
+                copy_padded_ascii(std::span<std::uint8_t>(inquiry.product_revision,
+                                                          sizeof(inquiry.product_revision)),
+                                  config_.revision);
                 const auto length = std::min(transfer_len, static_cast<std::uint32_t>(sizeof(InquiryData)));
                 staging_offset_ = 0;
                 staging_data_.try_assign(

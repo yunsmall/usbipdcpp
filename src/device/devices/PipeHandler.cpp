@@ -60,7 +60,10 @@ void PipeDevice::set_out_handler(
 }
 
 void PipeDevice::set_standard_request_handler(PipeStandardRequestHandler handler) {
-    standard_request_handler_ = std::move(handler);
+    // 整体快照替换，避免请求路径逐字段拷贝 std::function（零堆构建可能分配）
+    auto replacement = std::make_shared<PipeStandardRequestHandler>(std::move(handler));
+    std::lock_guard lock(mutex_);
+    standard_request_handler_ = std::move(replacement);
 }
 
 bool PipeDevice::read(PipeXfer &xfer, std::uint32_t timeout_ms) {
@@ -415,16 +418,16 @@ ControlResult PipeInterfaceHandler::on_control(const SetupPacket &setup,
 
 std::optional<ControlResult> PipeInterfaceHandler::request_get_status(
         const SetupPacket &, std::span<const std::uint8_t>, std::span<std::uint8_t> in_buffer) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.get_status) {
+    if (handler == nullptr || !handler->get_status) {
         return std::nullopt;
     }
     std::uint32_t status = 0;
-    const auto value = handler.get_status(*pipe_, &status);
+    const auto value = handler->get_status(*pipe_, &status);
     if (status != 0 || in_buffer.size() < 2) {
         return ControlResult::stall();
     }
@@ -435,80 +438,80 @@ std::optional<ControlResult> PipeInterfaceHandler::request_get_status(
 
 std::optional<ControlResult> PipeInterfaceHandler::request_set_feature(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t>) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.set_feature) {
+    if (handler == nullptr || !handler->set_feature) {
         return std::nullopt;
     }
     std::uint32_t status = 0;
-    handler.set_feature(*pipe_, setup.value, &status);
+    handler->set_feature(*pipe_, setup.value, &status);
     return status == 0 ? ControlResult::handled() : ControlResult::stall();
 }
 
 std::optional<ControlResult> PipeInterfaceHandler::request_clear_feature(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t>) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.clear_feature) {
+    if (handler == nullptr || !handler->clear_feature) {
         return std::nullopt;
     }
     std::uint32_t status = 0;
-    handler.clear_feature(*pipe_, setup.value, &status);
+    handler->clear_feature(*pipe_, setup.value, &status);
     return status == 0 ? ControlResult::handled() : ControlResult::stall();
 }
 
 std::optional<ControlResult> PipeInterfaceHandler::request_get_interface(
         const SetupPacket &, std::span<const std::uint8_t>, std::span<std::uint8_t> in_buffer) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.get_interface) {
+    if (handler == nullptr || !handler->get_interface) {
         return std::nullopt;
     }
     if (in_buffer.empty()) {
         return ControlResult::stall();
     }
     std::uint32_t status = 0;
-    in_buffer[0] = handler.get_interface(*pipe_, &status);
+    in_buffer[0] = handler->get_interface(*pipe_, &status);
     return status == 0 ? ControlResult::data_in(1) : ControlResult::stall();
 }
 
 std::optional<ControlResult> PipeInterfaceHandler::request_set_interface(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t>) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.set_interface) {
+    if (handler == nullptr || !handler->set_interface) {
         return std::nullopt;
     }
     std::uint32_t status = 0;
-    handler.set_interface(*pipe_, setup.value, &status);
+    handler->set_interface(*pipe_, setup.value, &status);
     return status == 0 ? ControlResult::handled() : ControlResult::stall();
 }
 
 std::optional<ControlResult> PipeInterfaceHandler::request_endpoint_get_status(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t> in_buffer) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.endpoint_get_status) {
+    if (handler == nullptr || !handler->endpoint_get_status) {
         return std::nullopt;
     }
     const auto ep_address = static_cast<std::uint8_t>(setup.index & 0xFF);
     std::uint32_t status = 0;
-    const auto value = handler.endpoint_get_status(*pipe_, ep_address, &status);
+    const auto value = handler->endpoint_get_status(*pipe_, ep_address, &status);
     if (status != 0 || in_buffer.size() < 2) {
         return ControlResult::stall();
     }
@@ -519,33 +522,33 @@ std::optional<ControlResult> PipeInterfaceHandler::request_endpoint_get_status(
 
 std::optional<ControlResult> PipeInterfaceHandler::request_endpoint_set_feature(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t>) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.endpoint_set_feature) {
+    if (handler == nullptr || !handler->endpoint_set_feature) {
         return std::nullopt;
     }
     const auto ep_address = static_cast<std::uint8_t>(setup.index & 0xFF);
     std::uint32_t status = 0;
-    handler.endpoint_set_feature(*pipe_, setup.value, ep_address, &status);
+    handler->endpoint_set_feature(*pipe_, setup.value, ep_address, &status);
     return status == 0 ? ControlResult::handled() : ControlResult::stall();
 }
 
 std::optional<ControlResult> PipeInterfaceHandler::request_endpoint_clear_feature(
         const SetupPacket &setup, std::span<const std::uint8_t>, std::span<std::uint8_t>) {
-    PipeStandardRequestHandler handler;
+    std::shared_ptr<const PipeStandardRequestHandler> handler;
     {
         std::lock_guard lock(pipe_->mutex_);
         handler = pipe_->standard_request_handler_;
     }
-    if (!handler.endpoint_clear_feature) {
+    if (handler == nullptr || !handler->endpoint_clear_feature) {
         return std::nullopt;
     }
     const auto ep_address = static_cast<std::uint8_t>(setup.index & 0xFF);
     std::uint32_t status = 0;
-    handler.endpoint_clear_feature(*pipe_, setup.value, ep_address, &status);
+    handler->endpoint_clear_feature(*pipe_, setup.value, ep_address, &status);
     return status == 0 ? ControlResult::handled() : ControlResult::stall();
 }
 

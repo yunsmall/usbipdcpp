@@ -238,7 +238,8 @@ private:
     std::function<ControlResult(const SetupPacket &, std::span<const std::uint8_t>, std::span<std::uint8_t>)>
             control_handler_;
     std::function<void(std::uint8_t, std::span<const std::uint8_t>)> out_handler_;
-    PipeStandardRequestHandler standard_request_handler_;
+    /// 标准请求回调快照：设置时整体替换，请求路径只拷贝 shared_ptr 后在锁外调用
+    std::shared_ptr<const PipeStandardRequestHandler> standard_request_handler_;
 
     /**
      * @brief 一笔等待业务线程应答的非标准 IN 控制请求

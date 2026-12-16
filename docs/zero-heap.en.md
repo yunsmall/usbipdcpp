@@ -245,6 +245,8 @@ Covered device-model runtime scenarios:
 - OUT: CDC receive ring (including repeated wrap), ECM single/multi-transfer
   frame assembly, RNDIS single/partial message reassembly, Pipe OUT
   single/multi-chunk;
+- control/config: CDC `SET_LINE_CODING`, MSC `INQUIRY`, Pipe standard-request
+  hooks, DCD endpoint-buffer enable on `SET_CONFIGURATION`;
 - generic transfer pool steady state.
 
 **Scope note**: host requests during enumeration are runtime, but descriptor

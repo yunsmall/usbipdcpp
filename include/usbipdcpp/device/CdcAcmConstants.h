@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "usbipdcpp/core/type.h"
@@ -24,7 +25,7 @@ struct LineCoding {
                  static_cast<std::uint8_t>((dwDTERate >> 24) & 0xFF), bCharFormat, bParityType, bDataBits}};
     }
 
-    static LineCoding from_bytes(const std::vector<std::uint8_t> &data) {
+    static LineCoding from_bytes(std::span<const std::uint8_t> data) {
         LineCoding coding{};
         if (data.size() >= 7) {
             coding.dwDTERate = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);

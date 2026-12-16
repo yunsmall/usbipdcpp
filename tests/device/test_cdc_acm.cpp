@@ -306,7 +306,7 @@ TEST(CdcAcm, LineCodingSerialization) {
     EXPECT_EQ(bytes[5], 2);
     EXPECT_EQ(bytes[6], 8);
 
-    const auto restored = LineCoding::from_bytes({bytes.begin(), bytes.end()});
+    const auto restored = LineCoding::from_bytes(bytes);
     EXPECT_EQ(restored.dwDTERate, 115200u);
     EXPECT_EQ(restored.bCharFormat, 1);
     EXPECT_EQ(restored.bParityType, 2);
@@ -315,7 +315,8 @@ TEST(CdcAcm, LineCodingSerialization) {
 
 TEST(CdcAcm, LineCodingFromShortDataKeepsDefaults) {
     // 少于 7 字节时保持默认值，不能越界
-    const auto coding = LineCoding::from_bytes({0x00, 0x01, 0x02});
+    const std::array<std::uint8_t, 3> short_bytes{0x00, 0x01, 0x02};
+    const auto coding = LineCoding::from_bytes(short_bytes);
     EXPECT_EQ(coding.dwDTERate, 115200u);
     EXPECT_EQ(coding.bCharFormat, 0);
     EXPECT_EQ(coding.bParityType, 0);

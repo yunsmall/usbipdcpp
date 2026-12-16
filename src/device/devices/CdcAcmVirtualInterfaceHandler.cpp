@@ -120,8 +120,7 @@ ControlResult CdcAcmCommunicationInterfaceHandler::on_control(const SetupPacket 
             // bParityType + bDataBits，多字节字段小端（CDC 1.2 §6.3 Table 13）。
             // 主机只发短包时按实际字节解析，缺失字段保持默认值，
             // 不能 STALL（部分驱动会发不完整请求）
-            std::vector<std::uint8_t> bytes(out_data.begin(), out_data.end());
-            LineCoding coding = LineCoding::from_bytes(bytes);
+            LineCoding coding = LineCoding::from_bytes(out_data);
             {
                 std::lock_guard lock(mutex_);
                 line_coding_ = coding;

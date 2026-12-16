@@ -215,6 +215,8 @@ assert(usbipdcpp::debug::heap_allocation_count() == 0);
 - IN：HID 报告队列、CDC TX 字节流、ECM/RNDIS TX 帧、Pipe IN FIFO；
 - OUT：CDC 接收环形缓冲（含连续回绕）、ECM 单笔/跨包拼帧、RNDIS 单笔/
   半条消息重组、Pipe OUT 单笔/拆块；
+- 控制面与配置：CDC `SET_LINE_CODING`、MSC `INQUIRY`、Pipe 标准请求回调、
+  DCD `SET_CONFIGURATION` 启用端点缓冲；
 - 通用传输对象池稳态分配。
 
 **边界说明**：枚举期间的主机请求发生在运行期，但描述符应答已经全部走 span

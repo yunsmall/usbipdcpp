@@ -6,21 +6,31 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <span>
 #include <vector>
 
 #include "usbipdcpp/core/Device.h"
+#include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
 #include "usbipdcpp/debug/HeapGuard.h"
+#include "usbipdcpp/device/CdcAcmConstants.h"
 #include "usbipdcpp/device/DeviceHandler.h"
+#include "usbipdcpp/device/MscConstants.h"
 #include "usbipdcpp/device/devices/CdcAcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/devices/EcmVirtualInterfaceHandler.h"
 #include "usbipdcpp/device/devices/KeyboardHandler.h"
+#include "usbipdcpp/device/devices/MscBulkOnlyHandler.h"
 #include "usbipdcpp/device/devices/PipeHandler.h"
 #include "usbipdcpp/device/devices/RndisVirtualInterfaceHandler.h"
 #include "usbipdcpp/utils/BuildConfig.h"
+
+#ifdef USBIPDCPP_TEST_HAS_DCD
+#include "usbipdcpp/transport/dcd/DcdBackend.h"
+#include "usbipdcpp/transport/dcd/DcdOps.h"
+#endif
 
 using namespace usbipdcpp;
 using namespace usbipdcpp::device;
@@ -534,3 +544,154 @@ TEST(ZeroHeap, PipeOutQueueDoesNotAllocate) {
     EXPECT_EQ(xfer.data.size(), payload.size());
     EXPECT_EQ(heap_allocation_count(), 0u);
 }
+
+TEST(ZeroHeap, CdcSetLineCodingDoesNotAllocate) {
+    if constexpr (!config::device_runtime_no_heap) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON）";
+        return;
+    }
+    auto interface = CdcAcmCommunicationInterfaceHandler::make_interface(0x82);
+    CdcAcmCommunicationInterfaceHandler comm(interface);
+    const std::array<std::uint8_t, 7> data{0x00, 0xC2, 0x01, 0x00, 0x01, 0x02, 0x08};
+    const SetupPacket setup{
+            .request_type = 0x21,
+            .request = static_cast<std::uint8_t>(CdcAcmRequest::SetLineCoding),
+            .value = 0,
+            .index = 0,
+            .length = static_cast<std::uint16_t>(data.size()),
+    };
+    std::array<std::uint8_t, 7> in_buffer{};
+
+    arm_heap_guard();
+    const auto result = comm.on_control(setup, data, in_buffer);
+    disarm_heap_guard();
+
+    EXPECT_EQ(result.action, ControlAction::Handled);
+    EXPECT_EQ(heap_allocation_count(), 0u);
+}
+
+TEST(ZeroHeap, MscInquiryDoesNotAllocate) {
+    if constexpr (!config::device_runtime_no_heap) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON）";
+        return;
+    }
+    auto interface = MscBulkOnlyHandler::make_interface(0x81, 0x01);
+    MscBulkOnlyHandler handler(interface, nullptr);
+    handler.on_connection();
+
+    CBW cbw{};
+    cbw.dCBWSignature = CBW_SIGNATURE;
+    cbw.dCBWTag = 1;
+    cbw.dCBWDataTransferLength = 36;
+    cbw.bmCBWFlags = 0x80;
+    cbw.bCBWCBLength = 16;
+    cbw.CBWCB[0] = ScsiCmd::Inquiry;
+    cbw.CBWCB[4] = 36;
+    std::array<std::uint8_t, sizeof(CBW)> cbw_bytes{};
+    std::memcpy(cbw_bytes.data(), &cbw, sizeof(CBW));
+    std::array<std::uint8_t, 36> response{};
+
+    arm_heap_guard();
+    handler.on_out(0x01, cbw_bytes);
+    const auto result = handler.on_in(0x81, response);
+    disarm_heap_guard();
+
+    EXPECT_EQ(result.status, InStatus::Data);
+    EXPECT_EQ(result.length, 36u);
+    EXPECT_EQ(heap_allocation_count(), 0u);
+}
+
+TEST(ZeroHeap, PipeStandardRequestHookDoesNotAllocate) {
+    if constexpr (!config::device_runtime_no_heap) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON）";
+        return;
+    }
+    auto interface = make_bulk_interface(0x81);
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(interface);
+
+    std::array<std::uint8_t, 64> captured{};
+    captured[0] = 4;
+    PipeStandardRequestHandler request_handler;
+    request_handler.get_interface = [captured](PipeDevice &, std::uint32_t *status) {
+        *status = 0;
+        return captured[0];
+    };
+    pipe.set_standard_request_handler(std::move(request_handler));
+
+    const SetupPacket setup{
+            .request_type = 0x01,
+            .request = 0x0A, // GET_INTERFACE
+            .value = 0,
+            .index = 0,
+            .length = 1,
+    };
+    std::array<std::uint8_t, 1> in_buffer{};
+    arm_heap_guard();
+    const auto result = pipe_interface->request_get_interface(setup, {}, in_buffer);
+    disarm_heap_guard();
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->action, ControlAction::DataIn);
+    EXPECT_EQ(in_buffer[0], 4);
+    EXPECT_EQ(heap_allocation_count(), 0u);
+}
+
+#ifdef USBIPDCPP_TEST_HAS_DCD
+TEST(ZeroHeap, DcdEndpointConfigurationDoesNotAllocate) {
+    if constexpr (!config::device_runtime_no_heap) {
+        GTEST_SKIP() << "需要零堆配置构建（USBIPDCPP_DEVICE_RUNTIME_NO_HEAP=ON）";
+        return;
+    }
+    class NoAllocDcdOps final : public dcd::DcdOps {
+    public:
+        bool init(UsbSpeed) override {
+            return true;
+        }
+        void deinit() override {
+        }
+        void set_address(std::uint8_t) override {
+        }
+        bool ep_open(const UsbEndpoint &) override {
+            return true;
+        }
+        void ep_close(std::uint8_t) override {
+        }
+        void ep_close_all() override {
+        }
+        bool ep_xfer(const dcd::DcdXfer &) override {
+            return true;
+        }
+        void ep_set_halt(std::uint8_t, bool) override {
+        }
+    };
+
+    auto device = UsbDevice::make("1-1", 0x1234, 0x5678, {make_bulk_interface(0x81)});
+    PipeDevice pipe;
+    auto pipe_interface = pipe.add_interface(device->interfaces[0]);
+    DeviceHandler core{*device};
+    core.bind_interface(0, pipe_interface);
+    ASSERT_FALSE(core.setup_interface_handlers());
+
+    NoAllocDcdOps ops;
+    dcd::DcdBackend backend(core, ops);
+    ASSERT_FALSE(backend.start());
+
+    const SetupPacket set_configuration{
+            .request_type = 0x00,
+            .request = static_cast<std::uint8_t>(StandardRequest::SetConfiguration),
+            .value = 1,
+            .index = 0,
+            .length = 0,
+    };
+    const auto setup_bytes = set_configuration.to_bytes();
+    arm_heap_guard();
+    backend.post_setup(setup_bytes.data());
+    backend.poll();
+    disarm_heap_guard();
+
+    EXPECT_FALSE(backend.stop_requested());
+    EXPECT_EQ(heap_allocation_count(), 0u);
+    backend.stop();
+}
+#endif

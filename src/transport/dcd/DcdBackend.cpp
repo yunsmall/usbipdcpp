@@ -3,9 +3,11 @@
 #include "usbipdcpp/utils/EndpointTable.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -99,6 +101,38 @@ private:
     std::atomic<bool> overflowed_{false};
 };
 
+/// 固定容量的端点缓冲：零堆构建下容量来自 DCD_ENDPOINT_BYTES，启用端点不分配
+template<std::size_t Capacity>
+class FixedEndpointBuffer {
+public:
+    void resize(std::size_t size) noexcept {
+        // 调用方已按 DCD_ENDPOINT_BYTES 校验过 needed，这里再夹紧防止越界
+        size_ = std::min(size, Capacity);
+    }
+
+    [[nodiscard]] std::uint8_t *data() noexcept {
+        return storage_.data();
+    }
+
+    [[nodiscard]] const std::uint8_t *data() const noexcept {
+        return storage_.data();
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return size_;
+    }
+
+private:
+    std::array<std::uint8_t, Capacity> storage_{};
+    std::size_t size_ = 0;
+};
+
+/// 动态构建按需增长；零堆构建且配置了端点缓存预算时用固定存储
+using EndpointBuffer = std::conditional_t<
+        config::device_runtime_no_heap && config::dcd_endpoint_bytes != 0,
+        FixedEndpointBuffer<config::dcd_endpoint_bytes>,
+        std::vector<std::uint8_t>>;
+
 /// 一个已启用端点
 struct EndpointRuntime {
     UsbEndpoint endpoint;
@@ -112,7 +146,7 @@ struct EndpointRuntime {
     bool direct_out_active = false;
     bool zlp_pending = false;
     std::size_t buffer_limit = 0;
-    std::vector<std::uint8_t> buffer;
+    EndpointBuffer buffer;
 };
 
 enum class ControlPhase : std::uint8_t {
@@ -575,6 +609,10 @@ void DcdBackend::Impl::enable_endpoint(const device::EndpointInfo &info) {
             needed = std::min<std::uint32_t>(needed, config::dcd_endpoint_bytes);
             runtime.buffer_limit = needed;
         }
+    }
+    // 等时端点同样不能超过端点预算（文档：单包 MPS 超预算 = 配置错误）
+    if (config::dcd_endpoint_bytes != 0) {
+        needed = std::min<std::uint32_t>(needed, config::dcd_endpoint_bytes);
     }
     if (needed < info.endpoint.max_packet_size) {
         // 预算连一个包都装不下，配置错误
