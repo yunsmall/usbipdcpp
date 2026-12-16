@@ -5,7 +5,9 @@
 
 #include <libusb.h>
 
+#include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/host/libusb/HostDevice.h"
+#include "usbipdcpp/host/libusb/LibusbUrbExecutor.h"
 
 using namespace usbipdcpp::libusb;
 
@@ -30,4 +32,24 @@ TEST(TestHostDeviceFactory, FindUnknownBusidReturnsNull) {
     }
     EXPECT_EQ(find_by_busid("9999-999"), nullptr);
     libusb_exit(nullptr);
+}
+
+TEST(TestLibusbExecutorLifecycle, FdModeRecordsFdAndDisposeIsIdempotent) {
+    usbipdcpp::UsbDevice device{};
+    LibusbUrbExecutor executor(device, static_cast<intptr_t>(42));
+
+    EXPECT_EQ(executor.wrapped_fd(), 42);
+    executor.dispose_host_resources();
+    executor.dispose_host_resources();
+    // 外部传入的 fd 归调用方所有，dispose 不能把它改掉
+    EXPECT_EQ(executor.wrapped_fd(), 42);
+}
+
+TEST(TestLibusbExecutorLifecycle, NormalModeWrappedFdIsNegativeOne) {
+    usbipdcpp::UsbDevice device{};
+    LibusbUrbExecutor executor(device, static_cast<libusb_device *>(nullptr));
+
+    EXPECT_EQ(executor.wrapped_fd(), -1);
+    executor.dispose_host_resources();
+    executor.dispose_host_resources();
 }

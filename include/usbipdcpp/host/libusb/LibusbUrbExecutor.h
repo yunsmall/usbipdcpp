@@ -20,11 +20,6 @@
 #include "usbipdcpp/utils/ObjectPool.h"
 
 namespace usbipdcpp {
-
-namespace usbip {
-class LibusbServer;
-}
-
 namespace libusb {
 
 /**
@@ -34,7 +29,6 @@ namespace libusb {
  * “为什么不做 bulk OUT 分块”一节。
  */
 class USBIPDCPP_LIBUSB_API LibusbUrbExecutor : public UrbExecutor {
-    friend class usbip::LibusbServer;
 
 public:
     /**
@@ -65,6 +59,25 @@ public:
 
     ~LibusbUrbExecutor() override;
     CancelResult cancel_transfer(std::uint32_t transfer_id, std::uint32_t cancel_token) override;
+
+    /**
+     * @brief 设备永久移除时释放 host 侧资源（幂等）
+     *
+     * 会先结束尚未释放的会话资源（释放接口、挂回内核驱动、关闭 handle），
+     * 再释放 `libusb_device` 引用。外部传入的 fd 不关闭；`do_stop()` 只释放
+     * 会话资源并保留 `libusb_device` 供下次连接重新打开。
+     *
+     * @note 调用前必须确认没有活跃会话/在途传输；析构函数会作为兜底调用本方法。
+     */
+    void dispose_host_resources() noexcept;
+
+    /**
+     * @brief fd 模式下绑定的外部设备 fd
+     * @return fd；普通模式返回 -1
+     */
+    [[nodiscard]] intptr_t wrapped_fd() const noexcept {
+        return wrapped_fd_;
+    }
 
 public:
     std::error_code do_start(TransferResponder &responder, IsoPacing pacing) override;

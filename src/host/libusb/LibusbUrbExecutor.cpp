@@ -66,6 +66,16 @@ bool usbipdcpp::libusb::LibusbUrbExecutor::should_disconnect_on_submit_error(int
 }
 
 usbipdcpp::libusb::LibusbUrbExecutor::~LibusbUrbExecutor() {
+    dispose_host_resources();
+}
+
+void usbipdcpp::libusb::LibusbUrbExecutor::dispose_host_resources() noexcept {
+    if (native_handle != nullptr) {
+        release_and_close_device();
+    }
+    else {
+        interfaces_claimed_ = false;
+    }
     if (native_device_) {
         libusb_unref_device(native_device_);
         native_device_ = nullptr;

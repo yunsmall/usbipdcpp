@@ -34,6 +34,16 @@ void log_device_state(Server &server) {
     });
 }
 
+/// 设备永久离开列表时，让 libusb 执行器释放它持有的 host 资源
+void dispose_device_host_resources(const std::shared_ptr<UsbDevice> &device) {
+    if (!device) {
+        return;
+    }
+    if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(device->handler)) {
+        handler->dispose_host_resources();
+    }
+}
+
 } // namespace
 
 LibusbServer::LibusbServer(const LibusbServerConfig& config) : config(config) {
@@ -235,17 +245,7 @@ DeviceOperationResult LibusbServer::unbind_host_device(libusb_device *device) {
     // 从可用列表摘除：Server::detach_available_device 锁内摘除 + 锁外发
     // on_device_released(DeviceRemoved)（后端主动解绑与物理拔出同一语义）
     if (auto detached = server.detach_available_device(target_busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
-            // 如果接口已声明，需要释放
-            if (handler->interfaces_claimed_) {
-                handler->release_and_close_device();
-            }
-            // 释放设备引用
-            if (handler->native_device_) {
-                libusb_unref_device(handler->native_device_);
-                handler->native_device_ = nullptr;
-            }
-        }
+        dispose_device_host_resources(detached);
         libusb_unref_device(device);
         spdlog::info("成功取消绑定");
         log_device_state(server);
@@ -269,7 +269,7 @@ DeviceOperationResult LibusbServer::unbind_host_device(libusb_device *device) {
 }
 
 DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
-    // 负 fd 是无效值；普通模式 handler 的 wrapped_fd_ 也初始化为 -1，
+    // 负 fd 是无效值；普通模式 handler 的 wrapped_fd() 也返回 -1，
     // 不拦住会把普通模式设备当成 Android 设备摘除
     if (fd < 0) {
         SPDLOG_WARN("fd 无效: {}", fd);
@@ -281,7 +281,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     server.with_devices([&](const auto &available_devices, const auto &) {
         for (const auto &dev: available_devices) {
             if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(dev->handler)) {
-                if (handler->wrapped_fd_ == fd) {
+                if (handler->wrapped_fd() == fd) {
                     target_busid = dev->busid;
                     break;
                 }
@@ -292,13 +292,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     // 从可用列表摘除：锁内摘除 + 锁外发 on_device_released(DeviceRemoved)
     if (!target_busid.empty()) {
         if (auto detached = server.detach_available_device(target_busid)) {
-            if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
-                // 如果接口已声明，需要释放
-                if (handler->interfaces_claimed_) {
-                    handler->release_and_close_device();
-                }
-                // Android 模式没有 native_device_，无需释放
-            }
+            dispose_device_host_resources(detached);
             SPDLOG_INFO("成功取消绑定设备 {} (fd={})", target_busid, fd);
             log_device_state(server);
             return DeviceOperationResult::Success;
@@ -310,7 +304,7 @@ DeviceOperationResult LibusbServer::unbind_host_device_by_fd(intptr_t fd) {
     server.with_devices([&](const auto &, const auto &using_devices) {
         for (const auto &entry: using_devices) {
             if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(entry.second->handler)) {
-                if (handler->wrapped_fd_ == fd) {
+                if (handler->wrapped_fd() == fd) {
                     SPDLOG_WARN("设备正在使用中，不支持解绑 (fd={})", fd);
                     result = DeviceOperationResult::DeviceInUse;
                     return;
@@ -330,18 +324,7 @@ DeviceOperationResult LibusbServer::try_remove_dead_device(const std::string &bu
     // 与旧实现的一处差别：不再"仅当 handler 是 LibusbUrbExecutor 才移除"——
     // 摘除即视为设备消失（残留会让 Server 一直认为它可用）
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
-            // 设备可能未打开
-            if (libusb_device_handler->native_handle) {
-                libusb_close(libusb_device_handler->native_handle);
-                libusb_device_handler->native_handle = nullptr;
-            }
-            // 释放设备引用
-            if (libusb_device_handler->native_device_) {
-                libusb_unref_device(libusb_device_handler->native_device_);
-                libusb_device_handler->native_device_ = nullptr;
-            }
-        }
+        dispose_device_host_resources(detached);
         spdlog::info("删除可用设备中的{}", busid);
         return DeviceOperationResult::Success;
     }
@@ -379,16 +362,7 @@ DeviceOperationResult LibusbServer::notify_device_removed(const std::string &bus
     // 1. 先试可用列表：Server::detach_available_device 在锁内摘除设备、在锁外
     // 发 on_device_released(DeviceRemoved)
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
-            if (handler->native_handle) {
-                libusb_close(handler->native_handle);
-                handler->native_handle = nullptr;
-            }
-            if (handler->native_device_) {
-                libusb_unref_device(handler->native_device_);
-                handler->native_device_ = nullptr;
-            }
-        }
+        dispose_device_host_resources(detached);
         SPDLOG_INFO("已从已绑定设备列表移除: {}", busid);
         return DeviceOperationResult::Success;
     }
@@ -522,17 +496,7 @@ void LibusbServer::handle_device_left(const std::string &busid) {
     // 1. 先试可用列表：Server::detach_available_device 在锁内摘除设备、在锁外
     // 发 on_device_released(DeviceRemoved)——后端不直接操作容器、也不自己发通知
     if (auto detached = server.detach_available_device(busid)) {
-        if (auto handler = std::dynamic_pointer_cast<LibusbUrbExecutor>(detached->handler)) {
-            // 设备可能未打开
-            if (handler->native_handle) {
-                libusb_close(handler->native_handle);
-                handler->native_handle = nullptr;
-            }
-            if (handler->native_device_) {
-                libusb_unref_device(handler->native_device_);
-                handler->native_device_ = nullptr;
-            }
-        }
+        dispose_device_host_resources(detached);
         SPDLOG_INFO("已从已绑定设备列表移除: {}", busid);
         // 设备已被摘除，此刻清理它不必持锁（其他线程已拿不到它）
         return;
@@ -675,31 +639,13 @@ void LibusbServer::stop() {
 
     auto release_all_devices = [this] {
         server.with_devices_mut([](auto &server_available_devices, auto &server_using_devices) {
-            for (auto i = server_available_devices.begin(); i != server_available_devices.end(); ++i) {
-                if (auto libusb_device_handler = std::dynamic_pointer_cast<LibusbUrbExecutor>((*i)->handler)) {
-                    if (libusb_device_handler->interfaces_claimed_) {
-                        libusb_device_handler->release_and_close_device();
-                    }
-                    if (libusb_device_handler->native_device_) {
-                        libusb_unref_device(libusb_device_handler->native_device_);
-                        libusb_device_handler->native_device_ = nullptr;
-                    }
-                }
+            for (const auto &device: server_available_devices) {
+                dispose_device_host_resources(device);
             }
             server_available_devices.clear();
 
-            for (auto using_dev_i = server_using_devices.begin(); using_dev_i != server_using_devices.end();
-                 ++using_dev_i) {
-                if (auto libusb_device_handler =
-                            std::dynamic_pointer_cast<LibusbUrbExecutor>(using_dev_i->second->handler)) {
-                    if (libusb_device_handler->interfaces_claimed_) {
-                        libusb_device_handler->release_and_close_device();
-                    }
-                    if (libusb_device_handler->native_device_) {
-                        libusb_unref_device(libusb_device_handler->native_device_);
-                        libusb_device_handler->native_device_ = nullptr;
-                    }
-                }
+            for (const auto &entry: server_using_devices) {
+                dispose_device_host_resources(entry.second);
             }
             server_using_devices.clear();
         });
