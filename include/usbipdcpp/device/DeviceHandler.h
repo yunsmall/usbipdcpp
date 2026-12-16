@@ -498,18 +498,6 @@ protected:
     void change_device_ep0_max_size_by_speed();
 
     /**
-     * @brief 端点地址 → 接口处理器
-     *
-     * 端点热路径 O(1) 查找；setup_interface_handlers 时登记。
-     * @param ep_address 端点地址
-     * @return 处理器；端点不存在返回 nullptr
-     */
-    [[nodiscard]] VirtualInterfaceHandler *handler_for_endpoint(std::uint8_t ep_address) const {
-        const auto *slot = endpoint_bindings.at(ep_address);
-        return slot != nullptr ? slot->handler : nullptr;
-    }
-
-    /**
      * @brief 接口号（bInterfaceNumber）→ 接口处理器
      *
      * 控制请求用，O(1) 查找；接口号不是数组下标，必须按 bInterfaceNumber 查。
@@ -519,6 +507,22 @@ protected:
     [[nodiscard]] VirtualInterfaceHandler *handler_for_interface(std::uint8_t interface_number) const {
         return interface_number_handlers[interface_number];
     }
+
+    /**
+     * @brief 读取接口当前 alternate setting（默认标准请求处理）
+     * @param intf 接口号（wIndex 低字节）
+     * @param p_status 输出状态；接口不存在或未注册 handler 时置 EPIPE
+     * @return 当前 alternate setting
+     */
+    std::uint8_t request_get_interface(std::uint16_t intf, std::uint32_t *p_status);
+
+    /**
+     * @brief 切换接口 alternate setting（默认标准请求处理）
+     * @param alternate_setting wValue 低字节
+     * @param intf 接口号（wIndex 低字节）
+     * @param p_status 输出状态；切换失败时置 EPIPE
+     */
+    void request_set_interface(std::uint16_t alternate_setting, std::uint16_t intf, std::uint32_t *p_status);
 
     virtual void request_clear_feature(std::uint16_t feature_selector, std::uint32_t *p_status);
 
@@ -574,10 +578,6 @@ public:
      */
     std::size_t copy_descriptor(std::uint8_t type, std::uint8_t index, std::span<std::uint8_t> out,
                                 std::uint32_t *p_status) const;
-
-    std::uint8_t request_get_interface(std::uint16_t intf, std::uint32_t *p_status);
-    void request_set_interface(std::uint16_t alternate_setting, std::uint16_t intf, std::uint32_t *p_status);
-
 
 public:
     [[nodiscard]] virtual std::size_t copy_device_descriptor(std::span<std::uint8_t> out) const;

@@ -212,13 +212,6 @@ public:
         return transfer_op_->get_operator_for_ep(endpoint);
     }
 
-    /**
-     * @brief 替换传输操作器（所有权转移）
-     */
-    void set_transfer_operator(std::unique_ptr<TransferOperator> op) {
-        transfer_op_ = std::move(op);
-    }
-
     virtual ~UrbExecutor() = default;
 
 protected:

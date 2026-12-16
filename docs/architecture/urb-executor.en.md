@@ -60,11 +60,10 @@ public:
     // The device was physically removed: set the flag and stop the session.
     virtual void notify_device_removed();
 
-    // Endpoint operator: GenericTransferOperator by default, replaceable;
+    // Endpoint operator: GenericTransferOperator by default;
     // the virtual bridge queries DeviceHandler's endpoint bindings instead.
     TransferOperator *transfer_operator() const;
     TransferOperator *operator_for_endpoint(std::uint8_t endpoint) const;
-    void set_transfer_operator(std::unique_ptr<TransferOperator> op);
 protected:
     virtual std::error_code do_start(TransferResponder &responder, IsoPacing pacing);
     virtual std::error_code do_stop();

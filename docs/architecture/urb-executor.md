@@ -55,11 +55,10 @@ public:
     // 设备已被物理移除：置位并停止当前会话
     virtual void notify_device_removed();
 
-    // 端点操作器：默认 GenericTransferOperator，可整体替换；
+    // 端点操作器：默认 GenericTransferOperator；
     // 虚拟设备桥改走 DeviceHandler 的端点绑定表
     TransferOperator *transfer_operator() const;
     TransferOperator *operator_for_endpoint(std::uint8_t endpoint) const;
-    void set_transfer_operator(std::unique_ptr<TransferOperator> op);
 protected:
     virtual std::error_code do_start(TransferResponder &responder, IsoPacing pacing);
     virtual std::error_code do_stop();

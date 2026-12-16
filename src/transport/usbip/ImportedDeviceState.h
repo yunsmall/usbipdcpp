@@ -16,8 +16,9 @@ namespace usbipdcpp::usbip::detail {
 /**
  * @brief 当前会话导入的设备与 handler
  *
- * 导入阶段用 with_unique/with_shared 保护跨线程可见的状态；传输阶段按
- * 原 Session 的单线程约定直接通过引用读取，避免每包加锁。
+ * 导入阶段写由 assign/reset_* 持有独占锁、读用 with_shared 持读锁保护跨线程
+ * 可见的状态；传输阶段按原 Session 的单线程约定直接通过引用/无锁 getter 读取，
+ * 避免每包加锁——因此这些无锁 getter 不能在导入阶段并发调用。
  */
 class ImportedDeviceState {
 public:
@@ -37,14 +38,26 @@ public:
         fn(id_, device_, handler_);
     }
 
+    /**
+     * @brief 无锁读取 busid（仅传输阶段单线程使用）
+     * @return busid 可选值引用
+     */
     [[nodiscard]] const std::optional<std::string> &id() const noexcept {
         return id_;
     }
 
+    /**
+     * @brief 无锁读取导入设备（仅传输阶段单线程使用）
+     * @return 设备 shared_ptr 引用
+     */
     [[nodiscard]] const std::shared_ptr<UsbDevice> &device() const noexcept {
         return device_;
     }
 
+    /**
+     * @brief 无锁读取执行器（仅传输阶段单线程使用）
+     * @return 执行器 shared_ptr 引用
+     */
     [[nodiscard]] const std::shared_ptr<UrbExecutor> &handler() const noexcept {
         return handler_;
     }
