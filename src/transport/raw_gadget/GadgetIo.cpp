@@ -80,7 +80,9 @@ int GadgetIo::init_device(const GadgetOptions &options, std::uint8_t kernel_spee
     usb_raw_init init{};
     if (!fill_name(init.driver_name, options.udc.driver_name) ||
         !fill_name(init.device_name, options.udc.udc_name)) {
-        return -EINVAL;
+        // 名字长度本地校验失败与 ioctl 返回的 EINVAL 必须区分：后者可能是
+        // UDC 不存在、被占用或其他内核拒绝，不能笼统报成“名字过长”
+        return -ENAMETOOLONG;
     }
     init.speed = kernel_speed;
     if (::ioctl(fd_, USB_RAW_IOCTL_INIT, &init) < 0) {

@@ -172,7 +172,7 @@ usbipdcpp::error_code Gadget::Impl::start() {
     }
 
     const int init_result = io_.init_device(options_, *kernel_speed);
-    if (init_result == -EINVAL) {
+    if (init_result == -ENAMETOOLONG) {
         SPDLOG_ERROR("UDC 名字过长：driver={} device={}", options_.udc.driver_name, options_.udc.udc_name);
         io_.close_device();
         return make_error_code(ErrorType::INVALID_ARG);
@@ -480,7 +480,7 @@ void Gadget::Impl::enable_endpoint(const UsbEndpoint &endpoint, std::uint8_t int
     else {
         runtime->worker = std::thread([this, raw] { run_out_worker(raw); });
     }
-    endpoint_table_.all().push_back(std::move(runtime));
+    endpoint_table_.push_back(std::move(runtime));
     SPDLOG_DEBUG("raw-gadget: 启用端点 0x{:02x}（handle {}）", endpoint.address, handle);
 }
 
@@ -537,14 +537,11 @@ void Gadget::Impl::wait_while_halted(EndpointRuntime *runtime) {
 }
 
 void Gadget::Impl::update_udc_halt(std::uint8_t address, bool halt) {
-    const auto it = std::find_if(endpoint_table_.all().begin(), endpoint_table_.all().end(),
-                                 [address](const std::unique_ptr<EndpointRuntime> &runtime) {
-                                     return runtime->endpoint.address == address;
-                                 });
-    if (it == endpoint_table_.all().end()) {
+    auto *found = endpoint_table_.find_by_address(address);
+    if (found == nullptr) {
         return;
     }
-    auto &runtime = **it;
+    auto &runtime = *found;
     if (halt) {
         halt_endpoint(runtime);
     }
