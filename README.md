@@ -672,9 +672,13 @@ bind/unbind, `s` shows the session count, `q` stops the server.
   `config.device_bind_filter(libusb_device*, descriptor)` adds custom
   VID/PID/class exclusion rules (return true = skip). Both apply to
   hot-plug and `bind_existing_devices()`.
-- **Unbind / cleanup**: `unbind_host_device()` releases interfaces, reattaches
-  the kernel driver and closes the handle. `stop()` does the same for all
-  bound devices, so the host gets its devices back.
+- **Unbind / cleanup**: `unbind_host_device()`, `unbind_host_device_by_fd()` and
+  dead-device removal call the executor's idempotent
+  `dispose_host_resources()`: it releases claimed interfaces, reattaches the
+  kernel driver, closes the handle and releases the `libusb_device` reference.
+  `stop()` does the same for all bound devices, so the host gets its devices
+  back. The caller-owned fd in fd mode is never closed. A normal session
+  `stop()` only releases session resources and keeps the device for reconnect.
 - **Removal**: `try_remove_dead_device(busid)` drops a device that disappeared
   (or stops its session if it is in use); `notify_device_removed(busid)` does
   the same when the OS tells you about the removal.
@@ -1210,16 +1214,18 @@ DeviceHandler                    (device-level model)
 Threads used by a USB/IP server instance:
 
 1. **Network I/O thread**: One per `Server` — runs `asio::io_context::run()` with the accept coroutine, waiting for client connections
-2. **Session thread**: One per connection — synchronous blocking socket I/O and device handler calls
-3. **Sender thread**: One per active transfer — drains the response queue and writes to the socket
+2. **Session thread**: One per connection — a detached, self-owned thread running synchronous blocking socket I/O and device handler calls
+3. **Sender thread**: One per active connection — drains the response queue and writes to the socket
 4. **libusb event thread**: `libusb_handle_events()` loop, used by the libusb-backed servers (`usbip::LibusbServer` and `usbredir::LibusbServer`)
 5. **Main thread**: Calls `start()` / `stop()` and controls the server
 
-Each connection has its own thread so that blocking operations on one connection (e.g. device synchronization) never stall
-other connections.
+Each connection has its own session and sender threads so that blocking operations on one connection (e.g. device synchronization) never stall
+other connections. The session main thread detaches and owns itself; the sender thread is joined during session teardown.
 
-`start()` / `stop()` can be called repeatedly to restart the server. `stop()` closes the listener, interrupts every
-active session, and joins all session threads before returning — safe to destroy the `Server` afterwards.
+`start()` / `stop()` can be called repeatedly to restart the server. `stop()` closes the listener, interrupts every active session, and waits for
+all active sessions to finish teardown and destruction (including joining each sender thread and stopping its device handler) before returning —
+safe to destroy the `Server` afterwards. Session main threads are detached, so this waits for session destruction completion rather than
+`join`ing those threads.
 
 Data flows through the system without blocking:
 

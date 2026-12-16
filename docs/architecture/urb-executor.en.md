@@ -76,9 +76,10 @@ registration and failure rollback, while subclasses implement only `do_start` /
 `cancel_transfer` are implemented by each concrete executor. The interface knows
 only URBs and `TransferOperator`; it does not know `DeviceHandler`, endpoint
 callbacks, or any device class. `submit_urb` is a convenience for transport layers;
-a transport layer that needs control over allocation can call
-`transfer_operator()->alloc_transfer_handle(...)`, then `receive_urb`, and obtain
-the endpoint leaf operator via `operator_for_endpoint(ep)`.
+a transport layer that needs control over allocation must first obtain the
+endpoint leaf operator with `operator_for_endpoint(ep)`, then call
+`alloc_transfer_handle`, `transfer_buffer`, `payload_offset` and the other data
+methods on that same leaf operator before submitting through `receive_urb`.
 
 ## Lifecycle semantics
 
@@ -146,8 +147,23 @@ the endpoint leaf operator via `operator_for_endpoint(ep)`.
 
 ### LibusbUrbExecutor
 
-- Owns the libusb device handle, event thread, object pool, and in-flight table;
-  it does not inherit from a device handler.
+- Holds the `libusb_device` reference, the current session's
+  `libusb_device_handle`, interface-claim state, the external fd in fd mode (not
+  owned and never closed), the object pool, and the in-flight table; it does not
+  inherit from a device handler. The libusb event loop thread belongs to
+  `LibusbServer`.
+- `do_start` opens the device in normal mode, or wraps the fd and claims
+  interfaces in fd mode; `do_stop` cancels all in-flight transfers, waits for
+  `pending_count_ == 0`, releases interfaces, reattaches the kernel driver, and
+  closes the handle while keeping the `libusb_device` reference for reconnect.
+- `dispose_host_resources()` is the idempotent cleanup for permanent removal:
+  it releases any remaining session resources and then calls
+  `libusb_unref_device`. `LibusbServer` calls it from unbind, device-removal, and
+  `stop()` paths; the destructor uses it as a fallback. The external fd is not
+  closed.
+- `wrapped_fd()` returns the external fd bound in fd mode (-1 in normal mode);
+  `LibusbServer` manages the device through `dispose_host_resources()` and
+  `wrapped_fd()` instead of accessing the executor's private fields.
 - `receive_urb` fills `libusb_fill_control/bulk/interrupt/iso_transfer` according
   to the endpoint and submits it.
 - The completion callback builds a `TransferCompletion` and calls

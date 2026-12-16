@@ -637,8 +637,7 @@ int main() {
   `config.device_bind_filter(libusb_device*, 描述符)` 可按 VID/PID/类自定义
   排除规则（返回 true 表示跳过）。两者对热插拔和 `bind_existing_devices()`
   同时生效。
-- **解绑/清理**：`unbind_host_device()` 释放接口、重新挂回内核驱动并关闭句柄；
-  `stop()` 对所有已绑定设备做同样的事，把设备还给主机。
+- **解绑/清理**：`unbind_host_device()`、`unbind_host_device_by_fd()` 和设备移除路径会调用执行器的幂等 `dispose_host_resources()`：释放已声明接口、重新挂回内核驱动、关闭句柄并释放 `libusb_device` 引用；`stop()` 对所有已绑定设备做同样处理，把设备还给主机。fd 模式下调用方传入的 fd 不会被关闭。正常会话的 `stop()` 只释放会话资源，保留设备供重连。
 - **移除**：`try_remove_dead_device(busid)` 清理已经消失的设备（使用中则先停止
   会话）；系统通知设备拔出时可用 `notify_device_removed(busid)`。
   `UrbExecutor::is_device_removed()` 会把设备标记为永久移除。
@@ -1146,14 +1145,15 @@ DeviceHandler                    (设备级模型)
 一个 USB/IP 服务器实例使用到的线程：
 
 1. **网络 I/O 线程**：每个 `Server` 一个——运行 `asio::io_context::run()` 和 accept 协程，等待客户端连接
-2. **Session 线程**：每个连接一个——同步阻塞 socket I/O 和设备处理器调用
-3. **Sender 线程**：每次传输一个——从响应队列取数据写入 socket
+2. **Session 线程**：每个连接一个——detach 后自持有，执行同步阻塞 socket I/O 和设备处理器调用
+3. **Sender 线程**：每个连接一个——从响应队列取数据写入 socket
 4. **libusb 事件线程**：运行 `libusb_handle_events()` 循环，libusb 后端服务器使用（`usbip::LibusbServer` 和 `usbredir::LibusbServer`）
 5. **主线程**：调用 `start()` / `stop()`，控制服务器
 
-每个连接使用独立线程，保证一个连接上的阻塞操作（如设备同步）不会卡住其他连接。
+每个连接使用独立的 session 和 sender 线程，保证一个连接上的阻塞操作（如设备同步）不会卡住其他连接。
+session 主线程 detach 后自持有，sender 线程在会话收尾时 join。
 
-`start()` / `stop()` 可以反复调用以重启服务器。`stop()` 会关闭监听、打断所有活跃 session，并在返回前 join 所有 session 线程——返回后可以安全析构 `Server`。
+`start()` / `stop()` 可以反复调用以重启服务器。`stop()` 会关闭监听、打断所有活跃 session，并等待所有活跃会话完成收尾和析构（包括各自的 sender 线程 join 完成、设备 handler 停止）后才返回——返回后可以安全析构 `Server`。session 主线程是 detached 自持有的，这里等待的是会话析构完成，不是对这些主线程做 `join`。
 
 数据传输流程：
 

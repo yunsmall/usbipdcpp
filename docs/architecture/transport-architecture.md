@@ -216,8 +216,8 @@ ioctl 缓冲等），operator 接受时 transfer 直接使用该内存，省掉�
 
 | 线程 | 职责 | 安全边界 |
 |---|---|---|
-| Session receiver | 解析命令、调用 `receive_urb`、处理取消 | 同一连接串行；设备侧状态由各 handler 自己的锁保护 |
-| Session sender | 从响应队列取 RET_SUBMIT/RET_UNLINK 写 socket | 队列加锁；写入失败打断 receiver |
+| Session receiver（主线程） | 解析命令、调用 `receive_urb`、处理取消 | 同一连接串行；设备侧状态由各 handler 自己的锁保护 |
+| Session sender | 从响应队列取 RET_SUBMIT/RET_UNLINK 写 socket | 每个连接一个；队列加锁；写入失败打断 receiver |
 | 设备业务线程（HID/UAC 等） | 业务侧产生数据、调用 `notify_in_ready` / `notify_out_ready` | 通知可从任意线程调用；桥在服务线程重试挂起的 URB |
 | raw-gadget 事件线程 / 端点 worker | EP0 控制与总线事件；每个数据端点独立收发 | 回调在该线程执行；桥在 `NoData` 时挂起 URB，worker 不提交 `EP_WRITE` |
 | DCD USB 任务（MCU） | 端点事件、IN/OUT 缓冲挂载、SOF | 回调在 USB 任务上下文；`notify_*` 只唤醒/置位，不直接进硬件 |
@@ -227,6 +227,11 @@ ioctl 缓冲等），operator 接受时 transfer 直接使用该内存，省掉�
 `TransferResponder::submit` 是任意线程安全的（实现负责入队/唤醒）；接口在
 `on_disconnection` 返回后不得再调用 `notify_in_ready` / `notify_out_ready`，
 桥的 `stop` 会清空挂起 URB 并拒绝新请求。
+
+每个 USB/IP 连接使用两个线程：session 主线程负责协议解析和 receiver 调用，detach 后
+自持有，会话对象析构时通知 Server；sender 线程在每个连接内创建，会话收尾时 join。
+`Server::stop()` 等待所有活跃会话完成收尾和析构（`active_sessions` 归零）；session
+主线程是 detached 的，不做 `join`。
 
 ## 6. 新增一种传输需要做什么
 

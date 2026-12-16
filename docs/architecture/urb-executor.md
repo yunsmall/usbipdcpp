@@ -69,8 +69,9 @@ protected:
 `do_start`/`do_stop`，打开设备、启动节拍器、清理挂起 URB 都放在里面；
 `receive_urb`/`cancel_transfer` 由具体执行器实现。接口只认识 URB 和 `TransferOperator`，
 不认识 `DeviceHandler`、端点回调或任何设备类。`submit_urb` 是给传输层的便捷入口；
-需要自己控制分配过程的传输层可以用 `transfer_operator()->alloc_transfer_handle(...)`
-再调用 `receive_urb`，并按端点用 `operator_for_endpoint(ep)` 取 leaf 操作器。
+需要自己控制分配过程的传输层应先用 `operator_for_endpoint(ep)` 取该端点的 leaf 操作器，
+`alloc_transfer_handle`、`transfer_buffer`、`payload_offset` 等数据接口都在同一个 leaf
+操作器上调用，再通过 `receive_urb` 提交。
 
 ## 生命周期语义
 
@@ -124,7 +125,17 @@ protected:
 
 ### LibusbUrbExecutor
 
-- 组合 libusb 设备句柄、事件线程、对象池、在途表，不继承设备 handler。
+- 持有 `libusb_device` 引用、当前会话的 `libusb_device_handle`、接口 claim 状态、
+  fd 模式的外部 fd（不拥有也不关闭该 fd）、对象池和在途表，不继承设备 handler。
+  libusb 事件线程由 `LibusbServer` 持有。
+- `do_start` 在普通模式打开设备、fd 模式 wrap fd 并 claim 接口；`do_stop` 取消所有在途
+  传输，等 `pending_count_ == 0` 后释放接口、重新挂回内核驱动并关闭 handle，保留
+  `libusb_device` 引用供下次连接重连。
+- `dispose_host_resources()` 是设备永久移除时的幂等清理：释放尚未清理的会话资源，
+  然后 `libusb_unref_device`；`LibusbServer` 在解绑、设备移除和 `stop()` 路径调用它，
+  析构函数作为兜底。外部 fd 不关闭。
+- `wrapped_fd()` 返回 fd 模式绑定的外部 fd（普通模式为 -1）；`LibusbServer` 通过
+  `dispose_host_resources()` / `wrapped_fd()` 管理设备，不再直接访问执行器私有字段。
 - `receive_urb` 按端点类型填 `libusb_fill_control/bulk/interrupt/iso_transfer` 并提交。
 - 完成回调构造 `TransferCompletion` 后 `responder->submit`。
 - 取消设置 cancel token 并调用 `libusb_cancel_transfer`，完成消息带回 token。

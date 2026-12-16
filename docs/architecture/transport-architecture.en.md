@@ -233,8 +233,8 @@ Isochronous endpoints never use direct I/O.
 
 | Thread | Responsibility | Safety boundary |
 |---|---|---|
-| Session receiver | parse commands, call `receive_urb`, handle cancellation | serialized per connection; device state guarded by each handler's own locks |
-| Session sender | dequeue RET_SUBMIT/RET_UNLINK and write the socket | queue is locked; write failure interrupts the receiver |
+| Session receiver (main thread) | parse commands, call `receive_urb`, handle cancellation | serialized per connection; device state guarded by each handler's own locks |
+| Session sender | dequeue RET_SUBMIT/RET_UNLINK and write the socket | one per connection; queue is locked; write failure interrupts the receiver |
 | Device worker threads (HID/UAC) | produce data and call `notify_in_ready` / `notify_out_ready` | notifications may come from any thread; the bridge retries parked URBs on its service thread |
 | raw-gadget event thread / endpoint workers | EP0 control and bus events; each data endpoint has its own reader/writer | callbacks run on that thread; the bridge parks the URB on `NoData` and the worker issues no `EP_WRITE` |
 | DCD USB task (MCU) | endpoint events, IN/OUT buffer arming, SOF | callbacks run on the USB task; `notify_*` only wakes/sets flags, never touches hardware directly |
@@ -245,6 +245,13 @@ Isochronous endpoints never use direct I/O.
 queue and wakeup). An interface must not call `notify_in_ready` /
 `notify_out_ready` after `on_disconnection` returns; the bridge's `stop` clears
 parked URBs and rejects new requests.
+
+Each USB/IP connection uses two threads: the session main thread handles protocol
+parsing and the receiver calls (it is detached and self-owned, and notifies the
+Server when the session object is destroyed), while the sender thread is created
+per connection and joined during session teardown. `Server::stop()` waits until
+all active sessions have finished teardown and destruction (`active_sessions`
+reaches zero); the detached session main threads are not joined.
 
 ## 6. Adding a transport
 
