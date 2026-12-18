@@ -199,7 +199,9 @@ through the operator — there is no
   writes back from the same buffer (already zero-copy). MSC OUT/IN use the
   operator's `receive_direct`/`send_direct` to move data between socket and file
   with splice/sendfile, without an intermediate buffer.
-- **usbredir**: usbredirparser owns its packet buffers, so one copy remains.
+- **usbredir**: completion data is passed to usbredirparser as a read-only span
+  of `transfer_buffer` with no intermediate buffer; usbredirparser still copies
+  it into its own packet buffers, so that single queued copy remains.
 - **UVC**: the pointer returned by `VideoSource::get_frame` stays valid until the
   next frame; the handler chunks that buffer directly instead of copying the
   whole frame (no large allocation in either build).

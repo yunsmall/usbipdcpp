@@ -783,12 +783,13 @@ void Session::submit(TransferCompletion &&completion) {
     }
 
     const auto status = to_redir_status(completion.status);
-    data_type payload;
-    // 只有 IN 方向才需要把数据取出来回给主机；OUT 完成的 transfer 里是
-    // 主机发来的数据，读取后再回发会变成回显
+    std::span<const std::uint8_t> payload;
+    // 只有 IN 方向才需要把数据回给主机；OUT 完成的 transfer 里是主机发来的
+    // 数据，读取后再回发会变成回显。直接引用 transfer 缓冲，不构造中间拷贝
     if (completion.status == 0 && (context->endpoint & 0x80)) {
-        error_code read_ec;
-        read_completion_data(completion, payload, read_ec);
+        const auto buffer = completion_buffer_view(completion);
+        const auto length = std::min<std::size_t>(completion.actual_length, buffer.size());
+        payload = buffer.first(length);
     }
 
     switch (context->kind) {
@@ -866,35 +867,41 @@ std::uint8_t Session::to_redir_status(std::uint32_t urb_status) {
 }
 
 void Session::send_control_response(const TransferContext &context, std::uint8_t status,
-                                    std::uint32_t actual_length, data_type &payload) {
+                                    std::uint32_t actual_length,
+                                    std::span<const std::uint8_t> payload) {
     auto header = context.control;
     header.status = status;
     header.length = static_cast<std::uint16_t>(
             std::min<std::uint32_t>(actual_length, 0xFFFF));
     usbredirparser_send_control_packet(parser_, context.redir_id, &header,
-                                       payload.empty() ? nullptr : payload.data(),
+                                       payload.empty() ? nullptr
+                                                       : const_cast<std::uint8_t *>(payload.data()),
                                        static_cast<int>(payload.size()));
 }
 
 void Session::send_bulk_response(const TransferContext &context, std::uint8_t status,
-                                 std::uint32_t actual_length, data_type &payload) {
+                                 std::uint32_t actual_length,
+                                 std::span<const std::uint8_t> payload) {
     auto header = context.bulk;
     header.status = status;
     header.length = static_cast<std::uint16_t>(actual_length & 0xFFFF);
     header.length_high = static_cast<std::uint16_t>(actual_length >> 16);
     usbredirparser_send_bulk_packet(parser_, context.redir_id, &header,
-                                    payload.empty() ? nullptr : payload.data(),
+                                    payload.empty() ? nullptr
+                                                    : const_cast<std::uint8_t *>(payload.data()),
                                     static_cast<int>(payload.size()));
 }
 
 void Session::send_interrupt_response(const TransferContext &context, std::uint8_t status,
-                                      std::uint32_t actual_length, data_type &payload) {
+                                      std::uint32_t actual_length,
+                                      std::span<const std::uint8_t> payload) {
     auto header = context.interrupt;
     header.status = status;
     header.length = static_cast<std::uint16_t>(
             std::min<std::uint32_t>(actual_length, 0xFFFF));
     usbredirparser_send_interrupt_packet(parser_, context.redir_id, &header,
-                                         payload.empty() ? nullptr : payload.data(),
+                                         payload.empty() ? nullptr
+                                                         : const_cast<std::uint8_t *>(payload.data()),
                                          static_cast<int>(payload.size()));
 }
 
@@ -916,16 +923,15 @@ void Session::send_alt_setting_response(const TransferContext &context, std::uin
 }
 
 void Session::send_error_response(const TransferContext &context, std::uint8_t status) {
-    data_type empty;
     switch (context.kind) {
         case TransferContext::Kind::Control:
-            send_control_response(context, status, 0, empty);
+            send_control_response(context, status, 0, {});
             break;
         case TransferContext::Kind::Bulk:
-            send_bulk_response(context, status, 0, empty);
+            send_bulk_response(context, status, 0, {});
             break;
         case TransferContext::Kind::Interrupt:
-            send_interrupt_response(context, status, 0, empty);
+            send_interrupt_response(context, status, 0, {});
             break;
         case TransferContext::Kind::Iso:
             // 等时上下文没有逐包应答，错误走 iso_stream_status

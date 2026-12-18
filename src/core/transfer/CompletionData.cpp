@@ -7,6 +7,18 @@
 
 namespace usbipdcpp {
 
+std::span<const std::uint8_t> completion_buffer_view(TransferCompletion &completion) {
+    if (!completion.transfer) {
+        return {};
+    }
+    auto *op = completion.transfer.get_operator();
+    if (!op) {
+        return {};
+    }
+    const auto buffer = op->transfer_buffer(completion.transfer.get());
+    return {reinterpret_cast<const std::uint8_t *>(buffer.data()), buffer.size()};
+}
+
 std::size_t read_completion_data(TransferCompletion &completion, data_type &out,
                                  std::vector<IsoPacketDescriptor> *iso_descriptors,
                                  std::error_code &ec) {

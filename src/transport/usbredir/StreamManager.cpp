@@ -9,6 +9,7 @@
 #include "Session.h"
 #include "usbipdcpp/core/handler/UrbExecutor.h"
 #include "usbipdcpp/core/transfer/CompletionData.h"
+#include "usbipdcpp/core/transfer/TransferOperator.h"
 
 namespace usbipdcpp::usbredir::detail {
 
@@ -566,28 +567,34 @@ void StreamManager::handle_iso_stream_completion(const TransferContext &context,
         return;
     }
 
-    data_type payload;
-    std::vector<IsoPacketDescriptor> descriptors;
-    error_code read_ec;
-    read_completion_data(completion, payload, &descriptors, read_ec);
+    const auto buffer = completion_buffer_view(completion);
+    auto *op = completion.transfer ? completion.transfer.get_operator() : nullptr;
+    void *handle = completion.transfer.get();
 
-    if (descriptors.empty()) {
+    if (completion.number_of_packets == 0) {
         // handler 没有填描述符：整块数据当成一个包，避免直接丢数据
-        send_iso_in_packet(stream, usb_redir_success, payload.data(), payload.size());
+        const auto length = std::min<std::size_t>(completion.actual_length, buffer.size());
+        send_iso_in_packet(stream, usb_redir_success,
+                           length > 0 ? buffer.data() : nullptr, length);
+        return;
+    }
+    if (op == nullptr) {
+        send_iso_in_packet(stream, usb_redir_success, nullptr, 0);
         return;
     }
 
-    std::size_t offset = 0;
-    for (const auto &descriptor: descriptors) {
-        const auto available = offset < payload.size() ? payload.size() - offset : 0;
-        // 描述符和实际取出的数据长度不一致时按可用数据截断，避免越界
-        const auto packet_length = std::min<std::size_t>(descriptor.actual_length, available);
+    for (std::uint32_t i = 0; i < completion.number_of_packets; ++i) {
+        const auto descriptor = op->get_iso_descriptor(handle, static_cast<int>(i));
         const auto status = session_.to_redir_status(descriptor.status);
         const bool ok = status == usb_redir_success;
+        // 描述符可能越界：该包不带数据，不能越过 transfer 缓冲
+        const bool in_bounds = descriptor.offset <= buffer.size() &&
+                               descriptor.actual_length <= buffer.size() - descriptor.offset;
+        const bool has_data = ok && in_bounds && descriptor.actual_length > 0;
         // 出错的包不带数据，主机据此把该包标记为失败
-        send_iso_in_packet(stream, status, ok ? payload.data() + offset : nullptr,
-                           ok ? packet_length : 0);
-        offset += packet_length;
+        send_iso_in_packet(stream, status,
+                           has_data ? buffer.data() + descriptor.offset : nullptr,
+                           has_data ? descriptor.actual_length : 0);
     }
 }
 

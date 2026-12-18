@@ -176,7 +176,9 @@ DCD 不经过 URB，直接调用端点回调：
 - **USB/IP**：socket 直接读到 transfer 缓冲，RET_SUBMIT 从同一缓冲写回（本来就是
   零拷贝）。MSC 的 OUT/IN 通过 operator 的 `receive_direct`/`send_direct` 用
   splice/sendfile 在 socket 与文件之间搬运，不经过中间缓冲。
-- **usbredir**：usbredirparser 自己持有包缓冲，仍有一次拷贝。
+- **usbredir**：完成数据直接从 `transfer_buffer` 的只读 span 交给 usbredirparser，
+  不再先拷进中间缓冲；usbredirparser 发送时仍会把数据复制进自己的包缓冲，
+  所以队列里保留这一次拷贝。
 - **UVC**：`VideoSource::get_frame` 返回的帧指针在下一帧前有效，handler 直接
   引用该缓冲分块发送，不再复制整帧（堆/零堆构建都省掉大块分配）。
 - **UAC**：等时 OUT 帧拷进固定暂存后应用音量/静音；等时没有握手，超过暂存

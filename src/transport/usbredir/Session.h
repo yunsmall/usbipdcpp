@@ -124,11 +124,14 @@ private:
                             std::uint32_t length);
     void cancel_all_contexts();
     void send_control_response(const TransferContext &context, std::uint8_t status,
-                               std::uint32_t actual_length, data_type &payload);
+                               std::uint32_t actual_length,
+                               std::span<const std::uint8_t> payload);
     void send_bulk_response(const TransferContext &context, std::uint8_t status,
-                            std::uint32_t actual_length, data_type &payload);
+                            std::uint32_t actual_length,
+                            std::span<const std::uint8_t> payload);
     void send_interrupt_response(const TransferContext &context, std::uint8_t status,
-                                 std::uint32_t actual_length, data_type &payload);
+                                 std::uint32_t actual_length,
+                                 std::span<const std::uint8_t> payload);
     void send_configuration_response(const TransferContext &context, std::uint8_t status,
                                      std::uint8_t configuration);
     void send_alt_setting_response(const TransferContext &context, std::uint8_t status,

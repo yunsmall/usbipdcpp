@@ -636,6 +636,36 @@ TEST(LoopbackConnection, ReadCompletionDataOnEmptyCompletion) {
     std::error_code ec;
     EXPECT_EQ(read_completion_data(completion, data, ec), 0u);
     EXPECT_EQ(data, data_type{0xFF});
+    EXPECT_TRUE(completion_buffer_view(completion).empty());
+}
+
+TEST(LoopbackConnection, CompletionBufferViewReferencesTransferBuffer) {
+    auto device = make_test_device();
+    auto handler = std::make_shared<LoopbackTestHandler>(*device);
+    handler->in_response = {1, 2, 3, 4};
+    device->handler = handler;
+    Connection connection(device);
+    CompletionSink sink;
+    use_sink(connection, sink);
+
+    ASSERT_FALSE(connection.start());
+    auto request = make_request(56, 0x81, 4);
+    EXPECT_FALSE(connection.submit_urb(request, std::span<const std::byte>{}));
+    ASSERT_EQ(sink.completions.size(), 1u);
+
+    auto &completion = sink.completions[0];
+    const auto view = completion_buffer_view(completion);
+    ASSERT_TRUE(static_cast<bool>(completion.transfer));
+    auto *op = completion.transfer.get_operator();
+    ASSERT_NE(op, nullptr);
+    const auto buffer = op->transfer_buffer(completion.transfer.get());
+    EXPECT_EQ(view.data(), reinterpret_cast<const std::uint8_t *>(buffer.data()));
+    EXPECT_EQ(view.size(), buffer.size());
+    EXPECT_EQ(std::vector<std::uint8_t>(view.begin(), view.end()), handler->in_response);
+
+    completion.transfer.reset();
+    EXPECT_TRUE(completion_buffer_view(completion).empty());
+    connection.stop();
 }
 
 TEST(LoopbackConnection, DestructorStopsSession) {

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -34,5 +36,17 @@ inline std::size_t read_completion_data(TransferCompletion &completion, data_typ
                                         std::error_code &ec) {
     return read_completion_data(completion, out, nullptr, ec);
 }
+
+/**
+ * @brief 直接查看完成消息持有的 IN 数据缓冲（不拷贝）
+ *
+ * 返回 transfer 的连续 transfer_buffer 只读视图；transfer 为空或没有
+ * operator 时返回空 span。调用方按 completion.actual_length 截断有效长度
+ * （等时传输按各包描述符取区间）。视图只在 completion.transfer 存活期间有效。
+ * @param completion 完成消息
+ * @return 整个 transfer 缓冲的只读视图
+ */
+USBIPDCPP_CORE_API std::span<const std::uint8_t> completion_buffer_view(
+        TransferCompletion &completion);
 
 } // namespace usbipdcpp
