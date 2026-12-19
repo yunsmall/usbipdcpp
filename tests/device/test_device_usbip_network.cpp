@@ -3,6 +3,7 @@
 // 覆盖两条关键路径：
 // - 键盘：import → 控制传输枚举 → 中断 IN 报告
 // - MSC：BOT 写盘/读盘，读数据阶段走 sendfile/TransmitFile 直接发送
+//   （写盘在 Linux 用 splice、Windows/macOS 用 recv 直写映射页）
 
 #include <gtest/gtest.h>
 
@@ -302,7 +303,7 @@ TEST(UsbIpNetwork, MscWriteReadThroughDirectIo) {
                                                {}, data_pattern));
         EXPECT_EQ(response.status, 0u);
         EXPECT_EQ(response.actual_length, block_size);
-        // WRITE 数据必须直接落到镜像映射内存（Linux splice / Windows recv 到映射页），
+        // WRITE 数据必须直接落到镜像映射内存（Linux splice / Windows、macOS recv 到映射页），
         // 不能经过中间 vector 再写入文件
         EXPECT_GT(counting_backend->recv_direct_ok_calls.load(), 0);
 

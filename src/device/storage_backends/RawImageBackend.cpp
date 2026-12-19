@@ -6,7 +6,7 @@
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
-#include <sys/socket.h> // macOS sendfile
+#include <sys/socket.h> // macOS sendfile/recv
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -14,6 +14,7 @@
 
 #include "usbipdcpp/device/storage_backends/RawImageBackend.h"
 
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <spdlog/spdlog.h>
@@ -257,8 +258,34 @@ bool RawImageBackend::recv_direct(std::uint64_t lba, std::size_t offset, std::si
         remaining -= m;
     }
     return true;
+#elif defined(__APPLE__)
+    // macOS 没有 splice，但可以直接 recv 到文件映射页，跳过中间 transfer 缓冲
+    if (mapped_data_ == nullptr) {
+        return false;
+    }
+    auto *dst = static_cast<char *>(mapped_data_) + static_cast<std::size_t>(lba) * block_size_ + offset;
+    auto socket_fd = static_cast<int>(sock_fd);
+    std::size_t remaining = length;
+    while (remaining > 0) {
+        const auto n = ::recv(socket_fd, dst, remaining, 0);
+        if (n == 0) {
+            // 对端提前关闭：不能当作成功，否则上层以为数据已收全
+            ec = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ec.assign(errno, std::generic_category());
+            return false;
+        }
+        dst += n;
+        remaining -= static_cast<std::size_t>(n);
+    }
+    return true;
 #else
-    return false; // macOS 等无 splice，回退 asio::read
+    return false; // 其他平台回退 asio::read
 #endif
 }
 

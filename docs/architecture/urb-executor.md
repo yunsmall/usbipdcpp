@@ -119,7 +119,8 @@ protected:
     发送时 `operator->send_direct(...)` 从设备内存/文件直接发 socket。
 - 没有直连能力时自动退回：读进 `transfer_buffer` 后走 `on_out/on_in`。
 - Windows 的 OUT 直连用 `recv` 写入文件映射内存；IN 用 `TransmitFile`。
-  Linux 两个方向都用 `splice`；macOS 用 `sendfile`。
+  Linux 两个方向都用 `splice`；macOS 的 OUT 用 `recv` 写入文件映射内存，
+  IN 用 `sendfile`。
 
 ## 两个 URB 执行器实现
 

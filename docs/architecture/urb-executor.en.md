@@ -141,7 +141,8 @@ methods on that same leaf operator before submitting through `receive_urb`.
 - Without direct support the path falls back to `transfer_buffer` plus
   `on_out/on_in`.
 - Windows OUT uses `recv` into the mapped file memory; IN uses `TransmitFile`.
-  Linux uses `splice` in both directions; macOS uses `sendfile`.
+  Linux uses `splice` in both directions; macOS OUT uses `recv` into the mapped
+  file memory and IN uses `sendfile`.
 
 ## The two URB executor implementations
 
