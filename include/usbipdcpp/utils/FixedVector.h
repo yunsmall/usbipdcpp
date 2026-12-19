@@ -4,6 +4,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
@@ -295,13 +296,18 @@ public:
      * 用于调用方随后会整段覆盖的写入路径（RNDIS 组包等）：resize 对平凡类型
      * 也会逐字节构造零初始化，4KB 帧会先被清零再 memcpy，MCU 上开销明显。
      * 只对可平凡构造/析构的 T 开放，避免跳过非平凡类型的构造。
-     * @param count 新的有效长度；超过容量时按容量截断
+     * count 超过容量属于调用方容量证明错误：Debug 断言，Release 直接 abort，
+     * 不静默截断（否则调用方按缩小后的长度读写会丢数据且难以发现）。
+     * @param count 新的有效长度；调用方保证不超过容量
      */
     void resize_uninitialized(std::size_t count) noexcept
         requires std::is_trivially_default_constructible_v<T> && std::is_trivially_destructible_v<T>
     {
-        assert(count <= N);
-        size_ = std::min(count, N);
+        if (count > N) {
+            assert(count <= N);
+            std::abort();
+        }
+        size_ = count;
     }
 
     /**

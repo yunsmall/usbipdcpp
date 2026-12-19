@@ -136,7 +136,7 @@ TEST(FixedVector, ResizeGrowAndShrink) {
     EXPECT_TRUE(vector.empty());
 }
 
-TEST(FixedVector, ResizeUninitializedGrowsShrinkAndClamps) {
+TEST(FixedVector, ResizeUninitializedGrowsShrinkAndRejectsOverflow) {
     FixedVector<std::uint8_t, 4> vector;
     vector.resize_uninitialized(3);
     ASSERT_EQ(vector.size(), 3u);
@@ -150,9 +150,8 @@ TEST(FixedVector, ResizeUninitializedGrowsShrinkAndClamps) {
     EXPECT_EQ(vector.size(), 1u);
     EXPECT_EQ(vector[0], 1);
 
-    vector.resize_uninitialized(100);
-    EXPECT_EQ(vector.size(), 4u);
-    EXPECT_TRUE(vector.full());
+    // 超容量属于调用方不变量错误：Debug 断言、Release abort，不能静默截断
+    EXPECT_DEATH(vector.resize_uninitialized(100), "");
 }
 
 TEST(FixedVector, CopyAndMove) {
