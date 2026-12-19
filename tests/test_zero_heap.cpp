@@ -12,6 +12,8 @@
 #include <span>
 #include <vector>
 
+#include <spdlog/spdlog.h>
+
 #include "usbipdcpp/core/Device.h"
 #include "usbipdcpp/core/SetupPacket.h"
 #include "usbipdcpp/core/transfer/TransferOperator.h"
@@ -590,6 +592,11 @@ TEST(ZeroHeap, MscInquiryDoesNotAllocate) {
     std::array<std::uint8_t, sizeof(CBW)> cbw_bytes{};
     std::memcpy(cbw_bytes.data(), &cbw, sizeof(CBW));
     std::array<std::uint8_t, 36> response{};
+
+    // Debug 构建会编译 SPDLOG_TRACE/DEBUG，成功路径上的日志调用会首次惰性
+    // 创建默认 logger 并分配对象；在武装堆守卫前完成初始化并关闭日志
+    (void) spdlog::default_logger();
+    spdlog::set_level(spdlog::level::off);
 
     arm_heap_guard();
     handler.on_out(0x01, cbw_bytes);
