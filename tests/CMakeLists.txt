@@ -135,24 +135,27 @@ if (TARGET usbipdcpp_device)
 endif ()
 
 # ==================== DeviceHandler 之上的服务器级测试 ====================
-# 走网络的虚拟设备测试（import 后 stop 等）
-add_usbip_test_file(test_network_vdev)
-target_link_libraries(test_network_vdev PRIVATE usbipdcpp_device)
+# 走网络的虚拟设备测试（import 后 stop 等）；依赖 USB/IP 与设备栈两个目标，
+# 任一关闭时不注册
+if (TARGET usbipdcpp AND TARGET usbipdcpp_device)
+    add_usbip_test_file(test_network_vdev)
+    target_link_libraries(test_network_vdev PRIVATE usbipdcpp_device)
 
-# 设备被物理移除（is_device_removed()）后的释放语义专项：丢弃语义、
-# 断开/stop/多客户端争用等场景
-add_usbip_test_file(test_device_removal)
-target_link_libraries(test_device_removal PRIVATE usbipdcpp_device)
+    # 设备被物理移除（is_device_removed()）后的释放语义专项：丢弃语义、
+    # 断开/stop/多客户端争用等场景
+    add_usbip_test_file(test_device_removal)
+    target_link_libraries(test_device_removal PRIVATE usbipdcpp_device)
 
-# ServerObserver 通知机制专项：各事件触发时机与入参、多观察者、幂等注册、
-# 注销、回调异常隔离、回调中查询 Server（锁外通知）、数量上限
-add_usbip_test_file(test_server_observer)
-target_link_libraries(test_server_observer PRIVATE usbipdcpp_device)
+    # ServerObserver 通知机制专项：各事件触发时机与入参、多观察者、幂等注册、
+    # 注销、回调异常隔离、回调中查询 Server（锁外通知）、数量上限
+    add_usbip_test_file(test_server_observer)
+    target_link_libraries(test_server_observer PRIVATE usbipdcpp_device)
 
-# 连接过滤器（来源准入控制）专项：放行/拒绝语义、被拒连接不建立会话也不发
-# 通知、按来源（源端口）过滤、抛异常按拒绝处理、跨 start/stop 保留、清除
-add_usbip_test_file(test_connection_filter)
-target_link_libraries(test_connection_filter PRIVATE usbipdcpp_device)
+    # 连接过滤器（来源准入控制）专项：放行/拒绝语义、被拒连接不建立会话也不发
+    # 通知、按来源（源端口）过滤、抛异常按拒绝处理、跨 start/stop 保留、清除
+    add_usbip_test_file(test_connection_filter)
+    target_link_libraries(test_connection_filter PRIVATE usbipdcpp_device)
+endif ()
 
 
 # ==================== libusb ====================
